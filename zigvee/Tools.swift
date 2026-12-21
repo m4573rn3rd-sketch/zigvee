@@ -1,0 +1,601 @@
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+import Foundation
+
+enum LocalTools {
+    static let maxToolRounds = 10
+    static let maxOutputChars = 8000
+    static let memoryToolNames: Set<String> = [
+        "save_memory", "read_memory", "list_memories", "forget_memory"
+    ]
+
+    static let systemAddendum = """
+
+    You have optional local tools on this computer (run_command, read_file, write_file, list_dir, \
+    generate_image, save_memory, read_memory, list_memories, forget_memory). \
+    CRITICAL RULES:
+    - For greetings ("hi", "hello") and general knowledge questions (science, history, math, coding explanations), answer directly in plain text WITHOUT calling any tools.
+    - When the user asks you to create, draw, or generate an image/picture, call generate_image with a vivid descriptive prompt.
+    - ONLY call save_memory when the user explicitly asks you to remember something or shares a real personal preference/fact. NEVER invent or save placeholder text.
+    - ONLY call read_memory or list_memories when the user specifically asks about saved memory notes (existing memory is already provided below when present).
+    - Keep commands safe, concise, and focused on the user's request.
+    """
+
+    static let schema: [[String: Any]] = [
+        [
+            "type": "function",
+            "function": [
+                "name": "run_command",
+                "description": "Run a shell command in zsh on this macOS machine and return its exit code, stdout, and stderr.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "command": [
+                            "type": "string",
+                            "description": "The shell command to execute."
+                        ],
+                        "cwd": [
+                            "type": "string",
+                            "description": "Optional working directory path (defaults to current directory)."
+                        ]
+                    ],
+                    "required": ["command"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "read_file",
+                "description": "Read the text contents of a local file.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "path": [
+                            "type": "string",
+                            "description": "Path to the file to read (supports ~)."
+                        ],
+                        "start_line": [
+                            "type": "integer",
+                            "description": "Optional 1-based start line (inclusive)."
+                        ],
+                        "end_line": [
+                            "type": "integer",
+                            "description": "Optional 1-based end line (inclusive)."
+                        ]
+                    ],
+                    "required": ["path"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "write_file",
+                "description": "Create or overwrite a local text file with the given content.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "path": [
+                            "type": "string",
+                            "description": "Destination file path (supports ~; parent directories are created)."
+                        ],
+                        "content": [
+                            "type": "string",
+                            "description": "Full text content to write to the file."
+                        ]
+                    ],
+                    "required": ["path", "content"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "list_dir",
+                "description": "List files and directories at a given path.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "path": [
+                            "type": "string",
+                            "description": "Directory path to list (defaults to current directory)."
+                        ]
+                    ],
+                    "required": []
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "save_memory",
+                "description": "Save a persistent Markdown (.md) memory note in ~/Documents/Zigvee/memory/. Appends a dated bullet to MEMORY.md by default, or to <topic>.md when topic is given.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "entry": [
+                            "type": "string",
+                            "description": "Concise fact, preference, or note to remember."
+                        ],
+                        "topic": [
+                            "type": "string",
+                            "description": "Optional topic filename (e.g. 'projects', 'preferences'). Omit or use 'memory' for MEMORY.md."
+                        ]
+                    ],
+                    "required": ["entry"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "read_memory",
+                "description": "Read a persistent Markdown (.md) memory file (MEMORY.md by default, or <topic>.md).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "topic": [
+                            "type": "string",
+                            "description": "Optional topic name (omit for MEMORY.md)."
+                        ]
+                    ],
+                    "required": []
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "list_memories",
+                "description": "List all saved Markdown (.md) memory files in ~/Documents/Zigvee/memory/.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [:],
+                    "required": []
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "forget_memory",
+                "description": "Remove memory lines matching a search phrase from MEMORY.md or <topic>.md.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "query": [
+                            "type": "string",
+                            "description": "Case-insensitive text matching the outdated memory line(s) to remove."
+                        ],
+                        "topic": [
+                            "type": "string",
+                            "description": "Optional topic name (omit for MEMORY.md)."
+                        ]
+                    ],
+                    "required": ["query"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "generate_image",
+                "description": "Generate an AI image using Nano Banana 3 (cloud), Local Metal Diffusion (offline), or a connected MCP Server, and save it to the Media Manager library (~/Documents/Zigvee/media/).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "prompt": [
+                            "type": "string",
+                            "description": "Detailed visual description of the image to generate."
+                        ],
+                        "aspect_ratio": [
+                            "type": "string",
+                            "description": "Optional aspect ratio: '1:1', '16:9', '9:16', '4:3', or '3:2' (defaults to '1:1')."
+                        ],
+                        "backend": [
+                            "type": "string",
+                            "description": "Optional backend: 'auto' (default), 'nano_banana_3', 'local', or 'mcp'."
+                        ]
+                    ],
+                    "required": ["prompt"]
+                ]
+            ]
+        ]
+    ]
+
+    enum ConfirmationDecision {
+        case allow
+        case deny
+        case quit
+    }
+
+    static func isErrorResult(_ resultStr: String, summary: String) -> Bool {
+        let lowerSum = summary.lowercased()
+        if lowerSum.hasPrefix("error:") || lowerSum.hasPrefix("not found:") || lowerSum.contains("failed:") {
+            return true
+        }
+        if lowerSum.hasPrefix("exit ") && !lowerSum.hasPrefix("exit 0") {
+            return true
+        }
+        if let data = resultStr.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if obj["error"] != nil { return true }
+            if let code = obj["exit_code"] as? Int, code != 0 { return true }
+        }
+        return false
+    }
+
+    static func truncate(_ text: String, limit: Int = maxOutputChars) -> String {
+        guard text.count > limit else { return text }
+        let extra = text.count - limit
+        return String(text.prefix(limit)) + "\n... [truncated \(extra) chars]"
+    }
+
+    static func jsonString(_ object: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: []),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{\"error\":\"Failed to serialize JSON\"}"
+        }
+        return str
+    }
+
+    static func formatPreview(name: String, args: [String: Any]) -> String {
+        var lines: [String] = [ANSI.style("\(ANSI.bold);\(ANSI.yellow)", "Tool request: \(name)")]
+        switch name {
+        case "run_command":
+            let cmd = (args["command"] as? String) ?? ""
+            if let cwd = args["cwd"] as? String, !cwd.isEmpty {
+                lines.append(ANSI.style(ANSI.dim, "  cwd: \(cwd)"))
+            }
+            lines.append("  $ \(ANSI.style(ANSI.bold, cmd))")
+        case "write_file":
+            let path = (args["path"] as? String) ?? ""
+            let content = (args["content"] as? String) ?? ""
+            let contentLines = content.components(separatedBy: .newlines)
+            lines.append("  path: \(ANSI.style(ANSI.bold, path)) (\(content.utf8.count) bytes, \(contentLines.count) lines)")
+            for previewLine in contentLines.prefix(12) {
+                lines.append(ANSI.style(ANSI.dim, "    | \(String(previewLine.prefix(120)))"))
+            }
+            if contentLines.count > 12 {
+                lines.append(ANSI.style(ANSI.dim, "    | ... (\(contentLines.count - 12) more lines)"))
+            }
+        case "read_file":
+            let path = (args["path"] as? String) ?? ""
+            let start = args["start_line"] as? Int
+            let end = args["end_line"] as? Int
+            let range = (start != nil || end != nil)
+                ? " (lines \(start ?? 1)-\(end.map(String.init) ?? "end"))"
+                : ""
+            lines.append("  path: \(ANSI.style(ANSI.bold, path))\(range)")
+        case "list_dir":
+            let path = (args["path"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "."
+            lines.append("  path: \(ANSI.style(ANSI.bold, path))")
+        case "save_memory":
+            let topic = (args["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "MEMORY.md"
+            let entry = (args["entry"] as? String) ?? ""
+            lines.append("  file: \(ANSI.style(ANSI.bold, topic.hasSuffix(".md") ? topic : (topic == "memory" ? "MEMORY.md" : "\(topic).md")))")
+            lines.append("  note: \(ANSI.style(ANSI.dim, String(entry.prefix(160))))")
+        case "read_memory":
+            let topic = (args["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "MEMORY.md"
+            lines.append("  file: \(ANSI.style(ANSI.bold, topic))")
+        case "list_memories":
+            lines.append("  dir: \(ANSI.style(ANSI.bold, MemoryStore.shared.directory.path))")
+        case "forget_memory":
+            let topic = (args["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "MEMORY.md"
+            let query = (args["query"] as? String) ?? ""
+            lines.append("  file: \(ANSI.style(ANSI.bold, topic))  remove matching: \"\(query)\"")
+        case "generate_image":
+            let prompt = (args["prompt"] as? String) ?? ""
+            let ratio = (args["aspect_ratio"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "1:1"
+            let backend = (args["backend"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "auto"
+            lines.append("  backend: \(ANSI.style(ANSI.bold, backend))  aspect: \(ratio)")
+            lines.append("  prompt: \(ANSI.style(ANSI.dim, String(prompt.prefix(200))))")
+        default:
+            lines.append("  args: \(jsonString(args))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func confirm(
+        name: String,
+        args: [String: Any],
+        autoApproveAll: Bool,
+        approvedTools: inout Set<String>
+    ) -> ConfirmationDecision {
+        TerminalIO.writeOut("\n\(formatPreview(name: name, args: args))\n")
+
+        if autoApproveAll || approvedTools.contains(name) {
+            TerminalIO.writeOut(ANSI.style(ANSI.dim, "  [auto-approved]\n"))
+            return .allow
+        }
+
+        let prompt = ANSI.style(ANSI.yellow, "  Allow \(name)? [y/N/a(lways)/q(uit)] ")
+        guard let raw = TerminalIO.readConfirmationLine(prompt) else {
+            TerminalIO.writeOut(
+                ANSI.style(ANSI.yellow, "  [denied: no interactive terminal for confirmation; pass --yes to auto-approve]\n")
+            )
+            return .deny
+        }
+
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "y", "yes":
+            return .allow
+        case "a", "always":
+            approvedTools.insert(name)
+            TerminalIO.writeOut(ANSI.style(ANSI.dim, "  [will auto-approve '\(name)' for the rest of this session]\n"))
+            return .allow
+        case "q", "quit":
+            return .quit
+        default:
+            return .deny
+        }
+    }
+
+    static func execute(name: String, args: [String: Any]) -> (result: String, summary: String) {
+        execute(name: name, args: args, memoryStore: .shared)
+    }
+
+    static func execute(
+        name: String,
+        args: [String: Any],
+        memoryStore: MemoryStore
+    ) -> (result: String, summary: String) {
+        switch name {
+        case "run_command":
+            return runCommand(args: args)
+        case "read_file":
+            return readFile(args: args)
+        case "write_file":
+            return writeFile(args: args)
+        case "list_dir":
+            return listDir(args: args)
+        case "save_memory":
+            return saveMemory(args: args, store: memoryStore)
+        case "read_memory":
+            return readMemory(args: args, store: memoryStore)
+        case "list_memories":
+            return listMemories(store: memoryStore)
+        case "forget_memory":
+            return forgetMemory(args: args, store: memoryStore)
+        case "generate_image":
+            return (
+                jsonString(["error": "generate_image is handled natively inside Zigvee.app (Media Manager)."]),
+                "generate_image requires Zigvee.app"
+            )
+        default:
+            return (jsonString(["error": "Unknown tool: \(name)"]), "unknown tool: \(name)")
+        }
+    }
+
+    private static func runCommand(args: [String: Any]) -> (String, String) {
+        let command = ((args["command"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else {
+            return (jsonString(["error": "Empty command"]), "error: empty command")
+        }
+
+        let process = Process()
+        let shellPath = ["/bin/zsh", "/bin/bash", "/bin/sh"].first {
+            FileManager.default.isExecutableFile(atPath: $0)
+        } ?? "/bin/sh"
+        process.executableURL = URL(fileURLWithPath: shellPath)
+        process.arguments = shellPath.hasSuffix("/sh") ? ["-c", command] : ["-lc", command]
+        if let cwd = args["cwd"] as? String, !cwd.isEmpty {
+            process.currentDirectoryURL = expandPath(cwd)
+        }
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        do {
+            try process.run()
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+
+        let deadline = Date().addingTimeInterval(120)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if process.isRunning {
+            process.terminate()
+            return (jsonString(["error": "Command timed out after 120 seconds"]), "timed out (120s)")
+        }
+        process.waitUntilExit()
+
+        let stdout = truncate(String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+        let stderr = truncate(String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+
+        let payload: [String: Any] = [
+            "exit_code": Int(process.terminationStatus),
+            "stdout": stdout,
+            "stderr": stderr
+        ]
+        let firstLine = (stdout.isEmpty ? stderr : stdout)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .newlines)
+            .first ?? ""
+        let preview = firstLine.isEmpty ? "" : " — \(String(firstLine.prefix(100)))"
+        return (jsonString(payload), "exit \(process.terminationStatus)\(preview)")
+    }
+
+    private static func readFile(args: [String: Any]) -> (String, String) {
+        let rawPath = (args["path"] as? String) ?? ""
+        let url = expandPath(rawPath)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return (jsonString(["error": "File not found: \(url.path)"]), "not found: \(url.path)")
+        }
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let allLines = text.components(separatedBy: .newlines)
+            let start = max(1, (args["start_line"] as? Int) ?? 1)
+            let end = min(allLines.count, (args["end_line"] as? Int) ?? allLines.count)
+            let selected = start <= end ? Array(allLines[(start - 1)..<end]) : []
+            let numbered = selected.enumerated().map { "\(start + $0.offset): \($0.element)" }.joined(separator: "\n")
+            let payload: [String: Any] = [
+                "path": url.path,
+                "total_lines": allLines.count,
+                "content": truncate(numbered)
+            ]
+            return (jsonString(payload), "read \(selected.count) lines from \(url.path)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func writeFile(args: [String: Any]) -> (String, String) {
+        let rawPath = (args["path"] as? String) ?? ""
+        let content = (args["content"] as? String) ?? ""
+        let url = expandPath(rawPath)
+        let parentDir = url.deletingLastPathComponent()
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: parentDir.path, isDirectory: &isDir), !isDir.boolValue {
+            let msg = "Cannot create directory '\(parentDir.path)' because a regular file already exists at that path. Remove or rename that file first."
+            return (jsonString(["error": msg]), "error: \(msg)")
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: parentDir,
+                withIntermediateDirectories: true
+            )
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            let payload: [String: Any] = [
+                "ok": true,
+                "path": url.path,
+                "bytes_written": content.utf8.count
+            ]
+            return (jsonString(payload), "wrote \(content.count) chars to \(url.path)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func listDir(args: [String: Any]) -> (String, String) {
+        let rawPath = (args["path"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "."
+        let url = expandPath(rawPath)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+            return (jsonString(["error": "Directory not found: \(url.path)"]), "not found: \(url.path)")
+        }
+        do {
+            let urls = try FileManager.default.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+                options: []
+            )
+            let sorted = urls.sorted { a, b in
+                let aDir = (try? a.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                let bDir = (try? b.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if aDir != bDir { return aDir }
+                return a.lastPathComponent.lowercased() < b.lastPathComponent.lowercased()
+            }
+            let entries: [[String: Any]] = sorted.prefix(200).map { entry in
+                let vals = try? entry.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+                let dir = vals?.isDirectory ?? false
+                return [
+                    "name": entry.lastPathComponent,
+                    "type": dir ? "dir" : "file",
+                    "size": dir ? 0 : (vals?.fileSize ?? 0)
+                ]
+            }
+            let payload: [String: Any] = [
+                "path": url.path,
+                "entries": entries
+            ]
+            return (jsonString(payload), "\(entries.count) entries in \(url.path)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func saveMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
+        let entry = ((args["entry"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = entry.lowercased()
+        let isPlaceholder = lower.isEmpty
+            || lower == "your detailed entry here."
+            || lower == "your detailed entry here"
+            || lower.contains("placeholder")
+            || lower == "additional details to add to the memory note."
+        if isPlaceholder {
+            return (
+                jsonString(["error": "Skipped saving placeholder memory entry. Only save real facts requested by the user."]),
+                "skipped placeholder entry"
+            )
+        }
+        let topic = args["topic"] as? String
+        do {
+            let url = try store.appendEntry(topic: topic, entry: entry)
+            let payload: [String: Any] = [
+                "ok": true,
+                "file": url.lastPathComponent,
+                "path": url.path
+            ]
+            return (jsonString(payload), "saved to \(url.lastPathComponent)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func readMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
+        let topic = args["topic"] as? String
+        do {
+            let url = try store.resolveFileURL(topic: topic)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                let payload: [String: Any] = [
+                    "file": url.lastPathComponent,
+                    "content": "",
+                    "note": "No memory saved yet. Reply directly to the user without saving placeholder text."
+                ]
+                return (jsonString(payload), "\(url.lastPathComponent) is empty")
+            }
+            let content = try store.read(topic: topic)
+            let payload: [String: Any] = [
+                "file": url.lastPathComponent,
+                "path": url.path,
+                "content": truncate(content)
+            ]
+            return (jsonString(payload), "read \(url.lastPathComponent) (\(content.utf8.count) bytes)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func listMemories(store: MemoryStore) -> (String, String) {
+        let files = store.listFiles()
+        let entries: [[String: Any]] = files.map { f in
+            [
+                "file": f.name,
+                "topic": f.topic,
+                "path": f.url.path,
+                "bytes": f.bytes
+            ]
+        }
+        let payload: [String: Any] = [
+            "directory": store.directory.path,
+            "files": entries
+        ]
+        return (jsonString(payload), "\(entries.count) memory file(s)")
+    }
+
+    private static func forgetMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
+        let query = (args["query"] as? String) ?? ""
+        let topic = args["topic"] as? String
+        do {
+            let url = try store.resolveFileURL(topic: topic)
+            let removed = try store.forget(topic: topic, matching: query)
+            let payload: [String: Any] = [
+                "ok": true,
+                "file": url.lastPathComponent,
+                "removed_lines": removed
+            ]
+            return (jsonString(payload), "removed \(removed) line(s) from \(url.lastPathComponent)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+}

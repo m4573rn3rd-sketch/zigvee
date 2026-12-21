@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download Zigvee v1.0.0 — macOS (.dmg) &amp; Linux (.zip)</title>
+  <meta name="description" content="Download prebuilt Zigvee v1.0.0 binaries: Zigvee.app macOS Apple Silicon .dmg installer and Linux x86_64 .zip CLI binary.">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <img src="/logo.svg" alt="Zigvee logo">
+        <span>Zigvee</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Overview</a>
+        <a href="/download.html" aria-current="page" style="color: var(--accent); font-weight: 700;">Download</a>
+        <a href="/#features">Features</a>
+        <a href="/#controls">Controls</a>
+        <a href="https://github.com/m4573rn3rd-sketch/zigvee/wiki" target="_blank" rel="noopener">Wiki</a>
+      </nav>
+      <button id="theme-toggle" class="theme-btn" type="button">Light Mode</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" style="padding-bottom: 1.5rem;">
+      <div class="badge-row">
+        <span class="badge">Release v1.0.0</span>
+        <span class="badge badge-ok">Prebuilt Binaries Only</span>
+        <span class="badge">SHA-256 Verified</span>
+      </div>
+      <h1>Download <span class="gradient-text">Zigvee</span></h1>
+      <p class="lead">
+        Ready-to-run native binaries for <strong>macOS (Apple Silicon)</strong> and <strong>Linux (x86_64)</strong> — no compiler or source code required.
+      </p>
+    </section>
+
+    <section class="download-grid" aria-label="Platform downloads">
+      <article class="download-card" data-platform="macos">
+        <div class="download-head">
+          <div class="platform-icon" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.32c.67-.81 1.12-1.94 1-3.07-.96.04-2.13.64-2.82 1.45-.61.71-1.15 1.86-1 2.97 1.07.08 2.16-.54 2.82-1.35Z"/></svg>
+          </div>
+          <div>
+            <h2>macOS <span class="platform-tag">Apple Silicon</span></h2>
+            <p class="subtitle">Native SwiftUI Desktop App (<code>Zigvee.app</code>)</p>
+          </div>
+          <span class="rec-pill" hidden>For Your Mac</span>
+        </div>
+
+        <ul class="meta-list">
+          <li><strong>Package:</strong> <code>Zigvee-1.0.0-macos-arm64.dmg</code></li>
+          <li><strong>Includes:</strong> <code>Zigvee.app</code> + embedded Metal <code>llama.framework</code></li>
+          <li><strong>Requirements:</strong> macOS 14+ on Apple Silicon (M1/M2/M3/M4)</li>
+          <li><strong>Size:</strong> <span id="size-macos">17.8 MB</span></li>
+        </ul>
+
+        <a class="btn btn-primary download-cta" href="/downloads/Zigvee-1.0.0-macos-arm64.dmg" download>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Download .dmg for macOS
+        </a>
+
+        <div class="checksum-box">
+          <div class="checksum-head">
+            <span>SHA-256 Checksum</span>
+            <button class="copy-btn" type="button" data-copy="sha-macos">Copy</button>
+          </div>
+          <code id="sha-macos" class="sha-text">fa8676d6fbc18501967ed6e52a4ccec673e4476166a9eed6be8a3b80ac702688</code>
+        </div>
+
+        <ol class="steps-list">
+          <li>Open <code>Zigvee-1.0.0-macos-arm64.dmg</code>.</li>
+          <li>Drag <strong>Zigvee.app</strong> into the <strong>Applications</strong> folder.</li>
+          <li>Launch <strong>Zigvee</strong> and open <strong>Settings (<kbd>⌘,</kbd>)</strong> to download a local <code>.gguf</code> model or add API keys.</li>
+        </ol>
+      </article>
+
+      <article class="download-card" data-platform="linux">
+        <div class="download-head">
+          <div class="platform-icon" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          </div>
+          <div>
+            <h2>Linux <span class="platform-tag">x86_64</span></h2>
+            <p class="subtitle">Prebuilt <code>zigvee</code> CLI, MCP &amp; Web Server</p>
+          </div>
+          <span class="rec-pill" hidden>For Your Linux PC</span>
+        </div>
+
+        <ul class="meta-list">
+          <li><strong>Package:</strong> <code>zigvee-1.0.0-linux-x86_64.zip</code></li>
+          <li><strong>Includes:</strong> Compiled <code>zigvee</code> executable + <code>INSTALL.txt</code></li>
+          <li><strong>Requirements:</strong> Ubuntu 20.04+ / 64-bit Linux (<code>x86_64</code>)</li>
+          <li><strong>Size:</strong> <span id="size-linux">~500 KB</span></li>
+        </ul>
+
+        <a class="btn btn-primary download-cta" href="/downloads/zigvee-1.0.0-linux-x86_64.zip" download>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Download .zip for Linux
+        </a>
+
+        <div class="checksum-box">
+          <div class="checksum-head">
+            <span>SHA-256 Checksum</span>
+            <button class="copy-btn" type="button" data-copy="sha-linux">Copy</button>
+          </div>
+          <code id="sha-linux" class="sha-text">Loading checksum…</code>
+        </div>
+
+        <ol class="steps-list">
+          <li>Unzip the archive: <code>unzip zigvee-1.0.0-linux-x86_64.zip</code></li>
+          <li>Install the binary: <code>sudo install -m 755 zigvee-1.0.0-linux-x86_64/zigvee /usr/local/bin/zigvee</code></li>
+          <li>Run <code>zigvee --help</code> or start a web server with <code>zigvee --serve-web --web-port 8080</code>.</li>
+        </ol>
+      </article>
+    </section>
+
+    <section class="verify-bar">
+      <div>
+        <strong>Verify Your Download:</strong> Checksums for all official binary releases are published in
+        <a href="/downloads/SHA256SUMS.txt">SHA256SUMS.txt</a>.
+      </div>
+      <a class="btn btn-secondary" href="/downloads/SHA256SUMS.txt">View SHA256SUMS.txt</a>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>Zigvee</strong> — Built by Brandon McClain (<code>m4573rn3rd@gmail.com</code>) ·
+        <a href="/">Overview</a> ·
+        <a href="https://github.com/m4573rn3rd-sketch/zigvee/wiki" target="_blank" rel="noopener">Wiki</a>
+      </div>
+      <div class="health-pill">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="server-health">Checking /_health…</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
