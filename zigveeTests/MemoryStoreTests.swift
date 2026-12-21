@@ -960,8 +960,12 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(searchByHashTag.map(\.id), [sA.id])
 
         // 9. Antigravity (agy CLI) model list, NDJSON stream parser & argument builder
-        let parsedModels = AgyCLIClient.parseModelsOutput("Fetching...\ngemini-4-neon-high\tGemini Neon (High)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n")
+        let parsedModels = AgyCLIClient.parseModelsOutput(
+            "\r⠋ Fetching available models...\rgemini-4-neon-high            Gemini Neon (High)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\ngemini-pro-orchestrator-neon  Orchestrator (Neon)\n"
+        )
         XCTAssertTrue(parsedModels.contains(where: { $0.id == "gemini-4-neon-high" && $0.displayName == "Gemini Neon (High)" }))
+        XCTAssertTrue(parsedModels.contains(where: { $0.id == "claude-sonnet-5-5-medium" && $0.displayName == "Claude Sonnet 5.5 (Medium)" }))
+        XCTAssertTrue(parsedModels.contains(where: { $0.id == "gemini-pro-orchestrator-neon" && $0.displayName == "Orchestrator (Neon)" }))
 
         let deltaEv = try XCTUnwrap(AgyCLIClient.parseStreamLine(#"{"event":"step_update","step_update":{"conversation_id":"conv-123","step_type":"agent_response","state":"ACTIVE","text_delta":"Hello!"}}"#))
         XCTAssertEqual(deltaEv.conversationID, "conv-123")
@@ -972,18 +976,36 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(resultEv.inputTokens, 100)
         XCTAssertEqual(resultEv.outputTokens, 20)
 
-        let cliArgs = AgyCLIClient.buildArguments(
+        // Effort-pinned models must NOT pass `--effort` (conflicts in agy CLI)
+        let cliArgsPinned = AgyCLIClient.buildArguments(
             prompt: "Hi there",
-            model: "gemini-4-neon-medium",
-            effort: .high,
+            model: "gemini-4-neon-high",
+            effort: .medium,
             mode: .auto,
             conversationID: "conv-123",
             addDirectory: tempDir
         )
-        XCTAssertTrue(cliArgs.contains("--output-format"))
-        XCTAssertTrue(cliArgs.contains("stream-json"))
-        XCTAssertTrue(cliArgs.contains("--conversation"))
-        XCTAssertTrue(cliArgs.contains("conv-123"))
-        XCTAssertTrue(cliArgs.contains("--print=Hi there"))
+        XCTAssertTrue(cliArgsPinned.contains("--output-format"))
+        XCTAssertTrue(cliArgsPinned.contains("stream-json"))
+        XCTAssertTrue(cliArgsPinned.contains("--model"))
+        XCTAssertTrue(cliArgsPinned.contains("gemini-4-neon-high"))
+        XCTAssertFalse(cliArgsPinned.contains("--effort"))
+        XCTAssertTrue(cliArgsPinned.contains("--conversation"))
+        XCTAssertTrue(cliArgsPinned.contains("conv-123"))
+        XCTAssertTrue(cliArgsPinned.contains("--print=Hi there"))
+
+        // Default model (empty string) DOES pass `--effort`
+        let cliArgsDefault = AgyCLIClient.buildArguments(
+            prompt: "Hi default",
+            model: "",
+            effort: .high,
+            mode: .plan,
+            conversationID: nil,
+            addDirectory: nil
+        )
+        XCTAssertFalse(cliArgsDefault.contains("--model"))
+        XCTAssertTrue(cliArgsDefault.contains("--effort"))
+        XCTAssertTrue(cliArgsDefault.contains("high"))
+        XCTAssertTrue(cliArgsDefault.contains("--print=Hi default"))
     }
 }
