@@ -630,7 +630,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.local.ZigveeGUI;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zigvee.Zigvee;
 				PRODUCT_NAME = Zigvee;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK";
 				SWIFT_VERSION = 5.0;
@@ -660,7 +660,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.local.ZigveeGUI;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zigvee.Zigvee;
 				PRODUCT_NAME = Zigvee;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK";
 				SWIFT_VERSION = 5.0;
