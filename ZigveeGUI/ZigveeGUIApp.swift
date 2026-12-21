@@ -23,6 +23,13 @@ final class AppWindowRegistry: ObservableObject {
         }
         return mgr
     }()
+    lazy var sharedMusicStudio: MusicStudioViewModel = {
+        let studio = MusicStudioViewModel()
+        studio.onBeforeGenerateFreeLocalLLM = {
+            SharedLocalMetalPool.shared.shutdownAll()
+        }
+        return studio
+    }()
 
     @Published private(set) var focusedViewModel: ChatViewModel?
     private var openWindows: [UUID: WeakWindowBox] = [:]
@@ -441,6 +448,11 @@ struct LocalAIGUIApp: App {
                         openWindow(id: "media-manager")
                     }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
+
+                    Button("Music Studio…") {
+                        openWindow(id: "music-studio")
+                    }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
                 }
 
                 Divider()
@@ -537,6 +549,12 @@ struct LocalAIGUIApp: App {
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
         .defaultSize(width: 960, height: 640)
+
+        Window("Music Studio — ACE-Step v1.5", id: "music-studio") {
+            MusicStudioWindowView(viewModel: registry.sharedMusicStudio)
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 1120, height: 760)
 
         WindowGroup("Sub-Conversation", id: "subchat-window", for: SubchatWindowRequest.self) { $req in
             if let req, let targetVM = registry.viewModel(for: req.windowID) {

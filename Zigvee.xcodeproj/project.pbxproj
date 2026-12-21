@@ -42,7 +42,15 @@
 		B10000220000000000000001 /* GGUFTrainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000130000000000000001 /* GGUFTrainer.swift */; };
 		B10000230000000000000001 /* MediaManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000160000000000000001 /* MediaManager.swift */; };
 		B10000240000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
+		B10000250000000000000001 /* AceStepTokenizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000180000000000000001 /* AceStepTokenizer.swift */; };
+		B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000190000000000000001 /* AceStepMLXEngine.swift */; };
+		B10000270000000000000001 /* MusicStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* MusicStudio.swift */; };
+		B10000280000000000000001 /* MusicStudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000170000000000000001 /* MusicStudioTests.swift */; };
 		B10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
+		B10000A10000000000000001 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = M10000010000000000000001 /* MLX */; };
+		B10000A20000000000000001 /* MLXNN in Frameworks */ = {isa = PBXBuildFile; productRef = M10000020000000000000001 /* MLXNN */; };
+		B10000A30000000000000001 /* MLXRandom in Frameworks */ = {isa = PBXBuildFile; productRef = M10000030000000000000001 /* MLXRandom */; };
+		B10000A40000000000000001 /* MLXFast in Frameworks */ = {isa = PBXBuildFile; productRef = M10000040000000000000001 /* MLXFast */; };
 		C10000010000000000000001 /* ZigveeGUIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000010000000000000001 /* ZigveeGUIApp.swift */; };
 		C10000020000000000000001 /* ChatViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000020000000000000001 /* ChatViewModel.swift */; };
 		C10000030000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000030000000000000001 /* ContentView.swift */; };
@@ -56,6 +64,9 @@
 		C10000200000000000000001 /* LLMTrainerWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000140000000000000001 /* LLMTrainerWindowView.swift */; };
 		C10000220000000000000001 /* MediaManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000160000000000000001 /* MediaManager.swift */; };
 		C10000230000000000000001 /* MediaManagerWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000170000000000000001 /* MediaManagerWindowView.swift */; };
+		C10000250000000000000001 /* AceStepTokenizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000180000000000000001 /* AceStepTokenizer.swift */; };
+		C10000260000000000000001 /* AceStepMLXEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000190000000000000001 /* AceStepMLXEngine.swift */; };
+		C10000270000000000000001 /* MusicStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* MusicStudio.swift */; };
 		C10000040000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C20000050000000000000001 /* Assets.xcassets */; };
 		C10000120000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		C10000130000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -69,6 +80,10 @@
 		C10000240000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
 		C10000980000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000990000000000000001 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		C10000A10000000000000001 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = M20000010000000000000001 /* MLX */; };
+		C10000A20000000000000001 /* MLXNN in Frameworks */ = {isa = PBXBuildFile; productRef = M20000020000000000000001 /* MLXNN */; };
+		C10000A30000000000000001 /* MLXRandom in Frameworks */ = {isa = PBXBuildFile; productRef = M20000030000000000000001 /* MLXRandom */; };
+		C10000A40000000000000001 /* MLXFast in Frameworks */ = {isa = PBXBuildFile; productRef = M20000040000000000000001 /* MLXFast */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -115,6 +130,7 @@
 		B20000140000000000000001 /* AgentAndServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentAndServerTests.swift; sourceTree = "<group>"; };
 		B20000150000000000000001 /* QwenChatFormatterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QwenChatFormatterTests.swift; sourceTree = "<group>"; };
 		B20000160000000000000001 /* MemoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryStoreTests.swift; sourceTree = "<group>"; };
+		B20000170000000000000001 /* MusicStudioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicStudioTests.swift; sourceTree = "<group>"; };
 		C20000000000000000000001 /* Zigvee.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Zigvee.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C20000010000000000000001 /* ZigveeGUIApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZigveeGUIApp.swift; sourceTree = "<group>"; };
 		C20000020000000000000001 /* ChatViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViewModel.swift; sourceTree = "<group>"; };
@@ -129,6 +145,9 @@
 		C20000140000000000000001 /* LLMTrainerWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMTrainerWindowView.swift; sourceTree = "<group>"; };
 		C20000160000000000000001 /* MediaManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaManager.swift; sourceTree = "<group>"; };
 		C20000170000000000000001 /* MediaManagerWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaManagerWindowView.swift; sourceTree = "<group>"; };
+		C20000180000000000000001 /* AceStepTokenizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AceStepTokenizer.swift; sourceTree = "<group>"; };
+		C20000190000000000000001 /* AceStepMLXEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AceStepMLXEngine.swift; sourceTree = "<group>"; };
+		C20000200000000000000001 /* MusicStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicStudio.swift; sourceTree = "<group>"; };
 		C20000040000000000000001 /* ZigveeGUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ZigveeGUI.entitlements; sourceTree = "<group>"; };
 		C20000150000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C20000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -150,6 +169,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000990000000000000001 /* llama.xcframework in Frameworks */,
+				B10000A10000000000000001 /* MLX in Frameworks */,
+				B10000A20000000000000001 /* MLXNN in Frameworks */,
+				B10000A30000000000000001 /* MLXRandom in Frameworks */,
+				B10000A40000000000000001 /* MLXFast in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -158,6 +181,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				C10000980000000000000001 /* llama.xcframework in Frameworks */,
+				C10000A10000000000000001 /* MLX in Frameworks */,
+				C10000A20000000000000001 /* MLXNN in Frameworks */,
+				C10000A30000000000000001 /* MLXRandom in Frameworks */,
+				C10000A40000000000000001 /* MLXFast in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -212,6 +239,7 @@
 				B20000130000000000000001 /* ChatClientTests.swift */,
 				B20000150000000000000001 /* QwenChatFormatterTests.swift */,
 				B20000160000000000000001 /* MemoryStoreTests.swift */,
+				B20000170000000000000001 /* MusicStudioTests.swift */,
 				B20000140000000000000001 /* AgentAndServerTests.swift */,
 			);
 			path = zigveeTests;
@@ -233,6 +261,9 @@
 				C20000140000000000000001 /* LLMTrainerWindowView.swift */,
 				C20000160000000000000001 /* MediaManager.swift */,
 				C20000170000000000000001 /* MediaManagerWindowView.swift */,
+				C20000180000000000000001 /* AceStepTokenizer.swift */,
+				C20000190000000000000001 /* AceStepMLXEngine.swift */,
+				C20000200000000000000001 /* MusicStudio.swift */,
 				C20000050000000000000001 /* Assets.xcassets */,
 				C20000060000000000000001 /* AppIcon.xcf */,
 				C20000040000000000000001 /* ZigveeGUI.entitlements */,
@@ -281,6 +312,12 @@
 			dependencies = (
 			);
 			name = zigveeTests;
+			packageProductDependencies = (
+				M10000010000000000000001 /* MLX */,
+				M10000020000000000000001 /* MLXNN */,
+				M10000030000000000000001 /* MLXRandom */,
+				M10000040000000000000001 /* MLXFast */,
+			);
 			productName = zigveeTests;
 			productReference = B20000000000000000000001 /* zigveeTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
@@ -299,7 +336,13 @@
 			dependencies = (
 			);
 			name = ZigveeGUI;
-			productName = LocalAI;
+			packageProductDependencies = (
+				M20000010000000000000001 /* MLX */,
+				M20000020000000000000001 /* MLXNN */,
+				M20000030000000000000001 /* MLXRandom */,
+				M20000040000000000000001 /* MLXFast */,
+			);
+			productName = Zigvee;
 			productReference = C20000000000000000000001 /* Zigvee.app */;
 			productType = "com.apple.product-type.application";
 		};
@@ -333,6 +376,9 @@
 				Base,
 			);
 			mainGroup = A50000010000000000000001;
+			packageReferences = (
+				M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */,
+			);
 			productRefGroup = A50000030000000000000001 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -400,6 +446,10 @@
 				B10000220000000000000001 /* GGUFTrainer.swift in Sources */,
 				B10000230000000000000001 /* MediaManager.swift in Sources */,
 				B10000240000000000000001 /* WebServer.swift in Sources */,
+				B10000250000000000000001 /* AceStepTokenizer.swift in Sources */,
+				B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */,
+				B10000270000000000000001 /* MusicStudio.swift in Sources */,
+				B10000280000000000000001 /* MusicStudioTests.swift in Sources */,
 				B10000140000000000000001 /* AgentAndServerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -421,6 +471,9 @@
 				C10000200000000000000001 /* LLMTrainerWindowView.swift in Sources */,
 				C10000220000000000000001 /* MediaManager.swift in Sources */,
 				C10000230000000000000001 /* MediaManagerWindowView.swift in Sources */,
+				C10000250000000000000001 /* AceStepTokenizer.swift in Sources */,
+				C10000260000000000000001 /* AceStepMLXEngine.swift in Sources */,
+				C10000270000000000000001 /* MusicStudio.swift in Sources */,
 				C10000180000000000000001 /* NativeLlamaEngine.swift in Sources */,
 				C10000170000000000000001 /* QwenChatFormatter.swift in Sources */,
 				C10000160000000000000001 /* CLIOptions.swift in Sources */,
@@ -707,6 +760,60 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ml-explore/mlx-swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.33.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		M10000010000000000000001 /* MLX */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLX;
+		};
+		M10000020000000000000001 /* MLXNN */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLXNN;
+		};
+		M10000030000000000000001 /* MLXRandom */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLXRandom;
+		};
+		M10000040000000000000001 /* MLXFast */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLXFast;
+		};
+		M20000010000000000000001 /* MLX */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLX;
+		};
+		M20000020000000000000001 /* MLXNN */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLXNN;
+		};
+		M20000030000000000000001 /* MLXRandom */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLXRandom;
+		};
+		M20000040000000000000001 /* MLXFast */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = M00000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLXFast;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A80000010000000000000001 /* Project object */;
 }
