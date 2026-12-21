@@ -35,6 +35,7 @@ struct MusicTrackItem: Identifiable, Codable, Equatable {
     var isFavorite: Bool = false
     var coverArtPath: String? = nil
     var generationSeconds: Double = 0
+    var modelName: String? = nil
 }
 
 struct MusicGenrePreset: Identifiable {
@@ -96,7 +97,7 @@ final class MusicLibraryStore {
               !decoded.isEmpty else {
             return [
                 SingerProfile(
-                    name: "Inframan (Electro-Pop Male)",
+                    name: "Zigvee (Electro-Pop Male)",
                     styleHint: "Polished futuristic electro-pop anthem, confident male lead vocals, bright arpeggiated synthesizers, heroic tech energy",
                     vocalGender: "male",
                     vocalLanguage: "en",
@@ -211,8 +212,8 @@ final class MusicAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
 final class MusicStudioViewModel: ObservableObject {
     static let presets: [MusicGenrePreset] = [
         MusicGenrePreset(
-            id: "inframan",
-            name: "Inframan Electro-Pop",
+            id: "zigvee",
+            name: "Zigvee Electro-Pop",
             caption: "Polished futuristic electro-pop anthem, confident male lead vocals, catchy pop hooks, driving synth bass, punchy four-on-the-floor beat, bright arpeggiated synthesizers, soaring anthemic chorus, modern high-quality production, heroic triumphant tech energy",
             bpm: 120,
             keyScale: "A Minor",
@@ -226,10 +227,10 @@ final class MusicStudioViewModel: ObservableObject {
             I'm the ghost in the wire, I'm the spark
 
             [chorus]
-            Inframan, Inframan
+            Zigvee, Zigvee
             Keeping all the lights on, doing what I can
             Uptime in my veins, automation in my hands
-            I'm the one who holds the line, I'm the Inframan
+            I'm the one who holds the line, I'm Zigvee
             """
         ),
         MusicGenrePreset(
@@ -279,7 +280,17 @@ final class MusicStudioViewModel: ObservableObject {
         ("zh", "Chinese"), ("hi", "Hindi"), ("unknown", "Auto")
     ]
 
-    // Parameters (1:1 parity with Flask Music Studio)
+    // Model Selection (Local Metal + Cloud Lyria + External MCP)
+    @Published var selectedModel: MusicModelKind = .aceStepTurbo {
+        didSet {
+            guard oldValue != selectedModel else { return }
+            applyModelDefaults()
+            refreshModelStatus()
+        }
+    }
+    @Published var selectedMCPServerID: UUID? = nil
+
+    // Parameters
     @Published var caption: String = MusicStudioViewModel.presets[0].caption
     @Published var lyrics: String = MusicStudioViewModel.presets[0].sampleLyrics
     @Published var instrumental: Bool = false
@@ -290,6 +301,7 @@ final class MusicStudioViewModel: ObservableObject {
     @Published var keyScale: String = "A Minor"
     @Published var timeSignature: String = "4/4"
     @Published var inferenceSteps: Int = 8
+    @Published var guidanceScale: Float = 1.0
     @Published var samplerMode: AceStepSamplerMode = .euler
     @Published var seedText: String = ""
     @Published var fadeInSeconds: Double = 0.0
@@ -314,28 +326,121 @@ final class MusicStudioViewModel: ObservableObject {
     @Published var progressDetail: String = ""
     @Published var statusError: String? = nil
     @Published var modelsReady: Bool = false
+    @Published var readinessLabel: String = "Ready"
     @Published var missingModels: [String] = []
 
     let store: MusicLibraryStore
+    let externalAPIs: ExternalAPISettingsStore
+    let mcpStore: MCPSettingsStore
     let player = MusicAudioPlayer()
     var onBeforeGenerateFreeLocalLLM: (() -> Void)?
     private var generationTask: Task<Void, Never>?
 
-    init(store: MusicLibraryStore = MusicLibraryStore()) {
+    init(
+        store: MusicLibraryStore = MusicLibraryStore(),
+        externalAPIs: ExternalAPISettingsStore? = nil,
+        mcpStore: MCPSettingsStore? = nil
+    ) {
         self.store = store
+        self.externalAPIs = externalAPIs ?? ExternalAPISettingsStore()
+        self.mcpStore = mcpStore ?? MCPSettingsStore()
         self.tracks = store.loadTracks()
         self.singerProfiles = store.loadProfiles()
+        self.selectedMCPServerID = self.mcpStore.servers.first?.id
         refreshModelStatus()
     }
 
     var modelsDirectory: URL {
-        AceStepMLXEngine.defaultModelsDirectory()
+        switch selectedModel {
+        case .aceStepTurbo, .aceStepBase, .aceStepSFT:
+            return AceStepMLXEngine.defaultModelsDirectory()
+        case .stableAudioOpenSmall:
+            return StableAudioMLXEngine.defaultModelsDirectory()
+        case .musicGenSmall:
+            return MusicGenMLXEngine.defaultModelsDirectory()
+        case .diffRhythm:
+            return DiffRhythmMLXEngine.defaultModelsDirectory()
+        case .googleLyria4, .googleLyria35, .googleLyria3Pro, .googleLyria3Clip, .mcpServer:
+            return StorageLocations.directory(for: .llmModels)
+        }
+    }
+
+    func applyModelDefaults() {
+        durationSeconds = max(selectedModel.minDurationSeconds, min(selectedModel.maxDurationSeconds, durationSeconds))
+        inferenceSteps = selectedModel.defaultSteps
+        guidanceScale = selectedModel.defaultGuidanceScale
+        if !selectedModel.supportsLyrics {
+            instrumental = true
+        }
+    }
+
+    func isModelReady(_ kind: MusicModelKind) -> Bool {
+        switch kind {
+        case .aceStepTurbo:
+            return AceStepMLXEngine.modelsStatus(in: AceStepMLXEngine.defaultModelsDirectory(), variantSubdirectory: "acestep-v15-turbo").ready
+        case .aceStepBase:
+            return AceStepMLXEngine.modelsStatus(in: AceStepMLXEngine.defaultModelsDirectory(), variantSubdirectory: "acestep-v15-base").ready
+        case .aceStepSFT:
+            return AceStepMLXEngine.modelsStatus(in: AceStepMLXEngine.defaultModelsDirectory(), variantSubdirectory: "acestep-v15-sft").ready
+        case .stableAudioOpenSmall:
+            return StableAudioMLXEngine.modelsStatus(in: StableAudioMLXEngine.defaultModelsDirectory()).ready
+        case .musicGenSmall:
+            return MusicGenMLXEngine.modelsStatus(in: MusicGenMLXEngine.defaultModelsDirectory()).ready
+        case .diffRhythm:
+            return DiffRhythmMLXEngine.modelsStatus(in: DiffRhythmMLXEngine.defaultModelsDirectory()).ready
+        case .googleLyria4, .googleLyria35, .googleLyria3Pro, .googleLyria3Clip:
+            return externalAPIs.hasKey(for: .gemini)
+        case .mcpServer:
+            return !mcpStore.servers.isEmpty
+        }
     }
 
     func refreshModelStatus() {
-        let status = AceStepMLXEngine.modelsStatus(in: modelsDirectory)
-        self.modelsReady = status.ready
-        self.missingModels = status.missing
+        switch selectedModel {
+        case .aceStepTurbo:
+            let st = AceStepMLXEngine.modelsStatus(in: AceStepMLXEngine.defaultModelsDirectory(), variantSubdirectory: "acestep-v15-turbo")
+            modelsReady = st.ready
+            missingModels = st.missing
+            readinessLabel = st.ready ? "Metal Ready" : "Not Downloaded"
+        case .aceStepBase:
+            let st = AceStepMLXEngine.modelsStatus(in: AceStepMLXEngine.defaultModelsDirectory(), variantSubdirectory: "acestep-v15-base")
+            modelsReady = st.ready
+            missingModels = st.missing
+            readinessLabel = st.ready ? "Metal Ready" : "Not Downloaded"
+        case .aceStepSFT:
+            let st = AceStepMLXEngine.modelsStatus(in: AceStepMLXEngine.defaultModelsDirectory(), variantSubdirectory: "acestep-v15-sft")
+            modelsReady = st.ready
+            missingModels = st.missing
+            readinessLabel = st.ready ? "Metal Ready" : "Not Downloaded"
+        case .stableAudioOpenSmall:
+            let st = StableAudioMLXEngine.modelsStatus(in: StableAudioMLXEngine.defaultModelsDirectory())
+            modelsReady = st.ready
+            missingModels = st.missing
+            readinessLabel = st.ready ? "Metal Ready" : "Not Downloaded"
+        case .musicGenSmall:
+            let st = MusicGenMLXEngine.modelsStatus(in: MusicGenMLXEngine.defaultModelsDirectory())
+            modelsReady = st.ready
+            missingModels = st.missing
+            readinessLabel = st.ready ? "Metal Ready" : "Not Downloaded"
+        case .diffRhythm:
+            let st = DiffRhythmMLXEngine.modelsStatus(in: DiffRhythmMLXEngine.defaultModelsDirectory())
+            modelsReady = st.ready
+            missingModels = st.missing
+            readinessLabel = st.ready ? "Metal Ready" : "Not Downloaded"
+        case .googleLyria4, .googleLyria35, .googleLyria3Pro, .googleLyria3Clip:
+            let hasKey = externalAPIs.hasKey(for: .gemini)
+            modelsReady = hasKey
+            missingModels = hasKey ? [] : ["Gemini API key in Settings (⌘,)"]
+            readinessLabel = hasKey ? "Gemini Ready" : "API Key Needed"
+        case .mcpServer:
+            if selectedMCPServerID == nil {
+                selectedMCPServerID = mcpStore.servers.first?.id
+            }
+            let hasServer = mcpStore.servers.contains(where: { $0.id == selectedMCPServerID }) || !mcpStore.servers.isEmpty
+            modelsReady = hasServer
+            missingModels = hasServer ? [] : ["Configure an MCP server in Settings (⌘,)"]
+            readinessLabel = hasServer ? "MCP Ready" : "No MCP Server"
+        }
     }
 
     var filteredTracks: [MusicTrackItem] {
@@ -394,19 +499,21 @@ final class MusicStudioViewModel: ObservableObject {
         }
         refreshModelStatus()
         guard modelsReady else {
-            statusError = "ACE-Step v1.5 models not found in \(modelsDirectory.path)."
+            statusError = "\(selectedModel.shortName) is not ready: \(missingModels.joined(separator: ", "))"
             return
         }
 
-        // Unload any active Metal chat LLM first so 8 GB Macs have full headroom for music synthesis
-        onBeforeGenerateFreeLocalLLM?()
+        // Unload any active Metal chat LLM before running local Metal music models
+        if selectedModel.isLocal {
+            onBeforeGenerateFreeLocalLLM?()
+        }
         player.stop()
 
         statusError = nil
         isGenerating = true
-        progressStage = "Starting ACE-Step v1.5 Turbo…"
+        progressStage = "Starting \(selectedModel.shortName)…"
         progressFraction = 0.02
-        progressDetail = "Preparing Swift MLX pipeline"
+        progressDetail = selectedModel.isLocal ? "Preparing Swift Metal pipeline" : "Preparing remote request"
 
         let activeProfile = singerProfiles.first { $0.id == selectedProfileID }
         let effectiveGender = vocalGender.isEmpty ? (activeProfile?.vocalGender ?? "") : vocalGender
@@ -419,18 +526,29 @@ final class MusicStudioViewModel: ObservableObject {
             return nil
         }()
 
+        let clampedDuration = max(selectedModel.minDurationSeconds, min(selectedModel.maxDurationSeconds, durationSeconds))
+        let variantSubdir: String = {
+            switch selectedModel {
+            case .aceStepBase: return "acestep-v15-base"
+            case .aceStepSFT: return "acestep-v15-sft"
+            default: return "acestep-v15-turbo"
+            }
+        }()
+
         let req = AceStepMusicRequest(
             caption: cleanCaption,
             lyrics: lyrics,
-            instrumental: instrumental,
+            instrumental: selectedModel.supportsLyrics ? instrumental : true,
             vocalGender: effectiveGender,
             vocalLanguage: effectiveLang,
             bpm: bpm,
-            durationSeconds: durationSeconds,
+            durationSeconds: clampedDuration,
             keyScale: keyScale,
             timeSignature: timeSignature,
             inferenceSteps: inferenceSteps,
+            guidanceScale: guidanceScale,
             shift: 3.0,
+            variantSubdirectory: variantSubdir,
             samplerMode: samplerMode,
             seed: parsedSeed,
             fadeInSeconds: fadeInSeconds,
@@ -442,20 +560,44 @@ final class MusicStudioViewModel: ObservableObject {
             outputDirectory: store.directory
         )
         let styleHint = activeProfile?.styleHint ?? ""
+        let chosenModel = selectedModel
+        let geminiKey = externalAPIs.apiKey(for: .gemini)
+        let chosenMCP = mcpStore.servers.first(where: { $0.id == selectedMCPServerID }) ?? mcpStore.servers.first
         let reqCopy = req
 
         generationTask = Task { [weak self] in
+            let progressCB: @Sendable (AceStepMusicProgress) -> Void = { prog in
+                Task { @MainActor [weak self] in
+                    self?.progressStage = prog.stage
+                    self?.progressFraction = prog.fraction
+                    self?.progressDetail = prog.detail
+                }
+            }
             guard let self else { return }
             do {
-                let res = try await AceStepMLXEngine.generateSong(
-                    request: reqCopy,
-                    singerStyleHint: styleHint
-                ) { prog in
-                    Task { @MainActor [weak self] in
-                        self?.progressStage = prog.stage
-                        self?.progressFraction = prog.fraction
-                        self?.progressDetail = prog.detail
+                let res: AceStepMusicResult
+                switch chosenModel {
+                case .aceStepTurbo, .aceStepBase, .aceStepSFT:
+                    res = try await AceStepMLXEngine.generateSong(request: reqCopy, singerStyleHint: styleHint, onProgress: progressCB)
+                case .stableAudioOpenSmall:
+                    res = try await StableAudioMLXEngine.generateAudio(request: reqCopy, onProgress: progressCB)
+                case .musicGenSmall:
+                    res = try await MusicGenMLXEngine.generateMusic(request: reqCopy, onProgress: progressCB)
+                case .diffRhythm:
+                    res = try await DiffRhythmMLXEngine.generateSong(request: reqCopy, singerStyleHint: styleHint, onProgress: progressCB)
+                case .googleLyria4, .googleLyria35, .googleLyria3Pro, .googleLyria3Clip:
+                    res = try await GoogleLyriaMusicClient.generateSong(
+                        modelID: chosenModel.rawValue,
+                        apiKey: geminiKey,
+                        request: reqCopy,
+                        singerStyleHint: styleHint,
+                        onProgress: progressCB
+                    )
+                case .mcpServer:
+                    guard let srv = chosenMCP else {
+                        throw NSError(domain: "MCPMusicClient", code: 404, userInfo: [NSLocalizedDescriptionKey: "No MCP server configured. Add one in Settings (⌘,)."])
                     }
+                    res = try await MCPMusicClient.generateSong(server: srv, request: reqCopy, singerStyleHint: styleHint, onProgress: progressCB)
                 }
 
                 let track = MusicTrackItem(
@@ -473,16 +615,17 @@ final class MusicStudioViewModel: ObservableObject {
                     vocalLanguage: reqCopy.vocalLanguage,
                     seed: res.seedUsed,
                     steps: reqCopy.inferenceSteps,
-                    audioFormat: reqCopy.audioFormat.rawValue,
+                    audioFormat: res.outputURL.pathExtension.lowercased(),
                     isFavorite: false,
                     coverArtPath: reqCopy.coverArtURL?.path,
-                    generationSeconds: res.elapsedSeconds
+                    generationSeconds: res.elapsedSeconds,
+                    modelName: chosenModel.shortName
                 )
                 self.tracks.insert(track, at: 0)
                 self.store.saveTracks(self.tracks)
                 self.isGenerating = false
                 self.progressFraction = 1.0
-                self.progressDetail = String(format: "Generated in %.1fs (seed %llu)", res.elapsedSeconds, res.seedUsed)
+                self.progressDetail = String(format: "Generated with %@ in %.1fs", chosenModel.shortName, res.elapsedSeconds)
                 self.player.play(track: track, url: res.outputURL)
             } catch is CancellationError {
                 self.isGenerating = false
@@ -626,22 +769,122 @@ struct MusicStudioWindowView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Zigvee Music Studio")
                             .font(.headline)
-                        Text("100% Swift Metal • ACE-Step v1.5 Turbo")
+                        Text(viewModel.selectedModel.subtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     Spacer()
                     HStack(spacing: 5) {
                         Circle()
                             .fill(viewModel.modelsReady ? Color.green : Color.orange)
                             .frame(width: 8, height: 8)
-                        Text(viewModel.modelsReady ? "MLX Ready" : "Models Missing")
+                        Text(viewModel.readinessLabel)
                             .font(.caption2.weight(.semibold))
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background((viewModel.modelsReady ? Color.green : Color.orange).opacity(0.15))
                     .clipShape(Capsule())
+                }
+
+                // Music Model Selector (Local Metal + Cloud Lyria + MCP)
+                GroupBox("Music Model") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Picker("Model", selection: $viewModel.selectedModel) {
+                                Section("Local Apple Silicon Metal (100% Swift)") {
+                                    ForEach(MusicModelKind.localModels) { kind in
+                                        Text("\(viewModel.isModelReady(kind) ? "● " : "○ ")\(kind.displayName)")
+                                            .tag(kind)
+                                    }
+                                }
+                                Section("Cloud & Remote") {
+                                    ForEach(MusicModelKind.cloudModels) { kind in
+                                        Text("\(viewModel.isModelReady(kind) ? "● " : "○ ")\(kind.displayName)")
+                                            .tag(kind)
+                                    }
+                                }
+                            }
+                            .labelsHidden()
+
+                            Button {
+                                viewModel.refreshModelStatus()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Refresh installed model status")
+                        }
+
+                        if viewModel.selectedModel == .mcpServer {
+                            if viewModel.mcpStore.servers.isEmpty {
+                                Text("No external MCP servers configured yet. Add one in Settings (⌘,).")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            } else {
+                                Picker("MCP Server", selection: $viewModel.selectedMCPServerID) {
+                                    ForEach(viewModel.mcpStore.servers) { srv in
+                                        Text("\(srv.name) (\(srv.url))").tag(Optional(srv.id))
+                                    }
+                                }
+                                .controlSize(.small)
+                            }
+                        } else if !viewModel.modelsReady {
+                            Text("Missing: \(viewModel.missingModels.joined(separator: ", "))")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                                .lineLimit(2)
+                        }
+                    }
+                    .padding(4)
+                }
+
+                // Song Length / Duration Controls
+                GroupBox("Song Length") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Duration:")
+                                .font(.caption.weight(.semibold))
+                            Text("\(formatTime(viewModel.durationSeconds)) (\(Int(viewModel.durationSeconds.rounded()))s)")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.15))
+                                .clipShape(Capsule())
+                            Spacer()
+                            Stepper(
+                                "",
+                                value: $viewModel.durationSeconds,
+                                in: viewModel.selectedModel.minDurationSeconds...viewModel.selectedModel.maxDurationSeconds,
+                                step: viewModel.selectedModel == .stableAudioOpenSmall ? 1 : 5
+                            )
+                            .labelsHidden()
+                            .controlSize(.small)
+                        }
+
+                        Slider(
+                            value: $viewModel.durationSeconds,
+                            in: viewModel.selectedModel.minDurationSeconds...viewModel.selectedModel.maxDurationSeconds,
+                            step: viewModel.selectedModel == .stableAudioOpenSmall ? 1 : 5
+                        )
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(viewModel.selectedModel.durationPresets, id: \.self) { sec in
+                                    let isSelected = abs(viewModel.durationSeconds - sec) < 0.5
+                                    Button(sec >= 60 ? "\(Int(sec) / 60)m\(Int(sec) % 60 == 0 ? "" : " \(Int(sec) % 60)s")" : "\(Int(sec))s") {
+                                        viewModel.durationSeconds = sec
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(isSelected ? .accentColor : .secondary)
+                                    .controlSize(.mini)
+                                }
+                            }
+                        }
+                    }
+                    .padding(4)
                 }
 
                 // Quick Style Presets
@@ -677,6 +920,7 @@ struct MusicStudioWindowView: View {
                 }
 
                 // Vocals, Gender, Language & Singer Profiles
+                if viewModel.selectedModel.supportsLyrics {
                 GroupBox("Vocals & Singer Profile") {
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle("Instrumental Only (No Vocals)", isOn: $viewModel.instrumental)
@@ -736,9 +980,10 @@ struct MusicStudioWindowView: View {
                     }
                     .padding(4)
                 }
+                }
 
                 // Musical & Diffusion Controls
-                GroupBox("Musical & Diffusion Parameters") {
+                GroupBox("Musical & Model Parameters") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("BPM: \(viewModel.bpm)").font(.caption.monospacedDigit())
@@ -746,11 +991,6 @@ struct MusicStudioWindowView: View {
                                 get: { Double(viewModel.bpm) },
                                 set: { viewModel.bpm = Int($0.rounded()) }
                             ), in: 40...220, step: 1)
-                        }
-
-                        HStack {
-                            Text("Duration: \(Int(viewModel.durationSeconds))s").font(.caption.monospacedDigit())
-                            Slider(value: $viewModel.durationSeconds, in: 10...180, step: 5)
                         }
 
                         HStack(spacing: 10) {
@@ -774,23 +1014,37 @@ struct MusicStudioWindowView: View {
                             }
                         }
 
-                        HStack {
-                            Text("Turbo Steps: \(viewModel.inferenceSteps)").font(.caption.monospacedDigit())
-                            Slider(value: Binding(
-                                get: { Double(viewModel.inferenceSteps) },
-                                set: { viewModel.inferenceSteps = Int($0.rounded()) }
-                            ), in: 4...20, step: 1)
+                        if viewModel.selectedModel.supportsSteps {
+                            HStack {
+                                Text("Steps: \(viewModel.inferenceSteps)").font(.caption.monospacedDigit())
+                                Slider(value: Binding(
+                                    get: { Double(viewModel.inferenceSteps) },
+                                    set: { viewModel.inferenceSteps = Int($0.rounded()) }
+                                ), in: 4...60, step: 1)
+                            }
+                        }
+
+                        if viewModel.selectedModel.supportsCFG {
+                            HStack {
+                                Text("Guidance (CFG): \(String(format: "%.1f", viewModel.guidanceScale))").font(.caption.monospacedDigit())
+                                Slider(value: Binding(
+                                    get: { Double(viewModel.guidanceScale) },
+                                    set: { viewModel.guidanceScale = Float($0) }
+                                ), in: 1.0...12.0, step: 0.5)
+                            }
                         }
 
                         HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Sampler").font(.caption2).foregroundStyle(.secondary)
-                                Picker("Sampler", selection: $viewModel.samplerMode) {
-                                    ForEach(AceStepSamplerMode.allCases) { s in
-                                        Text(s.label).tag(s)
+                            if viewModel.selectedModel == .aceStepTurbo || viewModel.selectedModel == .aceStepBase || viewModel.selectedModel == .aceStepSFT {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Sampler").font(.caption2).foregroundStyle(.secondary)
+                                    Picker("Sampler", selection: $viewModel.samplerMode) {
+                                        ForEach(AceStepSamplerMode.allCases) { s in
+                                            Text(s.label).tag(s)
+                                        }
                                     }
+                                    .labelsHidden()
                                 }
-                                .labelsHidden()
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Seed (blank = random)").font(.caption2).foregroundStyle(.secondary)
@@ -828,7 +1082,7 @@ struct MusicStudioWindowView: View {
                             .controlSize(.small)
                         }
 
-                        TextField("Output filename (optional, e.g. Inframan_4)", text: $viewModel.outputName)
+                        TextField("Output filename (optional, e.g. Zigvee_Anthem)", text: $viewModel.outputName)
                             .textFieldStyle(.roundedBorder)
                             .font(.caption)
                     }
@@ -884,7 +1138,7 @@ struct MusicStudioWindowView: View {
                         Button {
                             viewModel.generate()
                         } label: {
-                            Label("Generate Song on Apple Silicon Metal", systemImage: "waveform.badge.plus")
+                            Label("Generate with \(viewModel.selectedModel.shortName)", systemImage: "waveform.badge.plus")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
@@ -1051,6 +1305,15 @@ struct MusicStudioWindowView: View {
                         .background(Color.accentColor.opacity(0.14))
                         .foregroundStyle(Color.accentColor)
                         .clipShape(Capsule())
+                    if let m = track.modelName, !m.isEmpty {
+                        Text(m)
+                            .font(.caption2)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.14))
+                            .foregroundStyle(.secondary)
+                            .clipShape(Capsule())
+                    }
                 }
                 Text("\(formatTime(track.durationSeconds)) • \(track.bpm) BPM • \(track.keyScale.isEmpty ? "Auto" : track.keyScale) • \(track.instrumental ? "Instrumental" : "Vocals") • Seed \(track.seed)")
                     .font(.caption2)
@@ -1097,7 +1360,7 @@ struct MusicStudioWindowView: View {
     private var newProfileSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("New Singer Profile").font(.headline)
-            TextField("Profile name (e.g. Inframan Male)", text: $newProfName)
+            TextField("Profile name (e.g. Zigvee Male)", text: $newProfName)
                 .textFieldStyle(.roundedBorder)
             TextField("Voice & style hint", text: $newProfStyle)
                 .textFieldStyle(.roundedBorder)

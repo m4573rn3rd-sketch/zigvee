@@ -44,8 +44,10 @@ struct AceStepMusicRequest: Sendable {
     var durationSeconds: Double = 30.0 // 10...300
     var keyScale: String = ""          // e.g. "A Minor", "C Major", or ""
     var timeSignature: String = "4/4"  // "4/4", "3/4", "2/4", "6/8", or ""
-    var inferenceSteps: Int = 8        // Turbo default 8
+    var inferenceSteps: Int = 8        // Turbo default 8; Base/SFT default 32
+    var guidanceScale: Float = 1.0     // 1.0 for Turbo; ~7.0 for Base/SFT CFG
     var shift: Float = 3.0
+    var variantSubdirectory: String = "acestep-v15-turbo"
     var samplerMode: AceStepSamplerMode = .euler
     var seed: UInt64? = nil
     var fadeInSeconds: Double = 0.0
@@ -290,7 +292,7 @@ private func applyRoPE(_ q: MLXArray, _ k: MLXArray, cos: MLXArray, sin: MLXArra
     return (qEmbed, kEmbed)
 }
 
-private func makeRoPETables(seqLen: Int, headDim: Int, theta: Float = 1_000_000.0, dtype: DType) -> (cos: MLXArray, sin: MLXArray) {
+func makeRoPETables(seqLen: Int, headDim: Int, theta: Float = 1_000_000.0, dtype: DType) -> (cos: MLXArray, sin: MLXArray) {
     let arangeEven = MLXArray(stride(from: Float(0), to: Float(headDim), by: 2))
     let invFreq = MLXArray(1.0 as Float) / pow(MLXArray(theta), arangeEven / Float(headDim))
     let positions = MLXArray(0..<seqLen).asType(.float32)
@@ -734,7 +736,7 @@ private final class AceStepDiTDecoderModel: Module {
 
 // MARK: - Stage 3: AutoencoderOobleck Decoder (64-ch 25 Hz Latents -> 48 kHz Stereo Audio)
 
-private final class OobleckSnake1d: Module {
+final class OobleckSnake1d: Module {
     @ParameterInfo(key: "alpha") var alpha: MLXArray
     @ParameterInfo(key: "beta") var beta: MLXArray
 
@@ -754,7 +756,7 @@ private final class OobleckSnake1d: Module {
     }
 }
 
-private final class OobleckResidualUnit: Module {
+final class OobleckResidualUnit: Module {
     @ModuleInfo(key: "snake1") var snake1: OobleckSnake1d
     @ModuleInfo(key: "conv1") var conv1: Conv1d
     @ModuleInfo(key: "snake2") var snake2: OobleckSnake1d
@@ -778,7 +780,7 @@ private final class OobleckResidualUnit: Module {
     }
 }
 
-private final class OobleckDecoderBlock: Module {
+final class OobleckDecoderBlock: Module {
     @ModuleInfo(key: "snake1") var snake1: OobleckSnake1d
     @ModuleInfo(key: "conv_t1") var convT1: ConvTransposed1d
     @ModuleInfo(key: "res_unit1") var resUnit1: OobleckResidualUnit
@@ -806,7 +808,7 @@ private final class OobleckDecoderBlock: Module {
     }
 }
 
-private final class OobleckAudioDecoderModel: Module {
+final class OobleckAudioDecoderModel: Module {
     @ModuleInfo(key: "conv1") var conv1: Conv1d
     @ModuleInfo(key: "block") var block: [OobleckDecoderBlock]
     @ModuleInfo(key: "snake1") var snake1: OobleckSnake1d
@@ -850,13 +852,13 @@ enum AceStepMLXEngine {
         return base.appendingPathComponent("acestep-v15")
     }
 
-    static func modelsStatus(in root: URL) -> (ready: Bool, missing: [String]) {
+    static func modelsStatus(in root: URL, variantSubdirectory: String = "acestep-v15-turbo") -> (ready: Bool, missing: [String]) {
         let fm = FileManager.default
         let required = [
             "Qwen3-Embedding-0.6B/model.safetensors",
             "Qwen3-Embedding-0.6B/tokenizer.json",
-            "acestep-v15-turbo/model.safetensors",
-            "acestep-v15-turbo/silence_latent.pt",
+            "\(variantSubdirectory)/model.safetensors",
+            "\(variantSubdirectory)/silence_latent.pt",
             "vae/diffusion_pytorch_model.safetensors"
         ]
         let missing = required.filter { !fm.fileExists(atPath: root.appendingPathComponent($0).path) }
@@ -871,12 +873,13 @@ enum AceStepMLXEngine {
         try await Task.detached(priority: .userInitiated) {
             let startTime = Date()
             let root = request.modelsRootDirectory
-            let status = modelsStatus(in: root)
+            let variant = request.variantSubdirectory
+            let status = modelsStatus(in: root, variantSubdirectory: variant)
             guard status.ready else {
                 throw NSError(
                     domain: "AceStepMLXEngine",
                     code: 404,
-                    userInfo: [NSLocalizedDescriptionKey: "Missing ACE-Step v1.5 model files in \(root.path): \(status.missing.joined(separator: ", "))"]
+                    userInfo: [NSLocalizedDescriptionKey: "Missing model files in \(root.path): \(status.missing.joined(separator: ", "))"]
                 )
             }
 
@@ -937,7 +940,7 @@ enum AceStepMLXEngine {
             onProgress(AceStepMusicProgress(stage: "Stage 2/4: Building Song Conditioning", fraction: 0.16, detail: "Running Lyric & Timbre Encoders…"))
 
             let silenceLatent = try SilenceLatentLoader.load(
-                from: root.appendingPathComponent("acestep-v15-turbo/silence_latent.pt"),
+                from: root.appendingPathComponent("\(variant)/silence_latent.pt"),
                 dtype: .bfloat16
             )
             let latentFrames = max(50, min(15_000, Int(round(request.durationSeconds * 25.0))))
@@ -946,12 +949,14 @@ enum AceStepMLXEngine {
             let contextLatents = concatenated([srcLatents, chunkMasks], axis: -1) // [1, T, 128]
             let referLatent = silenceLatent[0..., 0..<750, 0...]                  // [1, 750, 64]
 
-            // Load ACE-Step weights once, run ConditionEncoder, build & quantize DiT, then immediately release raw bf16 dictionary!
+            // Load weights once, run ConditionEncoder, build & quantize DiT, then immediately release raw bf16 dictionary!
             let encoderHidden: MLXArray
+            let nullConditionEmb: MLXArray?
             var dit: AceStepDiTDecoderModel?
             let bitsLabel = use4BitDiT ? "4-bit Metal" : "8-bit Metal"
             do {
-                let aceAllWeights = try loadArrays(url: root.appendingPathComponent("acestep-v15-turbo/model.safetensors"))
+                let aceAllWeights = try loadArrays(url: root.appendingPathComponent("\(variant)/model.safetensors"))
+                nullConditionEmb = aceAllWeights["null_condition_emb"]?.asType(.bfloat16)
 
                 do {
                     var encDict: [String: MLXArray] = [:]
@@ -970,9 +975,9 @@ enum AceStepMLXEngine {
                 }
                 Memory.clearCache()
 
-                // MARK: Stage 2B — Build & Quantize 24-Layer Turbo DiT (before releasing raw BF16 weights)
+                // MARK: Stage 2B — Build & Quantize 24-Layer DiT (before releasing raw BF16 weights)
                 try Task.checkCancellation()
-                onProgress(AceStepMusicProgress(stage: "Stage 3/4: Composing Audio (\(bitsLabel))", fraction: 0.24, detail: "Loading & quantizing ACE-Step v1.5 Turbo DiT…"))
+                onProgress(AceStepMusicProgress(stage: "Stage 3/4: Composing Audio (\(bitsLabel))", fraction: 0.24, detail: "Loading & quantizing \(variant) DiT…"))
 
                 var decDict: [String: MLXArray] = [:]
                 for (k, v) in aceAllWeights where k.hasPrefix("decoder.") {
@@ -1019,6 +1024,17 @@ enum AceStepMLXEngine {
                 let projectedEnc = activeDiT.projectCondition(encoderHidden)
                 eval(projectedEnc)
 
+                let useCFG = request.guidanceScale > 1.01 && nullConditionEmb != nil
+                let projectedUncond: MLXArray?
+                if useCFG, let nullEmb = nullConditionEmb {
+                    let expandedNull = broadcast(nullEmb, to: encoderHidden.shape)
+                    let pU = activeDiT.projectCondition(expandedNull)
+                    eval(pU)
+                    projectedUncond = pU
+                } else {
+                    projectedUncond = nil
+                }
+
                 let paddedLen = (latentFrames % 2 == 0) ? latentFrames : (latentFrames + 1)
                 let patchSeqLen = paddedLen / 2
                 let (ropeCos, ropeSin) = makeRoPETables(seqLen: patchSeqLen, headDim: 128, theta: 1_000_000.0, dtype: .bfloat16)
@@ -1028,6 +1044,36 @@ enum AceStepMLXEngine {
                 let schedule = AceStepPromptBuilder.timestepSchedule(shift: request.shift, steps: request.inferenceSteps)
                 let numSteps = schedule.count
                 let cache = CrossAttentionCache()
+                let uncondCache = CrossAttentionCache()
+
+                func evalVelocity(_ xIn: MLXArray, _ tIn: MLXArray) -> MLXArray {
+                    let vCond = activeDiT(
+                        xt: xIn,
+                        timestep: tIn,
+                        projectedEncoderHidden: projectedEnc,
+                        contextLatents: contextLatents,
+                        cos: ropeCos,
+                        sin: ropeSin,
+                        slidingMask: slidingMask,
+                        cache: cache
+                    )
+                    if let pUncond = projectedUncond {
+                        eval(vCond)
+                        let vUncond = activeDiT(
+                            xt: xIn,
+                            timestep: tIn,
+                            projectedEncoderHidden: pUncond,
+                            contextLatents: contextLatents,
+                            cos: ropeCos,
+                            sin: ropeSin,
+                            slidingMask: slidingMask,
+                            cache: uncondCache
+                        )
+                        let gs = MLXArray(request.guidanceScale).asType(.bfloat16)
+                        return vUncond + gs * (vCond - vUncond)
+                    }
+                    return vCond
+                }
 
                 var xt = MLXRandom.normal([1, latentFrames, 64]).asType(.bfloat16)
                 eval(xt)
@@ -1036,23 +1082,15 @@ enum AceStepMLXEngine {
                     try Task.checkCancellation()
                     let tCurr = schedule[stepIdx]
                     let frac = 0.26 + (0.54 * Double(stepIdx) / Double(max(1, numSteps)))
+                    let modeTag = useCFG ? "CFG \(String(format: "%.1f", request.guidanceScale))" : "Turbo"
                     onProgress(AceStepMusicProgress(
                         stage: "Stage 3/4: Composing Audio (\(bitsLabel))",
                         fraction: frac,
-                        detail: "Turbo diffusion step \(stepIdx + 1) of \(numSteps) (t=\(String(format: "%.2f", tCurr)))…"
+                        detail: "\(modeTag) step \(stepIdx + 1) of \(numSteps) (t=\(String(format: "%.2f", tCurr)))…"
                     ))
 
                     let tArr = MLXArray([tCurr]).asType(.bfloat16)
-                    let vt = activeDiT(
-                        xt: xt,
-                        timestep: tArr,
-                        projectedEncoderHidden: projectedEnc,
-                        contextLatents: contextLatents,
-                        cos: ropeCos,
-                        sin: ropeSin,
-                        slidingMask: slidingMask,
-                        cache: cache
-                    )
+                    let vt = evalVelocity(xt, tArr)
                     eval(vt)
 
                     if stepIdx == numSteps - 1 {
@@ -1065,16 +1103,7 @@ enum AceStepMLXEngine {
                             let xtPred = xt - vt * MLXArray(dt).asType(.bfloat16)
                             eval(xtPred)
                             let tNextArr = MLXArray([tNext]).asType(.bfloat16)
-                            let vt2 = activeDiT(
-                                xt: xtPred,
-                                timestep: tNextArr,
-                                projectedEncoderHidden: projectedEnc,
-                                contextLatents: contextLatents,
-                                cos: ropeCos,
-                                sin: ropeSin,
-                                slidingMask: slidingMask,
-                                cache: cache
-                            )
+                            let vt2 = evalVelocity(xtPred, tNextArr)
                             eval(vt2)
                             let vtAvg = (vt + vt2) * MLXArray(Float(0.5)).asType(.bfloat16)
                             xt = xt - vtAvg * MLXArray(dt).asType(.bfloat16)
@@ -1209,7 +1238,7 @@ enum AceStepMLXEngine {
 
     /// Converts PyTorch `AutoencoderOobleck` decoder weights (`weight_g` + `weight_v` -> fused `weight`,
     /// axis swaps for Conv1d & ConvTranspose1d, Snake1d squeeze).
-    private static func convertOobleckDecoderWeights(_ raw: [String: MLXArray]) -> [String: MLXArray] {
+    static func convertOobleckDecoderWeights(_ raw: [String: MLXArray]) -> [String: MLXArray] {
         var out: [String: MLXArray] = [:]
         var handled: Set<String> = []
         let keys = raw.keys.filter { $0.hasPrefix("decoder.") }.sorted()
@@ -1257,7 +1286,7 @@ enum AceStepMLXEngine {
         return out
     }
 
-    private static func appendStereo(from arrayNLC: MLXArray, left: inout [Float], right: inout [Float]) {
+    static func appendStereo(from arrayNLC: MLXArray, left: inout [Float], right: inout [Float]) {
         let count = arrayNLC.dim(1)
         let flat = arrayNLC.asType(.float32).asArray(Float.self)
         guard flat.count >= count * 2 else { return }
@@ -1319,7 +1348,7 @@ enum AceStepMLXEngine {
         }
     }
 
-    private static func writeWAV(left: [Float], right: [Float], sampleRate: Int, to url: URL) throws {
+    static func writeWAV(left: [Float], right: [Float], sampleRate: Int, to url: URL) throws {
         let count = min(left.count, right.count)
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate), channels: 2),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else {
@@ -1347,10 +1376,11 @@ enum AceStepMLXEngine {
         try file.write(from: buffer)
     }
 
-    private static func exportM4AWithMetadata(
+    static func exportM4AWithMetadata(
         sourceWAV: URL,
         destinationM4A: URL,
         title: String,
+        artist: String = "Zigvee Music Studio",
         coverArtURL: URL?
     ) async throws {
         let asset = AVURLAsset(url: sourceWAV)
@@ -1371,7 +1401,7 @@ enum AceStepMLXEngine {
 
         let artistItem = AVMutableMetadataItem()
         artistItem.identifier = .commonIdentifierArtist
-        artistItem.value = "Zigvee Music Studio (ACE-Step v1.5)" as NSString
+        artistItem.value = artist as NSString
         metadata.append(artistItem)
 
         if let artURL = coverArtURL, let artData = try? Data(contentsOf: artURL) {
@@ -1406,7 +1436,7 @@ enum AceStepMLXEngine {
         return "zigvee-song-\(df.string(from: Date()))"
     }
 
-    private static func uniqueOutputURL(in dir: URL, baseName: String, ext: String) -> URL {
+    static func uniqueOutputURL(in dir: URL, baseName: String, ext: String) -> URL {
         var candidate = dir.appendingPathComponent("\(baseName).\(ext)")
         var suffix = 2
         while FileManager.default.fileExists(atPath: candidate.path) {

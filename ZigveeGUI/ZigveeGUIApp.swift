@@ -24,7 +24,7 @@ final class AppWindowRegistry: ObservableObject {
         return mgr
     }()
     lazy var sharedMusicStudio: MusicStudioViewModel = {
-        let studio = MusicStudioViewModel()
+        let studio = MusicStudioViewModel(externalAPIs: externalAPIs, mcpStore: mcpStore)
         studio.onBeforeGenerateFreeLocalLLM = {
             SharedLocalMetalPool.shared.shutdownAll()
         }
@@ -550,7 +550,7 @@ struct LocalAIGUIApp: App {
         }
         .defaultSize(width: 960, height: 640)
 
-        Window("Music Studio — ACE-Step v1.5", id: "music-studio") {
+        Window("Music Studio", id: "music-studio") {
             MusicStudioWindowView(viewModel: registry.sharedMusicStudio)
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }

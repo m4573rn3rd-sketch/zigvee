@@ -148,6 +148,44 @@ final class MusicStudioTests: XCTestCase {
         XCTAssertEqual(reloadedTracks.count, 1)
         XCTAssertEqual(reloadedTracks.first?.title, "Test Anthem")
         XCTAssertEqual(reloadedTracks.first?.isFavorite, true)
+
+        // Verify Zigvee default branding (no legacy Inframan references)
+        XCTAssertTrue(defaultProfiles.first?.name.contains("Zigvee") == true)
+        XCTAssertFalse(defaultProfiles.first?.name.localizedCaseInsensitiveContains("inframan") == true)
+        XCTAssertTrue(MusicStudioViewModel.presets.first?.name.contains("Zigvee") == true)
+        XCTAssertFalse(MusicStudioViewModel.presets.first?.sampleLyrics.localizedCaseInsensitiveContains("inframan") == true)
+    }
+
+    func testMusicModelCatalogRangesAndDefaults() {
+        XCTAssertEqual(MusicModelKind.localModels.count, 6)
+        XCTAssertEqual(MusicModelKind.cloudModels.count, 5)
+        XCTAssertEqual(MusicModelKind.stableAudioOpenSmall.maxDurationSeconds, 11)
+        XCTAssertEqual(MusicModelKind.musicGenSmall.maxDurationSeconds, 30)
+        XCTAssertEqual(MusicModelKind.aceStepTurbo.maxDurationSeconds, 300)
+        XCTAssertEqual(MusicModelKind.googleLyria4.maxDurationSeconds, 300)
+        XCTAssertTrue(MusicModelKind.aceStepBase.supportsCFG)
+        XCTAssertTrue(MusicModelKind.aceStepSFT.supportsCFG)
+        XCTAssertFalse(MusicModelKind.stableAudioOpenSmall.supportsLyrics)
+        XCTAssertFalse(MusicModelKind.musicGenSmall.supportsLyrics)
+        XCTAssertTrue(MusicModelKind.googleLyria4.isGoogleLyria)
+        for kind in MusicModelKind.allCases {
+            XCTAssertFalse(kind.durationPresets.isEmpty)
+            XCTAssertGreaterThanOrEqual(kind.maxDurationSeconds, kind.minDurationSeconds)
+        }
+    }
+
+    func testT5UnigramTokenizerRealVocab() throws {
+        let candidates = [
+            StableAudioMLXEngine.defaultModelsDirectory().appendingPathComponent("text_encoder/tokenizer.json"),
+            MusicGenMLXEngine.defaultModelsDirectory().appendingPathComponent("tokenizer.json")
+        ]
+        guard let tokURL = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
+            throw XCTSkip("T5 tokenizer.json not downloaded yet")
+        }
+        let tok = try T5UnigramTokenizer(tokenizerJSONURL: tokURL)
+        let ids = tok.encode("Upbeat synthwave electronic groove at 120 BPM", maxLength: 64)
+        XCTAssertGreaterThan(ids.count, 4)
+        XCTAssertEqual(ids.last, 1, "T5 Unigram tokenizer must terminate with EOS token ID 1")
     }
 
     func testAceStepTokenizerRealQwen3Vocab() throws {
@@ -246,5 +284,100 @@ final class MusicStudioTests: XCTestCase {
         let rms = sqrt(sumSq / Double(max(1, Int(buf.frameLength))))
         print(String(format: "[MusicTest] Generated %@ (%.2fs, elapsed %.1fs, RMS=%.4f)", result.outputURL.lastPathComponent, result.durationSeconds, result.elapsedSeconds, rms))
         XCTAssertGreaterThan(rms, 0.005, "Generated audio appears silent (RMS=\(rms))")
+    }
+
+    func testLiveMetalStableAudioIfOptedIn() async throws {
+        guard ProcessInfo.processInfo.environment["ZIGVEE_RUN_LIVE_STABLE_AUDIO"] == "1" else {
+            throw XCTSkip("Set ZIGVEE_RUN_LIVE_STABLE_AUDIO=1 to run live Stable Audio Open Small Metal test")
+        }
+        let root = StableAudioMLXEngine.defaultModelsDirectory()
+        let status = StableAudioMLXEngine.modelsStatus(in: root)
+        XCTAssertTrue(status.ready, "Missing Stable Audio Open Small models: \(status.missing)")
+
+        let outDir = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-live-sa-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: outDir) }
+
+        let req = AceStepMusicRequest(
+            caption: "120 BPM crisp futuristic electronic drum loop with bright synth chords",
+            lyrics: "",
+            instrumental: true,
+            bpm: 120,
+            durationSeconds: 5.0,
+            inferenceSteps: 8,
+            seed: 12345,
+            fadeInSeconds: 0.1,
+            fadeOutSeconds: 0.2,
+            audioFormat: .m4a,
+            outputName: "stable_audio_smoke",
+            modelsRootDirectory: root,
+            outputDirectory: outDir
+        )
+        let result = try await StableAudioMLXEngine.generateAudio(request: req) { prog in
+            print(String(format: "[StableAudioTest %.0f%%] %@ — %@", prog.fraction * 100, prog.stage, prog.detail))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.outputURL.path))
+        XCTAssertEqual(result.sampleRate, 44_100)
+        let audioFile = try AVAudioFile(forReading: result.outputURL)
+        XCTAssertEqual(audioFile.processingFormat.channelCount, 2)
+        let frameCount = AVAudioFrameCount(min(audioFile.length, 44_100 * 5))
+        let buf = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: frameCount)!
+        try audioFile.read(into: buf)
+        let ch0 = buf.floatChannelData![0]
+        var sumSq = 0.0
+        for i in 0..<Int(buf.frameLength) {
+            let v = Double(ch0[i])
+            XCTAssertTrue(v.isFinite)
+            sumSq += v * v
+        }
+        let rms = sqrt(sumSq / Double(max(1, Int(buf.frameLength))))
+        print(String(format: "[StableAudioTest] Generated %@ (%.2fs, elapsed %.1fs, RMS=%.4f)", result.outputURL.lastPathComponent, result.durationSeconds, result.elapsedSeconds, rms))
+        XCTAssertGreaterThan(rms, 0.005, "Stable Audio output appears silent (RMS=\(rms))")
+    }
+
+    func testLiveMetalMusicGenIfOptedIn() async throws {
+        guard ProcessInfo.processInfo.environment["ZIGVEE_RUN_LIVE_MUSICGEN"] == "1" else {
+            throw XCTSkip("Set ZIGVEE_RUN_LIVE_MUSICGEN=1 to run live MusicGen Small Metal test")
+        }
+        let root = MusicGenMLXEngine.defaultModelsDirectory()
+        let status = MusicGenMLXEngine.modelsStatus(in: root)
+        XCTAssertTrue(status.ready, "Missing MusicGen Small models: \(status.missing)")
+
+        let outDir = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-live-mg-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: outDir) }
+
+        let req = AceStepMusicRequest(
+            caption: "Upbeat retro chiptune synth melody with punchy drums",
+            lyrics: "",
+            instrumental: true,
+            bpm: 120,
+            durationSeconds: 5.0,
+            guidanceScale: 3.0,
+            seed: 54321,
+            fadeInSeconds: 0.1,
+            fadeOutSeconds: 0.2,
+            audioFormat: .m4a,
+            outputName: "musicgen_smoke",
+            modelsRootDirectory: root,
+            outputDirectory: outDir
+        )
+        let result = try await MusicGenMLXEngine.generateMusic(request: req) { prog in
+            print(String(format: "[MusicGenTest %.0f%%] %@ — %@", prog.fraction * 100, prog.stage, prog.detail))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.outputURL.path))
+        XCTAssertEqual(result.sampleRate, 32_000)
+        let audioFile = try AVAudioFile(forReading: result.outputURL)
+        let frameCount = AVAudioFrameCount(min(audioFile.length, 32_000 * 5))
+        let buf = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: frameCount)!
+        try audioFile.read(into: buf)
+        let ch0 = buf.floatChannelData![0]
+        var sumSq = 0.0
+        for i in 0..<Int(buf.frameLength) {
+            let v = Double(ch0[i])
+            XCTAssertTrue(v.isFinite)
+            sumSq += v * v
+        }
+        let rms = sqrt(sumSq / Double(max(1, Int(buf.frameLength))))
+        print(String(format: "[MusicGenTest] Generated %@ (%.2fs, elapsed %.1fs, RMS=%.4f)", result.outputURL.lastPathComponent, result.durationSeconds, result.elapsedSeconds, rms))
+        XCTAssertGreaterThan(rms, 0.005, "MusicGen output appears silent (RMS=\(rms))")
     }
 }
