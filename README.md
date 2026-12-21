@@ -2,7 +2,7 @@
 
 Native **Swift macOS GUI app (`Zigvee.app`) + cross-platform Swift CLI, MCP Server & Static Web Server (`zigvee`)** powered directly in-process by `llama.cpp` (`Frameworks/llama.xcframework`) on Apple Silicon Metal (and Linux `x86_64` / `arm64` via SwiftPM) — no background `llama-server` required — with Cloud APIs, Antigravity (`agy`) CLI, AI image generation, confirmation-gated local tools, and persistent **Markdown (`.md`) memory**.
 
-> **Website & Prebuilt Downloads:** [zigvee.com](http://zigvee.com) · [Download macOS `.dmg` & Linux `.zip`](http://zigvee.com/download.html) · [Zigvee GitHub Wiki](https://github.com/m4573rn3rd-sketch/zigvee/wiki)
+> **Website & Prebuilt Downloads:** [zigvee.com](https://zigvee.com) · [Download macOS `.dmg` & Linux `.zip`](https://zigvee.com/download.html) · [Zigvee GitHub Wiki](https://github.com/m4573rn3rd-sketch/zigvee/wiki)
 
 ## Screenshots & Animated GIFs
 
@@ -80,4 +80,4 @@ zigvee --serve-mcp --mcp-port 8090 --ctx-size 4096
 
 ## Developer
 
-Brandon McClain (<m4573rn3rd@gmail.com>) — [github.com/m4573rn3rd-sketch/zigvee](https://github.com/m4573rn3rd-sketch/zigvee) · [zigvee.com](http://zigvee.com)
+Brandon McClain (<m4573rn3rd@gmail.com>) — [github.com/m4573rn3rd-sketch/zigvee](https://github.com/m4573rn3rd-sketch/zigvee) · [zigvee.com](https://zigvee.com)
