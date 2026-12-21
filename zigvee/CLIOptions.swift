@@ -1,0 +1,422 @@
+import Foundation
+
+enum AppMetadata {
+    static let appName = "Zigvee"
+    static let version = "1.0.0"
+    static let developerName = "Brandon McClain"
+    static let developerEmail = "m4573rn3rd@gmail.com"
+    static let repositoryURL = "https://github.com/m4573rn3rd-sketch/zigvee"
+    static let copyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)"
+
+    static var versionLine: String {
+        "\(appName) \(version) — \(developerName) <\(developerEmail)>"
+    }
+}
+
+struct CLIOptions: Equatable {
+    var promptParts: [String] = []
+    var model: String?
+    var modelsDir: URL = expandPath("~/Downloads/source/llm_modles")
+    var url: URL?
+    var systemPrompt: String = "You are a helpful, concise, and accurate local AI assistant."
+    var ctxSize: Int = 4096
+    var temperature: Double = 0.7
+    var maxTokens: Int = 2048
+    var noTools: Bool = false
+    var autoApprove: Bool = false
+    var noThink: Bool = false
+    var hideThinking: Bool = false
+    var showStats: Bool = true
+    var listModels: Bool = false
+    var verbose: Bool = false
+    var showHelp: Bool = false
+    var showVersion: Bool = false
+    var serveMCP: Bool = false
+    var mcpHost: String = "0.0.0.0"
+    var mcpPort: UInt16 = 8090
+    var mcpAPIKey: String = ""
+    var mcpUpstreamURL: URL? = nil
+    var imageModelPath: URL? = nil
+    var imageModelsDir: URL? = nil
+    var serveWeb: Bool = false
+    var webHost: String = "0.0.0.0"
+    var webPort: UInt16 = 8080
+    var webRoot: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+
+    static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
+
+    static func parse(_ args: [String]) throws -> CLIOptions {
+        var opts = CLIOptions()
+        var i = 1
+        func requireValue(_ flag: String) throws -> String {
+            i += 1
+            guard i < args.count else {
+                throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing value for \(flag)"])
+            }
+            return args[i]
+        }
+
+        while i < args.count {
+            let arg = args[i]
+            switch arg {
+            case "-h", "--help":
+                opts.showHelp = true
+            case "-V", "--version":
+                opts.showVersion = true
+            case "-m", "--model":
+                opts.model = try requireValue(arg)
+            case "--models-dir":
+                opts.modelsDir = expandPath(try requireValue(arg))
+            case "--url":
+                let raw = try requireValue(arg)
+                guard let parsed = URL(string: raw), parsed.scheme != nil, parsed.host != nil else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid URL: \(raw)"])
+                }
+                opts.url = parsed
+            case "-s", "--system":
+                opts.systemPrompt = try requireValue(arg)
+            case "-c", "--ctx-size":
+                let val = try requireValue(arg)
+                guard let n = Int(val), n > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --ctx-size: \(val)"])
+                }
+                opts.ctxSize = n
+            case "-t", "--temp":
+                let val = try requireValue(arg)
+                guard let d = Double(val), d >= 0.0, d <= 2.0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --temp: \(val)"])
+                }
+                opts.temperature = d
+            case "--max-tokens":
+                let val = try requireValue(arg)
+                guard let n = Int(val), n > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --max-tokens: \(val)"])
+                }
+                opts.maxTokens = n
+            case "--no-tools":
+                opts.noTools = true
+            case "-y", "--yes":
+                opts.autoApprove = true
+            case "--no-think":
+                opts.noThink = true
+            case "--hide-thinking":
+                opts.hideThinking = true
+            case "--stats":
+                opts.showStats = true
+            case "--no-stats":
+                opts.showStats = false
+            case "--list-models":
+                opts.listModels = true
+            case "-v", "--verbose":
+                opts.verbose = true
+            case "--serve-mcp":
+                opts.serveMCP = true
+            case "--mcp-host":
+                opts.mcpHost = try requireValue(arg)
+            case "--mcp-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val), p > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --mcp-port: \(val)"])
+                }
+                opts.mcpPort = p
+            case "--mcp-api-key":
+                opts.mcpAPIKey = try requireValue(arg)
+            case "--mcp-upstream":
+                let raw = try requireValue(arg)
+                guard let parsed = URL(string: raw), parsed.scheme != nil, parsed.host != nil else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --mcp-upstream URL: \(raw)"])
+                }
+                opts.mcpUpstreamURL = parsed
+            case "--image-model":
+                opts.imageModelPath = expandPath(try requireValue(arg))
+            case "--image-models-dir":
+                opts.imageModelsDir = expandPath(try requireValue(arg))
+            case "--serve-web":
+                opts.serveWeb = true
+            case "--web-host":
+                opts.webHost = try requireValue(arg)
+            case "--web-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val), p > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --web-port: \(val)"])
+                }
+                opts.webPort = p
+            case "--web-root":
+                opts.webRoot = expandPath(try requireValue(arg))
+            case "--":
+                opts.promptParts.append(contentsOf: args[(i + 1)...])
+                return opts
+            default:
+                if arg.hasPrefix("-") {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unknown option: \(arg) (use --help)"])
+                }
+                opts.promptParts.append(arg)
+            }
+            i += 1
+        }
+        return opts
+    }
+
+    static func usageText() -> String {
+        """
+        Usage: zigvee [options] [prompt...]
+
+        Chat with local GGUF models in the terminal using llama.cpp (Metal), with tool calling.
+
+        Options:
+          -m, --model <path|name>   GGUF model path or name (default: \(defaultModelName))
+          --models-dir <dir>        Models directory (default: ~/Downloads/source/llm_modles)
+          --url <http://...>        Connect to an already-running llama-server
+          -s, --system <text>       System prompt
+          -c, --ctx-size <n>        Context window size (default: 4096)
+          -t, --temp <0.0-2.0>      Sampling temperature (default: 0.7)
+          --max-tokens <n>          Max tokens per response (default: 2048)
+          --no-tools                Disable local tool-calling (pure text chat)
+          -y, --yes                 Auto-approve all tool calls without prompts
+          --no-think                Disable model thinking/reasoning mode
+          --hide-thinking           Allow thinking internally but hide trace
+          --no-stats                Hide token/sec stats
+          --list-models             List available .gguf models and exit
+          --serve-mcp               Run built-in Streamable-HTTP MCP server
+          --mcp-host <ip>           MCP server bind address (default: 0.0.0.0)
+          --mcp-port <port>         MCP server port (default: 8090)
+          --mcp-api-key <key>       Optional Bearer token for MCP server auth
+          --mcp-upstream <url>      Optional upstream OpenAI/Ollama base URL
+          --image-model <path>      Optional diffusion model (.gguf/.safetensors) for MCP image generation
+          --image-models-dir <dir>  Optional directory containing image diffusion models
+          --serve-web               Run built-in Swift static web server (.html, .css, .js, .svg)
+          --web-host <ip>           Web server bind address (default: 0.0.0.0)
+          --web-port <port>         Web server port (default: 8080)
+          --web-root <dir>          Root directory to serve static web files from (default: current dir)
+          -v, --verbose             Show raw llama-server logs
+          -V, --version             Show version and developer info
+          -h, --help                Show this help
+        """
+    }
+}
+
+enum ModelStore {
+    static func listGGUFModels(in dir: URL) -> [URL] {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: []
+        ) else {
+            return []
+        }
+        return urls
+            .filter {
+                $0.pathExtension.lowercased() == "gguf" && !$0.lastPathComponent.hasPrefix("mmproj-")
+            }
+            .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+    }
+
+    static func resolveModelPath(modelArg: String?, modelsDir: URL) throws -> URL {
+        let fm = FileManager.default
+        if let arg = modelArg {
+            let direct = expandPath(arg)
+            if fm.fileExists(atPath: direct.path) {
+                return direct.resolvingSymlinksInPath()
+            }
+            let inDir = modelsDir.appendingPathComponent(arg)
+            if fm.fileExists(atPath: inDir.path) {
+                return inDir.resolvingSymlinksInPath()
+            }
+            let matches = listGGUFModels(in: modelsDir).filter {
+                $0.lastPathComponent.localizedCaseInsensitiveContains(arg)
+            }
+            if matches.count == 1 {
+                return matches[0].resolvingSymlinksInPath()
+            }
+            if matches.count > 1 {
+                let names = matches.map(\.lastPathComponent).joined(separator: ", ")
+                throw NSError(domain: "CLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Ambiguous model '\(arg)'. Matches: \(names)"])
+            }
+            throw NSError(domain: "CLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Model not found: \(arg)"])
+        }
+
+        let defaultURL = modelsDir.appendingPathComponent(CLIOptions.defaultModelName)
+        if fm.fileExists(atPath: defaultURL.path) {
+            return defaultURL.resolvingSymlinksInPath()
+        }
+        if let first = listGGUFModels(in: modelsDir).first {
+            return first.resolvingSymlinksInPath()
+        }
+        throw NSError(
+            domain: "CLI",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "No .gguf models found in \(modelsDir.path). Pass --model /path/to/model.gguf."]
+        )
+    }
+}
+
+enum ConversationStore {
+    static func buildSystemMessage(
+        base: String,
+        toolsEnabled: Bool,
+        memoryStore: MemoryStore? = nil
+    ) -> [String: Any] {
+        var content = toolsEnabled ? (base + LocalTools.systemAddendum) : base
+        if let memoryBlock = memoryStore?.systemPromptBlock() {
+            content += memoryBlock
+        }
+        return [
+            "role": "system",
+            "content": content
+        ]
+    }
+
+    static func save(_ messages: [[String: Any]], filename: String?, cwd: URL? = nil) throws -> URL {
+        let outURL: URL
+        if let filename, !filename.isEmpty {
+            outURL = expandPath(filename)
+        } else {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "yyyyMMdd-HHmmss"
+            let baseDir = cwd ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            outURL = baseDir.appendingPathComponent("chat-\(fmt.string(from: Date())).md")
+        }
+
+        var sections: [String] = []
+        for msg in messages {
+            let role = ((msg["role"] as? String) ?? "unknown").capitalized
+            var body = (msg["content"] as? String) ?? ""
+            if let tcs = msg["tool_calls"] as? [[String: Any]], !tcs.isEmpty {
+                let desc = tcs.compactMap { tc -> String? in
+                    guard let fn = tc["function"] as? [String: Any],
+                          let name = fn["name"] as? String else { return nil }
+                    let args = (fn["arguments"] as? String) ?? ""
+                    return "- `\(name)(\(args))`"
+                }.joined(separator: "\n")
+                body = (body.isEmpty ? "" : body + "\n\n") + "**Tool calls:**\n\(desc)"
+            }
+            sections.append("## \(role)\n\n\(body)\n")
+        }
+        try sections.joined(separator: "\n").write(to: outURL, atomically: true, encoding: .utf8)
+        return outURL
+    }
+}
+
+enum TurnRunner {
+    typealias ConfirmHandler = (String, [String: Any], Bool, inout Set<String>) -> LocalTools.ConfirmationDecision
+    typealias ExecuteHandler = (String, [String: Any]) -> (result: String, summary: String)
+
+    static func runTurnWithTools(
+        client: ChatBackend,
+        messages: inout [[String: Any]],
+        printPrefix: Bool,
+        autoApproveAll: Bool,
+        approvedTools: inout Set<String>,
+        onTaskChange: ((Task<Void, Never>?) -> Void)? = nil,
+        confirmHandler: ConfirmHandler = LocalTools.confirm,
+        executeHandler: ExecuteHandler = LocalTools.execute
+    ) async throws -> (timings: [String: Any]?, interrupted: Bool) {
+        var lastTimings: [String: Any]?
+
+        for _ in 0..<LocalTools.maxToolRounds {
+            var streamResult: StreamTurnResult?
+            var streamError: Error?
+
+            let snapshot = messages
+            let task = Task {
+                do {
+                    streamResult = try await client.streamOnce(messages: snapshot, printPrefix: printPrefix)
+                } catch {
+                    streamError = error
+                }
+            }
+            onTaskChange?(task)
+            await task.value
+            onTaskChange?(nil)
+
+            if let err = streamError {
+                throw err
+            }
+            guard let res = streamResult else {
+                return (lastTimings, true)
+            }
+            if let t = res.timings {
+                lastTimings = t
+            }
+            if res.interrupted {
+                if !res.content.isEmpty {
+                    messages.append(["role": "assistant", "content": res.content])
+                }
+                return (lastTimings, true)
+            }
+
+            if res.toolCalls.isEmpty {
+                if !res.content.isEmpty {
+                    messages.append(["role": "assistant", "content": res.content])
+                }
+                return (lastTimings, false)
+            }
+
+            var assistantMsg: [String: Any] = [
+                "role": "assistant",
+                "tool_calls": res.toolCalls.map { $0.toJSON() }
+            ]
+            assistantMsg["content"] = res.content.isEmpty ? NSNull() : res.content
+            messages.append(assistantMsg)
+
+            var quitLoop = false
+            for tc in res.toolCalls {
+                let parsedArgs: [String: Any]
+                if let data = tc.arguments.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) {
+                    if let dict = obj as? [String: Any] {
+                        parsedArgs = dict
+                    } else {
+                        parsedArgs = ["value": obj]
+                    }
+                } else if tc.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    parsedArgs = [:]
+                } else {
+                    let errJSON = LocalTools.jsonString(["error": "Invalid JSON arguments for \(tc.name)"])
+                    TerminalIO.writeOut(ANSI.style(ANSI.red, "  [tool error: malformed arguments for \(tc.name)]\n"))
+                    messages.append(["role": "tool", "tool_call_id": tc.id, "content": errJSON])
+                    continue
+                }
+
+                let decision = confirmHandler(tc.name, parsedArgs, autoApproveAll, &approvedTools)
+
+                switch decision {
+                case .quit:
+                    messages.append([
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": LocalTools.jsonString(["error": "User cancelled tool execution."])
+                    ])
+                    quitLoop = true
+                case .deny:
+                    TerminalIO.writeOut(ANSI.style(ANSI.yellow, "  [denied]\n"))
+                    messages.append([
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": LocalTools.jsonString([
+                            "error": "User denied execution of this tool. Do not retry this tool call; reply directly to the user."
+                        ])
+                    ])
+                case .allow:
+                    let (resultStr, summary) = executeHandler(tc.name, parsedArgs)
+                    TerminalIO.writeOut(ANSI.style(ANSI.dim, "  -> \(summary)\n"))
+                    messages.append([
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": resultStr
+                    ])
+                }
+
+                if quitLoop { break }
+            }
+
+            if quitLoop {
+                TerminalIO.writeOut(ANSI.style(ANSI.yellow, "[tool loop stopped]\n"))
+                return (lastTimings, true)
+            }
+        }
+
+        TerminalIO.writeOut(ANSI.style(ANSI.yellow, "[reached max tool rounds (\(LocalTools.maxToolRounds))]\n"))
+        return (lastTimings, false)
+    }
+}

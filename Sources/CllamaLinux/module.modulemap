@@ -1,0 +1,6 @@
+module llama [system] {
+    header "shim.h"
+    link "llama"
+    link "ggml"
+    export *
+}

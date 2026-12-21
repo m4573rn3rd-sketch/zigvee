@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zigvee — Native Swift AI Workspace, CLI, MCP &amp; Web Server</title>
+  <meta name="description" content="Zigvee: native Swift macOS GUI app (Zigvee.app) and cross-platform CLI powered in-process by llama.cpp on Apple Silicon Metal, with Cloud APIs, Antigravity CLI, AI image generation, Markdown memory, and built-in MCP &amp; Web servers.">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="/logo.svg" alt="Zigvee logo">
+        <span>Zigvee</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/download.html" style="color: var(--accent); font-weight: 700;">Download</a>
+        <a href="#showcase">Showcase</a>
+        <a href="#features">Features</a>
+        <a href="#controls">Controls</a>
+        <a href="https://github.com/m4573rn3rd-sketch/zigvee/wiki" target="_blank" rel="noopener">Wiki</a>
+      </nav>
+      <button id="theme-toggle" class="theme-btn" type="button">Light Mode</button>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <section class="hero">
+      <div class="badge-row">
+        <span class="badge">100% Native Swift</span>
+        <span class="badge">Apple Silicon Metal + Linux</span>
+        <span class="badge badge-ok">63 Automated Tests Passing</span>
+      </div>
+      <h1>Run Local &amp; Cloud AI <span class="gradient-text">with Zigvee</span></h1>
+      <p class="lead">
+        <strong>Zigvee.app</strong> and the cross-platform <code>zigvee</code> CLI run GGUF models in-process via
+        <code>llama.cpp</code> on Apple Silicon Metal — no background daemon required — alongside Google Gemini,
+        OpenAI ChatGPT, Anthropic Claude, Antigravity (<code>agy</code>), AI image generation, persistent Markdown
+        <code>.md</code> memory, and built-in Swift MCP &amp; Web servers.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="/download.html">Download for macOS (.dmg) &amp; Linux (.zip)</a>
+        <a class="btn btn-secondary" href="https://github.com/m4573rn3rd-sketch/zigvee/wiki" target="_blank" rel="noopener">Documentation Wiki</a>
+        <a class="btn btn-secondary" href="#controls">Controls Reference</a>
+      </div>
+
+      <div id="showcase" class="showcase-card">
+        <div id="gallery-tabs" class="showcase-tabs" role="tablist" aria-label="Zigvee screenshots and walkthrough GIFs"></div>
+        <div id="gallery-stage" class="showcase-stage" title="Click to enlarge">
+          <img id="gallery-img" src="/assets/zigvee-walkthrough.gif" alt="Zigvee.app Animated Walkthrough">
+        </div>
+        <div class="showcase-caption">
+          <span id="gallery-caption">Animated tour of Zigvee.app — Dark &amp; Light modes, Media Mode, Media Manager, Settings, and Memory.</span>
+          <span>Click image to open full-screen</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="block">
+      <div class="section-head">
+        <h2>Everything Built In — Zero Bloat</h2>
+        <p>Designed from the ground up in Swift &amp; SwiftUI for speed, privacy, and full control over local and remote models.</p>
+      </div>
+      <div class="features-grid">
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          </div>
+          <h3>In-Process Apple Silicon Metal</h3>
+          <p>Runs <code>Qwen3.5-4B</code>, <code>Phi-4-mini</code>, <code>Gemma 3n E2B/E4B</code>, and <code>Llama 3</code> directly via <code>llama.xcframework</code> with automatic chat-template detection, KV prefix caching, and safe single-model memory switching.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+          </div>
+          <h3>Cloud APIs, Antigravity (<code>agy</code>) &amp; MCP</h3>
+          <p>Switch seamlessly mid-conversation to <strong>Google Gemini</strong>, <strong>OpenAI ChatGPT</strong>, <strong>Anthropic Claude</strong>, local <strong>Antigravity CLI</strong>, or any external MCP server while preserving full shared chat context.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+          </div>
+          <h3>AI Image Generation &amp; Media Studio</h3>
+          <p>Toggle toolbar <strong>Media Mode</strong> to generate images directly inline in chat with live ETA countdowns, or open <strong>Media Manager</strong> (<kbd>⇧⌘I</kbd>) supporting <strong>Nano Banana 3</strong>, local Metal <code>sd-cli</code>, and remote MCP hosts.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 10h18M8 20h8"/></svg>
+          </div>
+          <h3>True Multi-Window &amp; Sub-Chats</h3>
+          <p>Open simultaneous independent Zigvee windows (<kbd>⌘N</kbd>) that share one Metal engine cleanly. Double-click any assistant reply to branch a native resizable <strong>Sub-Conversation</strong> window that keeps running even if closed.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          </div>
+          <h3>Colored Folders, <code>#tags</code> &amp; <code>.md</code> Memory</h3>
+          <p>Organize conversations inside nested color-coded folders, group threads with <code>+ Tag</code> pills, save human-readable dated notes in <code>MEMORY.md</code> (<kbd>⌘M</kbd>), and customize every save directory in Settings (<kbd>⌘,</kbd>).</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          </div>
+          <h3>Swift GGUF Trainer, MCP &amp; Web Server</h3>
+          <p>Train custom <code>.gguf</code> models natively in Swift + Accelerate BLAS (<kbd>⇧⌘T</kbd>), host a cross-platform MCP server (<code>zigvee --serve-mcp</code>), or serve static websites like this one with <code>zigvee --serve-web</code>.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="controls" class="block">
+      <div class="section-head">
+        <h2>Controls &amp; Shortcuts Reference</h2>
+        <p>Every toolbar button, sidebar action, inspector control, and shortcut — also built right into <strong>Help → Zigvee Help (<kbd>⌘?</kbd>)</strong>.</p>
+      </div>
+      <div class="controls-bar">
+        <input id="controls-search" class="search-input" type="search" placeholder="Filter controls, shortcuts, or features..." aria-label="Filter controls">
+        <a class="btn btn-secondary" href="https://github.com/m4573rn3rd-sketch/zigvee/wiki/GUI-Menus-Models-and-History" target="_blank" rel="noopener">Full Controls Guide →</a>
+      </div>
+      <div class="table-wrap">
+        <table id="controls-table">
+          <thead>
+            <tr>
+              <th>Control / Area</th>
+              <th>Shortcut</th>
+              <th>What It Does</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>New Independent Window</strong></td>
+              <td><kbd>⌘N</kbd></td>
+              <td>Opens another simultaneous Zigvee window without interrupting active local or MCP work.</td>
+            </tr>
+            <tr>
+              <td><strong>Left Sidebar (Folders &amp; <code>#tags</code>)</strong></td>
+              <td><kbd>⌘\</kbd></td>
+              <td>Toggle nested color-coded folders (double-click to rename/color), drag-and-drop grouping, search, sort, and <code>+</code> Tag filtering.</td>
+            </tr>
+            <tr>
+              <td><strong>Right Adaptive Inspector</strong></td>
+              <td><kbd>⌥⌘\</kbd></td>
+              <td>Model Controls in Chat Mode (Temperature, Top-P/K, Context, Working Folder, Token Usage, <code>agy</code> Mode/Effort, MCP Tools) or Media Controls in Media Mode.</td>
+            </tr>
+            <tr>
+              <td><strong>Toolbar Media Mode Toggle</strong></td>
+              <td>—</td>
+              <td>Switches the Model Picker and right inspector into Image Generation Mode and renders artwork inline in chat with live ETA.</td>
+            </tr>
+            <tr>
+              <td><strong>Media Manager Studio</strong></td>
+              <td><kbd>⇧⌘I</kbd></td>
+              <td>Generate, search, attach, copy, reuse prompts, or double-click any generated image to inspect full-screen.</td>
+            </tr>
+            <tr>
+              <td><strong>Sub-Conversation Window</strong></td>
+              <td>Double-click</td>
+              <td>Double-click any assistant bubble to open a resizable, minimizable, maximizable sub-thread that keeps running if closed.</td>
+            </tr>
+            <tr>
+              <td><strong>Attach Files (Text, Code, PDF, Vision)</strong></td>
+              <td><kbd>⌘U</kbd></td>
+              <td>Attach files via picker or drag-and-drop onto the chat window for both Local Metal and Cloud models.</td>
+            </tr>
+            <tr>
+              <td><strong>Markdown Memory Manager</strong></td>
+              <td><kbd>⌘M</kbd></td>
+              <td>Edit <code>MEMORY.md</code> and topic <code>.md</code> files, append quick dated notes, or toggle auto-approved memory saves.</td>
+            </tr>
+            <tr>
+              <td><strong>Swift <code>.gguf</code> Model Trainer</strong></td>
+              <td><kbd>⇧⌘T</kbd></td>
+              <td>Train and export a custom Llama-architecture <code>.gguf</code> model natively in Swift + Accelerate BLAS.</td>
+            </tr>
+            <tr>
+              <td><strong>Voice Input &amp; Spoken Responses</strong></td>
+              <td><kbd>⌘L</kbd></td>
+              <td>Native macOS microphone dictation (on-device Apple Silicon) and sentence-by-sentence TTS playback.</td>
+            </tr>
+            <tr>
+              <td><strong>Settings, Storage &amp; Model Downloader</strong></td>
+              <td><kbd>⌘,</kbd></td>
+              <td>Configure custom save folders, External API keys, Antigravity <code>agy</code>, Built-in &amp; External MCP servers, and download GGUFs.</td>
+            </tr>
+            <tr>
+              <td><strong>History, Import/Export &amp; Theme</strong></td>
+              <td><kbd>⌘Y</kbd> / <kbd>⇧⌘D</kbd></td>
+              <td>Inspect saved conversations &amp; tool audit logs (<kbd>⌘Y</kbd>), import/export (<kbd>⌘I</kbd>/<kbd>⌘E</kbd>), or flip Light/Dark mode (<kbd>⇧⌘D</kbd>).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="quickstart" class="block">
+      <div class="section-head">
+        <h2>Get Started in Seconds</h2>
+        <p>Download the prebuilt binary for your platform on the <a href="/download.html">Download page</a> — no compiler or source code needed.</p>
+      </div>
+      <div class="install-grid">
+        <div class="code-card">
+          <div class="code-head">
+            <span>macOS (.dmg) &amp; Linux (.zip) Install</span>
+            <a class="copy-btn" href="/download.html">Download →</a>
+          </div>
+          <pre><code id="cmd-macos"># macOS (Apple Silicon):
+# Open Zigvee-1.0.0-macos-arm64.dmg and drag Zigvee.app to Applications
+
+# Linux (x86_64):
+unzip zigvee-1.0.0-linux-x86_64.zip
+sudo install -m 755 zigvee-1.0.0-linux-x86_64/zigvee /usr/local/bin/zigvee</code></pre>
+        </div>
+
+        <div class="code-card">
+          <div class="code-head">
+            <span>CLI — Chat, MCP Server &amp; Web Server</span>
+            <button class="copy-btn" type="button" data-copy="cmd-cli">Copy</button>
+          </div>
+          <pre><code id="cmd-cli"># Interactive in-process Metal chat
+zigvee
+
+# Host the built-in 100% Swift MCP Server
+zigvee --serve-mcp --mcp-port 8090 --ctx-size 4096
+
+# Serve a static HTML/CSS/JS/SVG website (like zigvee.com!)
+zigvee --serve-web --web-port 8080 --web-root ./site</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>Zigvee</strong> — Built by Brandon McClain (<code>m4573rn3rd@gmail.com</code>) ·
+        <a href="/download.html">Download</a> ·
+        <a href="https://github.com/m4573rn3rd-sketch/zigvee/wiki" target="_blank" rel="noopener">Wiki</a>
+      </div>
+      <div class="health-pill">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="server-health">Checking /_health…</span>
+      </div>
+    </div>
+  </footer>
+
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Full-screen preview">
+    <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close preview">&times;</button>
+    <img id="lightbox-img" src="" alt="">
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

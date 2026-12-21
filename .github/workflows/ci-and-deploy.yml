@@ -1,0 +1,77 @@
+name: Zigvee CI & Deploy
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-test-deploy-linux:
+    runs-on: [ self-hosted, linux, x64 ]
+    steps:
+      - name: Checkout Zigvee
+        uses: actions/checkout@v4
+
+      - name: Run SwiftPM Unit Tests
+        run: swift test
+
+      - name: Build Release zigvee Binary
+        run: swift build -c release
+
+      - name: Package Binary-Only Linux ZIP & Deploy Website (main only)
+        if: github.event_name != 'pull_request'
+        run: |
+          set -e
+          sudo systemctl stop zigvee-web.service || true
+          sudo install -m 755 .build/release/zigvee /usr/local/bin/zigvee
+          sudo mkdir -p /var/www/zigvee/downloads
+          sudo cp -R website/. /var/www/zigvee/
+
+          STAGE="/tmp/zigvee-linux-zip"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/zigvee-1.0.0-linux-x86_64"
+          cp .build/release/zigvee "$STAGE/zigvee-1.0.0-linux-x86_64/zigvee"
+          chmod 755 "$STAGE/zigvee-1.0.0-linux-x86_64/zigvee"
+          cat >"$STAGE/zigvee-1.0.0-linux-x86_64/INSTALL.txt" << 'EOF'
+          Zigvee 1.0.0 — Prebuilt Linux (x86_64) Binary
+
+          Install:
+            sudo install -m 755 zigvee /usr/local/bin/zigvee
+
+          Usage:
+            zigvee --help
+            zigvee --serve-web --web-port 8080 --web-root ./site
+            zigvee --serve-mcp --mcp-port 8090 --mcp-upstream http://127.0.0.1:11434
+          EOF
+
+          python3 - << 'PY'
+          import os, zipfile
+          root = "/tmp/zigvee-linux-zip/zigvee-1.0.0-linux-x86_64"
+          out = "/tmp/zigvee-1.0.0-linux-x86_64.zip"
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+              for name in ["zigvee", "INSTALL.txt"]:
+                  p = os.path.join(root, name)
+                  info = zipfile.ZipInfo(f"zigvee-1.0.0-linux-x86_64/{name}")
+                  info.external_attr = (0o100755 if name == "zigvee" else 0o100644) << 16
+                  with open(p, "rb") as f:
+                      zf.writestr(info, f.read(), compress_type=zipfile.ZIP_DEFLATED)
+          PY
+
+          sudo install -m 644 /tmp/zigvee-1.0.0-linux-x86_64.zip /var/www/zigvee/downloads/zigvee-1.0.0-linux-x86_64.zip
+          rm -rf "$STAGE" /tmp/zigvee-1.0.0-linux-x86_64.zip
+
+          (
+            cd /var/www/zigvee/downloads
+            files=()
+            [ -f Zigvee-1.0.0-macos-arm64.dmg ] && files+=(Zigvee-1.0.0-macos-arm64.dmg)
+            [ -f zigvee-1.0.0-linux-x86_64.zip ] && files+=(zigvee-1.0.0-linux-x86_64.zip)
+            if [ "${#files[@]}" -gt 0 ]; then
+              sha256sum "${files[@]}" | sudo tee SHA256SUMS.txt >/dev/null
+            fi
+          )
+
+          sudo systemctl start zigvee-web.service
+          sleep 1
+          sudo systemctl is-active zigvee-web.service
