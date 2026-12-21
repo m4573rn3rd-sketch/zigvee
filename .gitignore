@@ -14,6 +14,8 @@ Frameworks/llama.xcframework/
 
 # Local LLM weights, chat transcripts, private state & helper scripts
 *.gguf
+*.safetensors
+*.pt
 chat-*.md
 history.json
 workspace_state.json
@@ -21,6 +23,8 @@ MEMORY.md
 api_keys.json
 mcp_servers.json
 media_library.json
+music_library.json
+singer_profiles.json
 .env
 *.env
 scripts/

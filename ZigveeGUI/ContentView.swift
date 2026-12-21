@@ -245,6 +245,13 @@ struct ContentView: View {
                 .help(viewModel.isMediaMode ? "Exit Media Generation Mode (return to Chat LLMs)" : "Switch to Media Generation Mode (Nano Banana 3, Local Metal & MCP Image Models)")
 
                 Button {
+                    openWindow(id: "music-studio")
+                } label: {
+                    Label("Music", systemImage: "music.note.list")
+                }
+                .help("Open Music Studio — Native Swift ACE-Step v1.5 Song Generator (⇧⌘M)")
+
+                Button {
                     viewModel.pickModelFile()
                 } label: {
                     Label("Open GGUF", systemImage: "folder")
@@ -2351,7 +2358,7 @@ struct HelpSheetView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("• Simultaneous Multi-Window (File → New Window / ⌘N): Open multiple independent windows to chat with different models or generate images in parallel without interrupting another window. Windows sharing the same local .gguf safely share one Metal engine.")
                             Text("• Storage & Save Locations (Settings ⌘,): Choose custom folders (with Reveal in Finder & Reset) for LLM Models, Image Models, Generated Media, Markdown Memory, Chat & Tool History, and Working Folder.")
-                            Text("• Dedicated Studio Windows: Open Tools → Media → Manager… (⇧⌘I) to generate, browse, search, and full-screen inspect AI images; open Tools → LLM → Train… (⇧⌘T) to train and export your own .gguf natively in Swift.")
+                            Text("• Dedicated Studio Windows: Open Tools → Media → Manager… (⇧⌘I) to generate, browse, search, and full-screen inspect AI images; open Tools → Media → Music Studio… (⇧⌘M) to compose full-length 48 kHz vocal/instrumental songs locally on Apple Silicon Metal with ACE-Step v1.5 Turbo (100% Swift); open Tools → LLM → Train… (⇧⌘T) to train and export your own .gguf natively in Swift.")
                             Text("• Voice & Audio (Settings ⌘,): Enable/disable Spoken Responses (macOS TTS voice & speed) and Microphone Voice Input (on-device Apple Silicon speech recognition + optional Auto-Send).")
                             Text("• Built-in 100% Swift MCP Server (Settings ⌘, or `local-ai --serve-mcp`): Serve local chat (/v1/chat/completions), MCP JSON-RPC (/mcp), and remote image generation (/v1/images/generations) on macOS or Linux/ARM64.")
                             Text("• Import / Export & History: File → Import (⌘I) / Export (⌘E) .md or .json transcripts; Tools → History (⌘Y) to audit past chats & tool calls; Tools → Memory Files (⌘M) to edit .md memory files.")
@@ -2365,6 +2372,7 @@ struct HelpSheetView: View {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
                             ShortcutRow(keys: "⌘ N", desc: "Open New Independent Zigvee Window (File → New Window)")
                             ShortcutRow(keys: "⇧ ⌘ I", desc: "Open Media Manager Window (Tools → Media → Manager)")
+                            ShortcutRow(keys: "⇧ ⌘ M", desc: "Open Music Studio — ACE-Step v1.5 (Tools → Media → Music Studio)")
                             ShortcutRow(keys: "⇧ ⌘ T", desc: "Open Swift .gguf Trainer Window (Tools → LLM → Train)")
                             ShortcutRow(keys: "⌘ \\", desc: "Show / Hide Conversations & Folders Sidebar")
                             ShortcutRow(keys: "⌥ ⌘ \\", desc: "Show / Hide Right Model Controls Panel")
