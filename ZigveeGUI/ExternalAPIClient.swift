@@ -155,20 +155,49 @@ enum AgyCLIClient {
         return nil
     }
 
+    /// Returns true when the selected `agy` model ID already encodes its reasoning effort
+    /// (e.g. `gemini-4-neon-high`, `claude-sonnet-5-5-medium`) or is an orchestrator model
+    /// where passing `--effort` conflicts with `--model`.
+    static func modelEmbedsEffort(_ modelID: String) -> Bool {
+        let lower = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        let suffixes = ["-none", "-low", "-medium", "-high", "-xhigh", "-max"]
+        if suffixes.contains(where: { lower.hasSuffix($0) }) {
+            return true
+        }
+        return lower.contains("orchestrator")
+    }
+
     static func parseModelsOutput(_ raw: String) -> [AgyCLIModelOption] {
         var out: [AgyCLIModelOption] = [AgyCLIModelOption(id: "", displayName: "Default (agy profile)")]
         var seen: Set<String> = [""]
-        for rawLine in raw.components(separatedBy: .newlines) {
+        let normalized = raw.replacingOccurrences(of: "\r", with: "\n")
+        for rawLine in normalized.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty,
+                  !line.lowercased().contains("fetching available models"),
                   !line.lowercased().hasPrefix("fetching"),
                   !line.lowercased().hasPrefix("usage"),
                   !line.lowercased().hasPrefix("error") else { continue }
-            let parts = line.split(separator: "\t", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespaces) }
-            guard let id = parts.first, !id.isEmpty, !id.contains(" "), !seen.contains(id) else { continue }
+            // `agy models` prints either tab-separated or multi-space-aligned columns:
+            //   gemini-4-neon-high            Gemini Neon (High)
+            var id = ""
+            var name = ""
+            if let tabIdx = line.firstIndex(of: "\t") {
+                id = String(line[..<tabIdx]).trimmingCharacters(in: .whitespaces)
+                name = String(line[line.index(after: tabIdx)...]).trimmingCharacters(in: .whitespaces)
+            } else if let spaceIdx = line.firstIndex(where: { $0 == " " }) {
+                id = String(line[..<spaceIdx]).trimmingCharacters(in: .whitespaces)
+                name = String(line[spaceIdx...]).trimmingCharacters(in: .whitespaces)
+            } else {
+                id = line
+                name = line
+            }
+            guard !id.isEmpty,
+                  id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil,
+                  !seen.contains(id) else { continue }
             seen.insert(id)
-            let name = parts.count > 1 && !parts[1].isEmpty ? parts[1] : id
-            out.append(AgyCLIModelOption(id: id, displayName: name))
+            out.append(AgyCLIModelOption(id: id, displayName: name.isEmpty ? id : name))
         }
         return out.count > 1 ? out : fallbackModels
     }
@@ -280,12 +309,16 @@ enum AgyCLIClient {
     ) -> [String] {
         var args = [
             "--output-format", "stream-json",
-            "--mode", mode.rawValue,
-            "--effort", effort.rawValue
+            "--mode", mode.rawValue
         ]
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanModel.isEmpty {
             args.append(contentsOf: ["--model", cleanModel])
+        }
+        // Only pass --effort when the chosen model doesn't already embed an effort level
+        // (otherwise `agy` errors with: `--model <id> conflicts with --effort=...`).
+        if !modelEmbedsEffort(cleanModel) {
+            args.append(contentsOf: ["--effort", effort.rawValue])
         }
         if let cid = conversationID?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
             args.append(contentsOf: ["--conversation", cid])

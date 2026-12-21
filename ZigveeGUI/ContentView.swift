@@ -4198,7 +4198,8 @@ struct ModelInspectorView: View {
 
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Effort")
+                            let effortPinned = AgyCLIClient.modelEmbedsEffort(viewModel.agySelectedModel)
+                            Text(effortPinned ? "Effort (in model)" : "Effort")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Picker("Effort", selection: $viewModel.agyEffort) {
@@ -4207,6 +4208,8 @@ struct ModelInspectorView: View {
                                 }
                             }
                             .labelsHidden()
+                            .disabled(effortPinned)
+                            .help(effortPinned ? "Reasoning effort is already set by the selected model." : "Reasoning effort for default agy model.")
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Agent Mode")
