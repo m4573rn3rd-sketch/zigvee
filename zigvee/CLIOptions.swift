@@ -42,6 +42,9 @@ struct CLIOptions: Equatable {
     var webHost: String = "0.0.0.0"
     var webPort: UInt16 = 8080
     var webRoot: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    var webDBPath: URL? = nil
+    var apiUser: String? = nil
+    var apiPassword: String? = nil
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -143,6 +146,12 @@ struct CLIOptions: Equatable {
                 opts.webPort = p
             case "--web-root":
                 opts.webRoot = expandPath(try requireValue(arg))
+            case "--web-db":
+                opts.webDBPath = expandPath(try requireValue(arg))
+            case "--api-user":
+                opts.apiUser = try requireValue(arg)
+            case "--api-password":
+                opts.apiPassword = try requireValue(arg)
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts
@@ -188,6 +197,9 @@ struct CLIOptions: Equatable {
           --web-host <ip>           Web server bind address (default: 0.0.0.0)
           --web-port <port>         Web server port (default: 8080)
           --web-root <dir>          Root directory to serve static web files from (default: current dir)
+          --web-db <path>           SQLite database file for /api/* REST endpoints (or ZIGVEE_WEB_DB)
+          --api-user <user>         Seed/update API username in SQLite (or ZIGVEE_API_USER)
+          --api-password <pass>     Seed/update API password in SQLite (or ZIGVEE_API_PASSWORD)
           -v, --verbose             Show raw llama-server logs
           -V, --version             Show version and developer info
           -h, --help                Show this help

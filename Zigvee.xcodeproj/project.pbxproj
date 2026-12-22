@@ -18,6 +18,7 @@
 		A10000090000000000000001 /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* MemoryStore.swift */; };
 		A10000100000000000000001 /* MCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* MCPServer.swift */; };
 		A10000110000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
+		A10000120000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
 		A10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		B10000020000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		B10000030000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -42,6 +43,7 @@
 		B10000220000000000000001 /* GGUFTrainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000130000000000000001 /* GGUFTrainer.swift */; };
 		B10000230000000000000001 /* MediaManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000160000000000000001 /* MediaManager.swift */; };
 		B10000240000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
+		B10000310000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
 		B10000250000000000000001 /* AceStepTokenizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000180000000000000001 /* AceStepTokenizer.swift */; };
 		B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000190000000000000001 /* AceStepMLXEngine.swift */; };
 		B10000270000000000000001 /* MusicStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* MusicStudio.swift */; };
@@ -82,6 +84,7 @@
 		C10000190000000000000001 /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* MemoryStore.swift */; };
 		C10000210000000000000001 /* MCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* MCPServer.swift */; };
 		C10000240000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
+		C10000300000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
 		C10000980000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000990000000000000001 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C10000A10000000000000001 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = M20000010000000000000001 /* MLX */; };
@@ -127,6 +130,7 @@
 		A20000100000000000000001 /* MemoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryStore.swift; sourceTree = "<group>"; };
 		A20000110000000000000001 /* MCPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServer.swift; sourceTree = "<group>"; };
 		A20000120000000000000001 /* WebServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebServer.swift; sourceTree = "<group>"; };
+		A20000130000000000000001 /* SQLiteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteStore.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* zigveeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = zigveeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000110000000000000001 /* CLIOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIOptionsTests.swift; sourceTree = "<group>"; };
 		B20000120000000000000001 /* ToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolsTests.swift; sourceTree = "<group>"; };
@@ -221,6 +225,7 @@
 				A20000100000000000000001 /* MemoryStore.swift */,
 				A20000110000000000000001 /* MCPServer.swift */,
 				A20000120000000000000001 /* WebServer.swift */,
+				A20000130000000000000001 /* SQLiteStore.swift */,
 				A20000040000000000000001 /* LlamaServer.swift */,
 				A20000050000000000000001 /* ChatClient.swift */,
 			);
@@ -423,6 +428,7 @@
 				A10000090000000000000001 /* MemoryStore.swift in Sources */,
 				A10000100000000000000001 /* MCPServer.swift in Sources */,
 				A10000110000000000000001 /* WebServer.swift in Sources */,
+				A10000120000000000000001 /* SQLiteStore.swift in Sources */,
 				A10000040000000000000001 /* LlamaServer.swift in Sources */,
 				A10000050000000000000001 /* ChatClient.swift in Sources */,
 			);
@@ -454,6 +460,7 @@
 				B10000220000000000000001 /* GGUFTrainer.swift in Sources */,
 				B10000230000000000000001 /* MediaManager.swift in Sources */,
 				B10000240000000000000001 /* WebServer.swift in Sources */,
+				B10000310000000000000001 /* SQLiteStore.swift in Sources */,
 				B10000250000000000000001 /* AceStepTokenizer.swift in Sources */,
 				B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */,
 				B10000270000000000000001 /* MusicStudio.swift in Sources */,
@@ -494,6 +501,7 @@
 				C10000190000000000000001 /* MemoryStore.swift in Sources */,
 				C10000210000000000000001 /* MCPServer.swift in Sources */,
 				C10000240000000000000001 /* WebServer.swift in Sources */,
+				C10000300000000000000001 /* SQLiteStore.swift in Sources */,
 				C10000140000000000000001 /* LlamaServer.swift in Sources */,
 				C10000150000000000000001 /* ChatClient.swift in Sources */,
 			);
