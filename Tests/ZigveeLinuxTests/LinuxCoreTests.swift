@@ -237,14 +237,15 @@ final class LinuxCoreTests: XCTestCase {
         let (_, dResp) = try await URLSession.shared.data(for: delReq)
         XCTAssertEqual((dResp as? HTTPURLResponse)?.statusCode, 200)
 
-        // 8. Password-protected /api-docs.html requires auth
+        // 8. Password-protected /api-docs.html requires auth (use simple URLSessionDelegate so Linux libcurl returns 401 immediately)
         try "<!doctype html><html><body><h1>Secret API Docs</h1></body></html>"
             .write(to: tmp.appendingPathComponent("api-docs.html"), atomically: true, encoding: .utf8)
-        let (_, docsUnauthResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/api-docs.html")!)
+        let (_, docsUnauthResp) = try await Self.noAuthChallengeSession.data(from: URL(string: "http://127.0.0.1:\(port)/api-docs.html")!)
         XCTAssertEqual((docsUnauthResp as? HTTPURLResponse)?.statusCode, 401)
+        XCTAssertTrue(((docsUnauthResp as? HTTPURLResponse)?.value(forHTTPHeaderField: "WWW-Authenticate") ?? "").contains("Basic"))
         var docsAuthReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api-docs")!)
         docsAuthReq.setValue("Basic \(basicToken)", forHTTPHeaderField: "Authorization")
-        let (docsData, docsAuthResp) = try await URLSession.shared.data(for: docsAuthReq)
+        let (docsData, docsAuthResp) = try await Self.noAuthChallengeSession.data(for: docsAuthReq)
         XCTAssertEqual((docsAuthResp as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertTrue(String(data: docsData, encoding: .utf8)?.contains("Secret API Docs") == true)
 
@@ -255,4 +256,22 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertFalse(rawText.contains("TestPassword123!"))
         XCTAssertTrue(rawText.contains("pbkdf2_sha256$"))
     }
+
+    private final class CancelAuthChallengeDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            completionHandler(.rejectProtectionSpace, nil)
+        }
+    }
+
+    private static let noAuthChallengeDelegate = CancelAuthChallengeDelegate()
+    private static let noAuthChallengeSession = URLSession(
+        configuration: .ephemeral,
+        delegate: noAuthChallengeDelegate,
+        delegateQueue: nil
+    )
 }
