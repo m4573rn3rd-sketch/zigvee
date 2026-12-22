@@ -525,9 +525,8 @@ final class BuiltInWebServer: @unchecked Sendable {
 
         // All other /api/* endpoints require Basic Auth OR Bearer Token
         guard let authedUser = authenticateRequest(req, store: store) else {
-            var h = corsHeaders
-            h["WWW-Authenticate"] = "Basic realm=\"Zigvee API\""
-            sendJSON(fd: fd, status: 401, reason: "Unauthorized", object: ["error": "Authentication required. Supply HTTP Basic Auth or Bearer token from POST /api/auth/login."], extraHeaders: h)
+            // Omit WWW-Authenticate on JSON API endpoints (standard REST practice; avoids browser Basic modal on fetch & Linux URLSession challenge hang)
+            sendJSON(fd: fd, status: 401, reason: "Unauthorized", object: ["error": "Authentication required. Supply HTTP Basic Auth or Bearer token from POST /api/auth/login."], extraHeaders: corsHeaders)
             return
         }
 
@@ -754,6 +753,9 @@ final class BuiltInWebServer: @unchecked Sendable {
         let contentLength = Int(headers["content-length"] ?? "") ?? 0
         if contentLength > maxBodyBytes {
             return nil
+        }
+        if let expect = headers["expect"], expect.lowercased().contains("100-continue"), body.count < contentLength {
+            sendAll(fd: fd, data: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
         }
         while body.count < contentLength {
             let remaining = contentLength - body.count

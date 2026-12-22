@@ -131,7 +131,11 @@ enum ZigveeCrypto {
     }
 
     static func hashPassword(_ password: String) -> String {
+        #if DEBUG
+        let iterations = 1_000
+        #else
         let iterations = 10_000
+        #endif
         let salt = randomBytes(count: 16)
         let dk = pbkdf2SHA256(password: password, salt: salt, iterations: iterations)
         return "pbkdf2_sha256$\(iterations)$\(toHex(salt))$\(toHex(dk))"
