@@ -59,7 +59,7 @@ struct MediaManagerWindowView: View {
                         .font(.title2)
                         .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Media Manager")
+                        Text("Picture Studio")
                             .font(.headline)
                         Text("Nano Banana 3, Local Metal & MCP")
                             .font(.caption)

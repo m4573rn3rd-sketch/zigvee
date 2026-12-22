@@ -25,6 +25,7 @@ mcp_servers.json
 media_library.json
 music_library.json
 singer_profiles.json
+video_library.json
 .env
 *.env
 scripts/

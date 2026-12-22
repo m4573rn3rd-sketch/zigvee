@@ -30,6 +30,14 @@ final class AppWindowRegistry: ObservableObject {
         }
         return studio
     }()
+    lazy var sharedVideoStudio: VideoStudioViewModel = {
+        VideoStudioViewModel(
+            externalAPIs: externalAPIs,
+            mcpStore: mcpStore,
+            musicStore: sharedMusicStudio.store,
+            pictureStore: sharedMediaManager.store
+        )
+    }()
 
     @Published private(set) var focusedViewModel: ChatViewModel?
     private var openWindows: [UUID: WeakWindowBox] = [:]
@@ -444,10 +452,15 @@ struct LocalAIGUIApp: App {
                 }
 
                 Menu("Media") {
-                    Button("Manager…") {
+                    Button("Picture Studio…") {
                         openWindow(id: "media-manager")
                     }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
+
+                    Button("Video Studio…") {
+                        openWindow(id: "video-studio")
+                    }
+                    .keyboardShortcut("v", modifiers: [.command, .shift])
 
                     Button("Music Studio…") {
                         openWindow(id: "music-studio")
@@ -544,11 +557,17 @@ struct LocalAIGUIApp: App {
         }
         .defaultSize(width: 920, height: 640)
 
-        Window("Media Manager", id: "media-manager") {
+        Window("Picture Studio", id: "media-manager") {
             MediaManagerWindowView(media: registry.sharedMediaManager)
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
         .defaultSize(width: 960, height: 640)
+
+        Window("Video Studio", id: "video-studio") {
+            VideoStudioWindowView(viewModel: registry.sharedVideoStudio)
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 1120, height: 760)
 
         Window("Music Studio", id: "music-studio") {
             MusicStudioWindowView(viewModel: registry.sharedMusicStudio)

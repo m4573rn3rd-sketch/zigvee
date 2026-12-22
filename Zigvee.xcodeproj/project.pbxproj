@@ -46,6 +46,7 @@
 		B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000190000000000000001 /* AceStepMLXEngine.swift */; };
 		B10000270000000000000001 /* MusicStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* MusicStudio.swift */; };
 		B10000290000000000000001 /* MusicEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000210000000000000001 /* MusicEngines.swift */; };
+		B10000300000000000000001 /* VideoStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000220000000000000001 /* VideoStudio.swift */; };
 		B10000280000000000000001 /* MusicStudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000170000000000000001 /* MusicStudioTests.swift */; };
 		B10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		B10000A10000000000000001 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = M10000010000000000000001 /* MLX */; };
@@ -69,6 +70,7 @@
 		C10000260000000000000001 /* AceStepMLXEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000190000000000000001 /* AceStepMLXEngine.swift */; };
 		C10000270000000000000001 /* MusicStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* MusicStudio.swift */; };
 		C10000280000000000000001 /* MusicEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000210000000000000001 /* MusicEngines.swift */; };
+		C10000290000000000000001 /* VideoStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000220000000000000001 /* VideoStudio.swift */; };
 		C10000040000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C20000050000000000000001 /* Assets.xcassets */; };
 		C10000120000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		C10000130000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -151,6 +153,7 @@
 		C20000190000000000000001 /* AceStepMLXEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AceStepMLXEngine.swift; sourceTree = "<group>"; };
 		C20000200000000000000001 /* MusicStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicStudio.swift; sourceTree = "<group>"; };
 		C20000210000000000000001 /* MusicEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicEngines.swift; sourceTree = "<group>"; };
+		C20000220000000000000001 /* VideoStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoStudio.swift; sourceTree = "<group>"; };
 		C20000040000000000000001 /* ZigveeGUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ZigveeGUI.entitlements; sourceTree = "<group>"; };
 		C20000150000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C20000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -268,6 +271,7 @@
 				C20000190000000000000001 /* AceStepMLXEngine.swift */,
 				C20000200000000000000001 /* MusicStudio.swift */,
 				C20000210000000000000001 /* MusicEngines.swift */,
+				C20000220000000000000001 /* VideoStudio.swift */,
 				C20000050000000000000001 /* Assets.xcassets */,
 				C20000060000000000000001 /* AppIcon.xcf */,
 				C20000040000000000000001 /* ZigveeGUI.entitlements */,
@@ -454,6 +458,7 @@
 				B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */,
 				B10000270000000000000001 /* MusicStudio.swift in Sources */,
 				B10000290000000000000001 /* MusicEngines.swift in Sources */,
+				B10000300000000000000001 /* VideoStudio.swift in Sources */,
 				B10000280000000000000001 /* MusicStudioTests.swift in Sources */,
 				B10000140000000000000001 /* AgentAndServerTests.swift in Sources */,
 			);
@@ -480,6 +485,7 @@
 				C10000260000000000000001 /* AceStepMLXEngine.swift in Sources */,
 				C10000270000000000000001 /* MusicStudio.swift in Sources */,
 				C10000280000000000000001 /* MusicEngines.swift in Sources */,
+				C10000290000000000000001 /* VideoStudio.swift in Sources */,
 				C10000180000000000000001 /* NativeLlamaEngine.swift in Sources */,
 				C10000170000000000000001 /* QwenChatFormatter.swift in Sources */,
 				C10000160000000000000001 /* CLIOptions.swift in Sources */,
