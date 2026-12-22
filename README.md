@@ -30,11 +30,13 @@ Native **Swift macOS GUI app (`Zigvee.app`) + cross-platform Swift CLI, MCP Serv
 ## Features
 
 - **In-Process Apple Silicon Metal + Cloud APIs + Antigravity (`agy` CLI) + 100% Swift MCP & Web Servers** — Runs `.gguf` models (`Qwen3.5-4B`, `Phi-4-mini`, `Gemma 3n E2B/E4B`, `Llama 3`) locally on Metal with safe single-model switching and automatic context-window trimming, switches seamlessly to **Google Gemini**, **OpenAI ChatGPT**, **Anthropic Claude**, or **Antigravity CLI (`agy`)**, hosts/connects to a **100% Swift MCP Server (`--serve-mcp`)**, and serves `.html`/`.css`/`.js`/`.svg` websites via **`zigvee --serve-web`**.
-- **AI Image Generation, Toolbar Media Mode & Media Manager (`⇧⌘I`)** — Toggle the **Media** icon next to the top model picker to generate images inline in chat with live progress & ETA, or open **Tools → Media → Manager… (`⇧⌘I`)** supporting **Google Nano Banana 3 / 2 / Pro**, **Local Metal Diffusion (`sd-cli`)**, and **Remote MCP Image Generation**.
-- **100% Swift Music Studio (`⇧⌘M`) — Multi-Model Local Metal & Cloud Song Generator** — Open **Tools → Media → Music Studio… (`⇧⌘M`)** or click the **Music** toolbar icon to compose vocal & instrumental tracks with selectable models (**ACE-Step v1.5 Turbo / Base / SFT**, **Stable Audio Open Small**, **MusicGen Small**, **DiffRhythm DiT** locally on Apple Silicon Metal via `mlx-swift`, plus **Google Lyria 4 / 3.5 / 3 Pro / 3 Clip** via Gemini API and **External MCP Music Servers**), customizable song length, genre presets, singer profiles, lyrics editor, fade-in/out, cover art embedding, native `.m4a` / `.wav` export, and built-in soundtrack playback.
+- **100% Swift Picture Studio (`⇧⌘I`), Video Studio (`⇧⌘V`) & Music Studio (`⇧⌘M`)**:
+  - **Picture Studio (`⇧⌘I`)** — Toggle the toolbar **Picture** button to generate images inline in chat with live progress & ETA, or open **Tools → Media → Picture Studio… (`⇧⌘I`)** supporting **Google Nano Banana 3 / 2 / Pro**, **Local Metal Diffusion (`sd-cli`)**, and **Remote MCP Image Generation**.
+  - **Video Studio (`⇧⌘V`)** — Open **Tools → Media → Video Studio… (`⇧⌘V`)** or click **Video** in the toolbar to render hardware-accelerated H.264 `.mp4` storyboards & image-to-video clips locally on Apple Silicon Metal (combining **Picture Studio** frames & **Music Studio** soundtracks), or generate cloud video via **Google Veo 3.1 / 3.0 / 2.0**, **OpenAI Sora 2 / 2 Pro**, and **External MCP Video Servers**.
+  - **Music Studio (`⇧⌘M`)** — Open **Tools → Media → Music Studio… (`⇧⌘M`)** or click **Music** in the toolbar to compose vocal & instrumental tracks with selectable models (**ACE-Step v1.5 Turbo / Base / SFT**, **Stable Audio Open Small**, **MusicGen Small**, **DiffRhythm DiT** locally on Apple Silicon Metal via `mlx-swift`, plus **Google Lyria 4 / 3.5 / 3 Pro / 3 Clip** via Gemini API and **External MCP Music Servers**), customizable song length, genre presets, singer profiles, lyrics editor, fade-in/out, cover art embedding, native `.m4a` / `.wav` export, and built-in playback.
 - **True Multi-Window (`⌘N`) & Native Sub-Conversation Windows** — Open simultaneous independent Zigvee windows sharing a single Metal engine (`SharedLocalMetalPool`). Double-click any assistant response to launch a resizable, minimizable, maximizable **Sub-Conversation** window that continues running in the background if closed.
 - **Nested Color-Coded Folders, `#tag` Grouping & Persistent `.md` Memory (`⌘M`)** — Organize threads inside collapsible color-coded folders, tag threads with `+ Tag`, save dated notes in `~/Documents/Zigvee/memory/MEMORY.md` (with automatic first-launch migration from `~/Documents/LocalAI`), and customize every storage folder in **Settings (`⌘,`)**.
-- **100% Swift `.gguf` Trainer (`⇧⌘T`), Attachments (`⌘U`), Voice (`⌘L`) & 75 Automated Tests** — `70` macOS XCTests (`zigveeTests`) + `5` Linux SwiftPM tests (`ZigveeCoreTests`).
+- **100% Swift `.gguf` Trainer (`⇧⌘T`), Attachments (`⌘U`), Voice (`⌘L`) & 78 Automated Tests** — `73` macOS XCTests (`zigveeTests`) + `5` Linux SwiftPM tests (`ZigveeCoreTests`).
 
 ## Open, Run & Test in Xcode
 
@@ -43,14 +45,14 @@ Open `Zigvee.xcodeproj` in Xcode (`open ~/Code/zigvee/Zigvee.xcodeproj`) and cho
 - **`ZigveeGUI` + `⌘R`** — launches `Zigvee.app`
 - **`zigvee` + `⌘R`** — builds & runs the Swift CLI (`zigvee`)
 - **`zigvee (LLDB)` + `⌘R`** — runs the CLI inside Xcode's debug console
-- **`⌘U` (any scheme)** — runs all **70 macOS XCTests**
+- **`⌘U` (any scheme)** — runs all **73 macOS XCTests**
 
 ## Build & Install from Terminal
 
 ```sh
 cd ~/Code/zigvee
 
-# Run all 70 macOS tests
+# Run all 73 macOS tests
 xcodebuild test -project Zigvee.xcodeproj -scheme zigvee -destination 'platform=macOS,arch=arm64'
 
 # Build & install Zigvee.app (GUI)

@@ -238,11 +238,18 @@ struct ContentView: View {
                 }
 
                 Toggle(isOn: $viewModel.isMediaMode) {
-                    Label("Media", systemImage: viewModel.isMediaMode ? "wand.and.stars.inverse" : "photo.badge.plus")
+                    Label("Picture", systemImage: viewModel.isMediaMode ? "wand.and.stars.inverse" : "photo.badge.plus")
                 }
                 .toggleStyle(.button)
                 .tint(.accentColor)
-                .help(viewModel.isMediaMode ? "Exit Media Generation Mode (return to Chat LLMs)" : "Switch to Media Generation Mode (Nano Banana 3, Local Metal & MCP Image Models)")
+                .help(viewModel.isMediaMode ? "Exit Picture Generation Mode (return to Chat LLMs)" : "Switch to Picture Generation Mode (Nano Banana 3, Local Metal & MCP Image Models)")
+
+                Button {
+                    openWindow(id: "video-studio")
+                } label: {
+                    Label("Video", systemImage: "film.stack")
+                }
+                .help("Open Video Studio — Swift Metal Storyboard, Image-to-Video, Google Veo, Sora & MCP (⇧⌘V)")
 
                 Button {
                     openWindow(id: "music-studio")
@@ -2358,7 +2365,7 @@ struct HelpSheetView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("• Simultaneous Multi-Window (File → New Window / ⌘N): Open multiple independent windows to chat with different models or generate images in parallel without interrupting another window. Windows sharing the same local .gguf safely share one Metal engine.")
                             Text("• Storage & Save Locations (Settings ⌘,): Choose custom folders (with Reveal in Finder & Reset) for LLM Models, Image Models, Generated Media, Markdown Memory, Chat & Tool History, and Working Folder.")
-                            Text("• Dedicated Studio Windows: Open Tools → Media → Manager… (⇧⌘I) to generate, browse, search, and full-screen inspect AI images; open Tools → Media → Music Studio… (⇧⌘M) to compose vocal & instrumental tracks locally in 100% Swift Metal (ACE-Step Turbo/Base/SFT, Stable Audio Open Small, MusicGen Small, DiffRhythm) or via Google Lyria (Gemini API) & External MCP servers with customizable song length; open Tools → LLM → Train… (⇧⌘T) to train and export your own .gguf natively in Swift.")
+                            Text("• Dedicated Creative Studios: Open Tools → Media → Picture Studio… (⇧⌘I) to generate, browse, search, and full-screen inspect AI images; open Tools → Media → Video Studio… (⇧⌘V) to render H.264/Metal storyboards & image-to-video clips (combining Picture Studio frames & Music Studio soundtracks) or generate via Google Veo, OpenAI Sora & MCP; open Tools → Media → Music Studio… (⇧⌘M) to compose vocal & instrumental tracks locally in 100% Swift Metal (ACE-Step Turbo/Base/SFT, Stable Audio Open Small, MusicGen Small, DiffRhythm) or via Google Lyria & MCP; open Tools → LLM → Train… (⇧⌘T) to train and export your own .gguf natively in Swift.")
                             Text("• Voice & Audio (Settings ⌘,): Enable/disable Spoken Responses (macOS TTS voice & speed) and Microphone Voice Input (on-device Apple Silicon speech recognition + optional Auto-Send).")
                             Text("• Built-in 100% Swift MCP Server (Settings ⌘, or `local-ai --serve-mcp`): Serve local chat (/v1/chat/completions), MCP JSON-RPC (/mcp), and remote image generation (/v1/images/generations) on macOS or Linux/ARM64.")
                             Text("• Import / Export & History: File → Import (⌘I) / Export (⌘E) .md or .json transcripts; Tools → History (⌘Y) to audit past chats & tool calls; Tools → Memory Files (⌘M) to edit .md memory files.")
@@ -2371,7 +2378,8 @@ struct HelpSheetView: View {
                     GroupBox("Keyboard Shortcuts") {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
                             ShortcutRow(keys: "⌘ N", desc: "Open New Independent Zigvee Window (File → New Window)")
-                            ShortcutRow(keys: "⇧ ⌘ I", desc: "Open Media Manager Window (Tools → Media → Manager)")
+                            ShortcutRow(keys: "⇧ ⌘ I", desc: "Open Picture Studio (Tools → Media → Picture Studio)")
+                            ShortcutRow(keys: "⇧ ⌘ V", desc: "Open Video Studio (Tools → Media → Video Studio)")
                             ShortcutRow(keys: "⇧ ⌘ M", desc: "Open Music Studio (Tools → Media → Music Studio)")
                             ShortcutRow(keys: "⇧ ⌘ T", desc: "Open Swift .gguf Trainer Window (Tools → LLM → Train)")
                             ShortcutRow(keys: "⌘ \\", desc: "Show / Hide Conversations & Folders Sidebar")
@@ -3819,7 +3827,7 @@ struct MediaModeModelMenu: View {
 
             Divider()
 
-            Button("Open Media Manager… (⇧⌘I)") {
+            Button("Open Picture Studio… (⇧⌘I)") {
                 onOpenMediaManager()
             }
         } label: {
@@ -3930,7 +3938,7 @@ struct ModelInspectorView: View {
                             Text("No local image models installed yet.")
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
-                            Button("Open Media Manager to Download…") {
+                            Button("Open Picture Studio to Download…") {
                                 openWindow(id: "media-manager")
                             }
                             .buttonStyle(.borderedProminent)
@@ -4073,7 +4081,7 @@ struct ModelInspectorView: View {
                     Button {
                         openWindow(id: "media-manager")
                     } label: {
-                        Label("Open Media Manager (⇧⌘I)", systemImage: "photo.stack")
+                        Label("Open Picture Studio (⇧⌘I)", systemImage: "photo.stack")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)

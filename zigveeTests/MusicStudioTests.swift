@@ -380,4 +380,77 @@ final class MusicStudioTests: XCTestCase {
         print(String(format: "[MusicGenTest] Generated %@ (%.2fs, elapsed %.1fs, RMS=%.4f)", result.outputURL.lastPathComponent, result.durationSeconds, result.elapsedSeconds, rms))
         XCTAssertGreaterThan(rms, 0.005, "MusicGen output appears silent (RMS=\(rms))")
     }
+
+    // MARK: - Video Studio Tests
+
+    func testVideoModelCatalogAndAspectSizes() {
+        XCTAssertEqual(VideoModelKind.localModels.count, 2)
+        XCTAssertEqual(VideoModelKind.cloudModels.count, 6)
+        XCTAssertEqual(VideoAspectRatio.landscape16x9.pixelSize(resolution: .hd720).width, 1280)
+        XCTAssertEqual(VideoAspectRatio.landscape16x9.pixelSize(resolution: .hd720).height, 720)
+        XCTAssertEqual(VideoAspectRatio.portrait9x16.pixelSize(resolution: .hd1080).width, 1080)
+        XCTAssertEqual(VideoAspectRatio.portrait9x16.pixelSize(resolution: .hd1080).height, 1920)
+        for kind in VideoModelKind.allCases {
+            XCTAssertFalse(kind.durationPresets.isEmpty)
+            XCTAssertGreaterThanOrEqual(kind.maxDurationSeconds, kind.minDurationSeconds)
+        }
+    }
+
+    func testVideoLibraryStorePersistence() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-video-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = VideoLibraryStore(directory: tmp)
+        store.ensureDirectory()
+        let mp4 = tmp.appendingPathComponent("sample.mp4")
+        try Data("mp4".utf8).write(to: mp4)
+
+        let item = VideoItem(
+            title: "Zigvee Launch",
+            fileName: "sample.mp4",
+            durationSeconds: 8,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            aspectRatio: "16:9",
+            prompt: "Zigvee electric-blue studio",
+            modelName: "Metal Storyboard",
+            hasAudioTrack: true,
+            isFavorite: true
+        )
+        store.saveVideos([item])
+        let loaded = store.loadVideos()
+        XCTAssertEqual(loaded.count, 1)
+        XCTAssertEqual(loaded.first?.title, "Zigvee Launch")
+        XCTAssertEqual(loaded.first?.hasAudioTrack, true)
+    }
+
+    func testNativeSwiftVideoRendererCreatesPlayableMP4() async throws {
+        let outDir = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-video-render-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: outDir) }
+
+        let req = NativeSwiftVideoRenderer.Request(
+            prompt: "Zigvee futuristic electric-blue neural studio",
+            titleOverlay: "Zigvee",
+            durationSeconds: 2.0,
+            fps: 24,
+            aspectRatio: .landscape16x9,
+            resolution: .hd720,
+            motion: .kenBurnsZoomIn,
+            sourceImageURLs: [],
+            soundtrackURL: nil,
+            outputName: "zigvee_smoke_video",
+            outputDirectory: outDir
+        )
+        let res = try await NativeSwiftVideoRenderer.renderVideo(request: req) { _ in }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: res.outputURL.path))
+        XCTAssertEqual(res.width, 1280)
+        XCTAssertEqual(res.height, 720)
+
+        let asset = AVURLAsset(url: res.outputURL)
+        let dur = try await asset.load(.duration).seconds
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertGreaterThanOrEqual(dur, 1.8)
+    }
 }
