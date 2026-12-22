@@ -532,10 +532,21 @@ struct LocalAI {
     }
 
     static func runWebServerMode(options: CLIOptions) async {
+        let env = ProcessInfo.processInfo.environment
+        let dbURL: URL? = options.webDBPath ?? env["ZIGVEE_WEB_DB"].flatMap { raw in
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : expandPath(t)
+        }
+        let seedUser = options.apiUser ?? env["ZIGVEE_API_USER"]
+        let seedPass = options.apiPassword ?? env["ZIGVEE_API_PASSWORD"]
+
         let cfg = BuiltInWebServerConfig(
             host: options.webHost,
             port: options.webPort,
-            rootDirectory: options.webRoot
+            rootDirectory: options.webRoot,
+            databasePath: dbURL,
+            apiSeedUser: seedUser,
+            apiSeedPassword: seedPass
         )
         let server = BuiltInWebServer(config: cfg)
 
@@ -557,6 +568,10 @@ struct LocalAI {
         TerminalIO.writeOut("Zigvee Web Server v\(AppMetadata.version) listening on http://\(cfg.host):\(server.boundPort)/\n")
         TerminalIO.writeOut("  Web root:      \(server.resolvedRootDirectory.path)\n")
         TerminalIO.writeOut("  Rendered:      .html, .css, .js, .svg, .json, images & static assets\n")
+        if let db = dbURL {
+            TerminalIO.writeOut("  SQLite DB:     \(db.path)\n")
+            TerminalIO.writeOut("  Data API:      /api/auth/login  |  /api/data[/:collection[/:id]]  |  /api/collections\n")
+        }
         TerminalIO.writeOut("  Health check:  http://\(cfg.host):\(server.boundPort)/_health\n")
         TerminalIO.writeOut("Press Control+C to stop.\n")
 

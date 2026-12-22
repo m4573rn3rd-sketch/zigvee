@@ -8,6 +8,15 @@ var executableLinkerSettings: [LinkerSetting] = []
 var executableSwiftSettings: [SwiftSetting] = []
 
 #if os(Linux)
+packageTargets.append(
+    .systemLibrary(
+        name: "CSQLite",
+        path: "Sources/CSQLiteLinux"
+    )
+)
+executableDependencies.append("CSQLite")
+executableLinkerSettings.append(.linkedLibrary("sqlite3"))
+
 let hasSystemLlama = FileManager.default.fileExists(atPath: "/usr/local/lib/libllama.so")
     || FileManager.default.fileExists(atPath: "/usr/local/lib/libllama.a")
 
@@ -18,12 +27,12 @@ if hasSystemLlama {
             path: "Sources/CllamaLinux"
         )
     )
-    executableDependencies = ["llama"]
-    executableLinkerSettings = [
+    executableDependencies.append("llama")
+    executableLinkerSettings.append(contentsOf: [
         .linkedLibrary("llama"),
         .linkedLibrary("ggml"),
         .unsafeFlags(["-L/usr/local/lib", "-Xlinker", "-rpath", "-Xlinker", "/usr/local/lib"])
-    ]
+    ])
     executableSwiftSettings = [
         .unsafeFlags(["-I/usr/local/include"])
     ]

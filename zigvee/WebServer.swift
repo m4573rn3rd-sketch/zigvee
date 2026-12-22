@@ -6,15 +6,17 @@ import Glibc
 import Dispatch
 import Foundation
 
-/// Configuration for Zigvee's built-in 100% Swift static Web Server.
+/// Configuration for Zigvee's built-in 100% Swift static Web Server + optional SQLite Data API.
 struct BuiltInWebServerConfig: Equatable {
     var host: String = "0.0.0.0"
     var port: UInt16 = 8080
     var rootDirectory: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    var databasePath: URL? = nil
+    var apiSeedUser: String? = nil
+    var apiSeedPassword: String? = nil
 }
 
-/// 100% Swift cross-platform (macOS + Linux) HTTP/1.1 static web server for rendering
-/// `.html`, `.css`, `.js`, `.svg`, and other web assets cleanly without external dependencies.
+/// 100% Swift cross-platform (macOS + Linux) HTTP/1.1 static web server + SQLite JSON REST API.
 final class BuiltInWebServer: @unchecked Sendable {
     let config: BuiltInWebServerConfig
     private let canonicalRootURL: URL
@@ -23,6 +25,7 @@ final class BuiltInWebServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var running = false
     private var actualPort: UInt16 = 0
+    private var sqliteStore: SQLiteStore? = nil
     private let acceptQueue = DispatchQueue(label: "com.zigvee.web.accept", qos: .userInitiated)
     private let clientQueue = DispatchQueue(label: "com.zigvee.web.client", qos: .userInitiated, attributes: .concurrent)
 
@@ -67,6 +70,17 @@ final class BuiltInWebServer: @unchecked Sendable {
         if running {
             stateLock.unlock()
             return
+        }
+
+        // Open SQLite store & seed API account if configured
+        if let dbPath = config.databasePath {
+            let store = try SQLiteStore(databaseURL: dbPath)
+            if let user = config.apiSeedUser?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let pass = config.apiSeedPassword,
+               !user.isEmpty, !pass.isEmpty {
+                try store.upsertUser(username: user, password: pass, role: "admin")
+            }
+            self.sqliteStore = store
         }
 
         // Ignore SIGPIPE so disconnecting HTTP clients never terminate the server process
@@ -166,14 +180,17 @@ final class BuiltInWebServer: @unchecked Sendable {
     func stop() {
         stateLock.lock()
         let fd = listenFD
+        let store = sqliteStore
         listenFD = -1
         running = false
         actualPort = 0
+        sqliteStore = nil
         stateLock.unlock()
         if fd >= 0 {
             shutdown(fd, Int32(SHUT_RDWR))
             close(fd)
         }
+        store?.close()
     }
 
     // MARK: - MIME Types & Path Resolution
@@ -320,6 +337,13 @@ final class BuiltInWebServer: @unchecked Sendable {
         }
     }
 
+    private struct ParsedHTTPRequest {
+        let method: String
+        let target: String
+        let headers: [String: String]
+        let body: Data
+    }
+
     private func handleClient(fd: Int32) {
         defer { close(fd) }
 
@@ -328,27 +352,63 @@ final class BuiltInWebServer: @unchecked Sendable {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-        guard let requestHeader = readHTTPHeader(fd: fd) else {
+        guard let req = readHTTPRequest(fd: fd) else {
             sendSimpleError(fd: fd, status: 400, reason: "Bad Request", message: "Malformed HTTP request.", headOnly: false)
             return
         }
 
-        guard let firstLine = requestHeader.components(separatedBy: "\r\n").first else {
-            sendSimpleError(fd: fd, status: 400, reason: "Bad Request", message: "Empty request line.", headOnly: false)
-            return
-        }
-        let parts = firstLine.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 2 else {
-            sendSimpleError(fd: fd, status: 400, reason: "Bad Request", message: "Invalid HTTP request line.", headOnly: false)
+        let method = req.method
+        let rawTarget = req.target
+        let headOnly = (method == "HEAD")
+        let pathOnly = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
+
+        // Route /api/* requests to authenticated SQLite Data API
+        if pathOnly == "/api" || pathOnly.hasPrefix("/api/") {
+            handleAPIRequest(fd: fd, req: req, pathOnly: pathOnly)
             return
         }
 
-        let method = String(parts[0]).uppercased()
-        let rawTarget = String(parts[1])
-        let headOnly = (method == "HEAD")
+        // Password-protect /api-docs and /api-docs.html using the same SQLite account credentials
+        if pathOnly == "/api-docs" || pathOnly == "/api-docs.html" {
+            guard let store = currentSQLiteStore() else {
+                sendSimpleError(fd: fd, status: 503, reason: "Service Unavailable", message: "SQLite API is not enabled on this server.", headOnly: headOnly)
+                return
+            }
+            guard authenticateRequest(req, store: store) != nil else {
+                sendResponse(
+                    fd: fd,
+                    status: 401,
+                    reason: "Unauthorized",
+                    contentType: "text/html; charset=utf-8",
+                    extraHeaders: [
+                        "WWW-Authenticate": "Basic realm=\"Zigvee API Docs\"",
+                        "Cache-Control": "no-store"
+                    ],
+                    body: Data("<!doctype html><html><body><h1>401 Unauthorized</h1><p>Sign in with your Zigvee API account to view API documentation.</p></body></html>".utf8),
+                    headOnly: headOnly
+                )
+                return
+            }
+            let docsTarget = (pathOnly == "/api-docs") ? "/api-docs.html" : rawTarget
+            if case .file(let fileURL) = resolveRequestPath(docsTarget),
+               let data = try? Data(contentsOf: fileURL) {
+                sendResponse(
+                    fd: fd,
+                    status: 200,
+                    reason: "OK",
+                    contentType: Self.mimeType(for: fileURL),
+                    extraHeaders: ["Cache-Control": "no-store"],
+                    body: data,
+                    headOnly: headOnly
+                )
+            } else {
+                sendSimpleError(fd: fd, status: 404, reason: "Not Found", message: "API documentation page not found.", headOnly: headOnly)
+            }
+            return
+        }
 
         guard method == "GET" || method == "HEAD" else {
-            let body = Data("<h1>405 Method Not Allowed</h1><p>Only GET and HEAD are supported.</p>".utf8)
+            let body = Data("<h1>405 Method Not Allowed</h1><p>Only GET and HEAD are supported for static files.</p>".utf8)
             sendResponse(
                 fd: fd,
                 status: 405,
@@ -389,9 +449,9 @@ final class BuiltInWebServer: @unchecked Sendable {
 
         case .notFound:
             // Built-in JSON health probe if no static /_health file exists
-            let pathOnly = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
             if pathOnly == "/_health" {
-                let json = Data("{\"status\":\"ok\",\"server\":\"zigvee-webserver\",\"version\":\"\(AppMetadata.version)\"}\n".utf8)
+                let hasSQLite = (currentSQLiteStore() != nil)
+                let json = Data("{\"status\":\"ok\",\"server\":\"zigvee-webserver\",\"version\":\"\(AppMetadata.version)\",\"sqlite\":\(hasSQLite ? "true" : "false")}\n".utf8)
                 sendResponse(
                     fd: fd,
                     status: 200,
@@ -407,21 +467,306 @@ final class BuiltInWebServer: @unchecked Sendable {
         }
     }
 
-    private func readHTTPHeader(fd: Int32) -> String? {
+    private func currentSQLiteStore() -> SQLiteStore? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return sqliteStore
+    }
+
+    // MARK: - Authenticated SQLite REST API (/api/*)
+
+    private func handleAPIRequest(fd: Int32, req: ParsedHTTPRequest, pathOnly: String) {
+        let corsHeaders: [String: String] = [
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS"
+        ]
+
+        if req.method == "OPTIONS" {
+            sendResponse(fd: fd, status: 204, reason: "No Content", contentType: "application/json; charset=utf-8", extraHeaders: corsHeaders, body: Data(), headOnly: true)
+            return
+        }
+
+        guard let store = currentSQLiteStore() else {
+            sendJSON(fd: fd, status: 503, reason: "Service Unavailable", object: ["error": "SQLite database is not enabled on this server. Pass --web-db <path>."], extraHeaders: corsHeaders)
+            return
+        }
+
+        // POST /api/auth/login -> returns Bearer session token
+        if pathOnly == "/api/auth/login" {
+            guard req.method == "POST" else {
+                sendJSON(fd: fd, status: 405, reason: "Method Not Allowed", object: ["error": "Use POST /api/auth/login"], extraHeaders: corsHeaders)
+                return
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let username = json["username"] as? String,
+                  let password = json["password"] as? String else {
+                sendJSON(fd: fd, status: 400, reason: "Bad Request", object: ["error": "Expected JSON body: {\"username\":\"...\",\"password\":\"...\"}"], extraHeaders: corsHeaders)
+                return
+            }
+            guard let authedUser = store.authenticate(username: username, password: password) else {
+                sendJSON(fd: fd, status: 401, reason: "Unauthorized", object: ["error": "Invalid username or password."], extraHeaders: corsHeaders)
+                return
+            }
+            do {
+                let token = try store.createSession(username: authedUser, ttlSeconds: 86_400)
+                sendJSON(fd: fd, status: 200, reason: "OK", object: [
+                    "token": token,
+                    "username": authedUser,
+                    "token_type": "Bearer",
+                    "expires_in": 86_400
+                ], extraHeaders: corsHeaders)
+            } catch {
+                sendJSON(fd: fd, status: 500, reason: "Internal Server Error", object: ["error": error.localizedDescription], extraHeaders: corsHeaders)
+            }
+            return
+        }
+
+        // All other /api/* endpoints require Basic Auth OR Bearer Token
+        guard let authedUser = authenticateRequest(req, store: store) else {
+            var h = corsHeaders
+            h["WWW-Authenticate"] = "Basic realm=\"Zigvee API\""
+            sendJSON(fd: fd, status: 401, reason: "Unauthorized", object: ["error": "Authentication required. Supply HTTP Basic Auth or Bearer token from POST /api/auth/login."], extraHeaders: h)
+            return
+        }
+
+        // GET /api/collections
+        if pathOnly == "/api/collections" && req.method == "GET" {
+            do {
+                let cols = try store.listCollections().map { ["name": $0.name, "count": $0.count] as [String: Any] }
+                sendJSON(fd: fd, status: 200, reason: "OK", object: ["collections": cols], extraHeaders: corsHeaders)
+            } catch {
+                sendJSON(fd: fd, status: 500, reason: "Internal Server Error", object: ["error": error.localizedDescription], extraHeaders: corsHeaders)
+            }
+            return
+        }
+
+        // /api/data, /api/data/<collection>, /api/data/<collection>/<id>
+        let segments = pathOnly.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard segments.count >= 2 && segments[0] == "api" && segments[1] == "data" else {
+            sendJSON(fd: fd, status: 404, reason: "Not Found", object: ["error": "Unknown API endpoint: \(pathOnly)"], extraHeaders: corsHeaders)
+            return
+        }
+
+        let pathCollection = segments.count >= 3 ? sanitizeCollectionName(segments[2]) : nil
+        let pathID: Int64? = segments.count >= 4 ? Int64(segments[3]) : nil
+        let queryParams = parseQueryParams(req.target)
+
+        switch req.method {
+        case "POST":
+            guard !req.body.isEmpty,
+                  let parsed = try? JSONSerialization.jsonObject(with: req.body) else {
+                sendJSON(fd: fd, status: 400, reason: "Bad Request", object: ["error": "Request body must be valid JSON."], extraHeaders: corsHeaders)
+                return
+            }
+            var collection = pathCollection ?? "default"
+            var payloadObject: Any = parsed
+            if let dict = parsed as? [String: Any] {
+                if pathCollection == nil, let bodyCol = dict["collection"] as? String {
+                    let clean = sanitizeCollectionName(bodyCol)
+                    if !clean.isEmpty { collection = clean }
+                }
+                if let nested = dict["data"] {
+                    payloadObject = nested
+                }
+            }
+            guard JSONSerialization.isValidJSONObject(payloadObject),
+                  let serialized = try? JSONSerialization.data(withJSONObject: payloadObject, options: [.sortedKeys]),
+                  let dataJSON = String(data: serialized, encoding: .utf8) else {
+                sendJSON(fd: fd, status: 400, reason: "Bad Request", object: ["error": "Data payload must be a JSON object or array."], extraHeaders: corsHeaders)
+                return
+            }
+            do {
+                let rec = try store.insertRecord(collection: collection, dataJSON: dataJSON, createdBy: authedUser)
+                sendJSON(fd: fd, status: 201, reason: "Created", object: rec.toDictionary(), extraHeaders: corsHeaders)
+            } catch {
+                sendJSON(fd: fd, status: 500, reason: "Internal Server Error", object: ["error": error.localizedDescription], extraHeaders: corsHeaders)
+            }
+
+        case "GET":
+            do {
+                if let id = pathID {
+                    guard let rec = try store.getRecord(id: id, collection: pathCollection) else {
+                        sendJSON(fd: fd, status: 404, reason: "Not Found", object: ["error": "Record \(id) not found."], extraHeaders: corsHeaders)
+                        return
+                    }
+                    sendJSON(fd: fd, status: 200, reason: "OK", object: rec.toDictionary(), extraHeaders: corsHeaders)
+                } else {
+                    let limit = Int(queryParams["limit"] ?? "") ?? 100
+                    let offset = Int(queryParams["offset"] ?? "") ?? 0
+                    let items = try store.listRecords(collection: pathCollection, limit: limit, offset: offset)
+                    sendJSON(fd: fd, status: 200, reason: "OK", object: [
+                        "collection": pathCollection ?? "all",
+                        "count": items.count,
+                        "records": items.map { $0.toDictionary() }
+                    ], extraHeaders: corsHeaders)
+                }
+            } catch {
+                sendJSON(fd: fd, status: 500, reason: "Internal Server Error", object: ["error": error.localizedDescription], extraHeaders: corsHeaders)
+            }
+
+        case "PUT":
+            guard let id = pathID else {
+                sendJSON(fd: fd, status: 400, reason: "Bad Request", object: ["error": "PUT requires /api/data/<collection>/<id>."], extraHeaders: corsHeaders)
+                return
+            }
+            guard !req.body.isEmpty,
+                  let parsed = try? JSONSerialization.jsonObject(with: req.body) else {
+                sendJSON(fd: fd, status: 400, reason: "Bad Request", object: ["error": "Request body must be valid JSON."], extraHeaders: corsHeaders)
+                return
+            }
+            let payloadObject: Any = (parsed as? [String: Any])?["data"] ?? parsed
+            guard JSONSerialization.isValidJSONObject(payloadObject),
+                  let serialized = try? JSONSerialization.data(withJSONObject: payloadObject, options: [.sortedKeys]),
+                  let dataJSON = String(data: serialized, encoding: .utf8) else {
+                sendJSON(fd: fd, status: 400, reason: "Bad Request", object: ["error": "Data payload must be a JSON object or array."], extraHeaders: corsHeaders)
+                return
+            }
+            do {
+                guard let updated = try store.updateRecord(id: id, collection: pathCollection, dataJSON: dataJSON) else {
+                    sendJSON(fd: fd, status: 404, reason: "Not Found", object: ["error": "Record \(id) not found."], extraHeaders: corsHeaders)
+                    return
+                }
+                sendJSON(fd: fd, status: 200, reason: "OK", object: updated.toDictionary(), extraHeaders: corsHeaders)
+            } catch {
+                sendJSON(fd: fd, status: 500, reason: "Internal Server Error", object: ["error": error.localizedDescription], extraHeaders: corsHeaders)
+            }
+
+        case "DELETE":
+            guard let id = pathID else {
+                sendJSON(fd: fd, status: 400, reason: "Bad Request", object: ["error": "DELETE requires /api/data/<collection>/<id>."], extraHeaders: corsHeaders)
+                return
+            }
+            do {
+                let deleted = try store.deleteRecord(id: id, collection: pathCollection)
+                guard deleted else {
+                    sendJSON(fd: fd, status: 404, reason: "Not Found", object: ["error": "Record \(id) not found."], extraHeaders: corsHeaders)
+                    return
+                }
+                sendJSON(fd: fd, status: 200, reason: "OK", object: ["deleted": true, "id": id], extraHeaders: corsHeaders)
+            } catch {
+                sendJSON(fd: fd, status: 500, reason: "Internal Server Error", object: ["error": error.localizedDescription], extraHeaders: corsHeaders)
+            }
+
+        default:
+            sendJSON(fd: fd, status: 405, reason: "Method Not Allowed", object: ["error": "Unsupported HTTP method \(req.method)"], extraHeaders: corsHeaders)
+        }
+    }
+
+    private func authenticateRequest(_ req: ParsedHTTPRequest, store: SQLiteStore) -> String? {
+        guard let auth = req.headers["authorization"]?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return nil
+        }
+        let lower = auth.lowercased()
+        if lower.hasPrefix("bearer ") {
+            let token = String(auth.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return store.validateSession(token: token)
+        }
+        if lower.hasPrefix("basic ") {
+            let b64 = String(auth.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let raw = Data(base64Encoded: b64),
+                  let pair = String(data: raw, encoding: .utf8),
+                  let colon = pair.firstIndex(of: ":") else {
+                return nil
+            }
+            let user = String(pair[..<colon])
+            let pass = String(pair[pair.index(after: colon)...])
+            return store.authenticate(username: user, password: pass)
+        }
+        return nil
+    }
+
+    private func sanitizeCollectionName(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let cleaned = String(raw.unicodeScalars.filter { allowed.contains($0) })
+        return cleaned.isEmpty ? "default" : String(cleaned.prefix(64))
+    }
+
+    private func parseQueryParams(_ rawTarget: String) -> [String: String] {
+        guard let qIdx = rawTarget.firstIndex(of: "?") else { return [:] }
+        let query = rawTarget[rawTarget.index(after: qIdx)...]
+        var out: [String: String] = [:]
+        for part in query.split(separator: "&") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 {
+                let k = String(kv[0]).removingPercentEncoding ?? String(kv[0])
+                let v = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    private func sendJSON(fd: Int32, status: Int, reason: String, object: [String: Any], extraHeaders: [String: String]) {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
+        sendResponse(
+            fd: fd,
+            status: status,
+            reason: reason,
+            contentType: "application/json; charset=utf-8",
+            extraHeaders: extraHeaders,
+            body: data,
+            headOnly: false
+        )
+    }
+
+    private func readHTTPRequest(fd: Int32) -> ParsedHTTPRequest? {
         var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
+        var buffer = [UInt8](repeating: 0, count: 8192)
         let separator = Data([13, 10, 13, 10]) // \r\n\r\n
         let maxHeaderBytes = 64 * 1024
+        let maxBodyBytes = 10 * 1024 * 1024
 
+        var headerEndRange: Range<Data.Index>? = nil
         while data.count < maxHeaderBytes {
             let n = recv(fd, &buffer, buffer.count, 0)
             if n <= 0 { break }
             data.append(buffer, count: n)
             if let range = data.range(of: separator) {
-                return String(data: data.subdata(in: 0..<range.lowerBound), encoding: .utf8)
+                headerEndRange = range
+                break
             }
         }
-        return nil
+        guard let sepRange = headerEndRange,
+              let headerStr = String(data: data.subdata(in: 0..<sepRange.lowerBound), encoding: .utf8) else {
+            return nil
+        }
+
+        let lines = headerStr.components(separatedBy: "\r\n")
+        guard let firstLine = lines.first else { return nil }
+        let parts = firstLine.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return nil }
+
+        let method = String(parts[0]).uppercased()
+        let target = String(parts[1])
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+
+        var body = data.subdata(in: sepRange.upperBound..<data.count)
+        let contentLength = Int(headers["content-length"] ?? "") ?? 0
+        if contentLength > maxBodyBytes {
+            return nil
+        }
+        while body.count < contentLength {
+            let remaining = contentLength - body.count
+            let toRead = min(buffer.count, remaining)
+            let n = recv(fd, &buffer, toRead, 0)
+            if n <= 0 { break }
+            body.append(buffer, count: n)
+        }
+        if body.count > contentLength && contentLength >= 0 {
+            body = body.subdata(in: 0..<contentLength)
+        }
+
+        return ParsedHTTPRequest(method: method, target: target, headers: headers, body: body)
     }
 
     private func sendSimpleError(fd: Int32, status: Int, reason: String, message: String, headOnly: Bool) {

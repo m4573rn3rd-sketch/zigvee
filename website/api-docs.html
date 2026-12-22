@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zigvee SQLite API Documentation</title>
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .endpoint-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem 1.4rem;
+      margin-bottom: 1rem;
+    }
+    .endpoint-head {
+      display: flex;
+      align-items: center;
+      gap: 0.7rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.6rem;
+    }
+    .method-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 0.22rem 0.55rem;
+      border-radius: 6px;
+      letter-spacing: 0.03em;
+    }
+    .m-post { background: rgba(34, 197, 94, 0.16); color: #22c55e; }
+    .m-get { background: rgba(59, 130, 246, 0.16); color: #3b82f6; }
+    .m-put { background: rgba(245, 158, 11, 0.16); color: #f59e0b; }
+    .m-del { background: rgba(239, 68, 68, 0.16); color: #ef4444; }
+    .ep-path {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    .tester-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1rem;
+    }
+    @media (max-width: 820px) { .tester-grid { grid-template-columns: 1fr; } }
+    .tester-field {
+      width: 100%;
+      padding: 0.6rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.88rem;
+    }
+    textarea.tester-field { min-height: 110px; resize: vertical; }
+    pre.api-out {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.9rem;
+      overflow-x: auto;
+      font-size: 0.84rem;
+      min-height: 120px;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <img src="/logo.svg" alt="Zigvee logo">
+        <span>Zigvee SQLite API</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Overview</a>
+        <a href="/download.html">Download</a>
+        <a href="/api-docs.html" aria-current="page" style="color: var(--accent); font-weight: 700;">API Docs</a>
+      </nav>
+      <button id="theme-toggle" class="theme-btn" type="button">Light Mode</button>
+    </div>
+  </header>
+
+  <main class="container" style="padding-top: 2.2rem; padding-bottom: 3rem;">
+    <section class="hero" style="padding: 1rem 0 1.8rem;">
+      <div class="badge-row">
+        <span class="badge badge-ok">Protected Documentation</span>
+        <span class="badge">SQLite WAL Mode</span>
+        <span class="badge">HTTP Basic &amp; Bearer Token Auth</span>
+      </div>
+      <h1>Zigvee Web Server <span class="gradient-text">SQLite API</span></h1>
+      <p class="lead">
+        Store, query, update, and delete structured JSON records in Zigvee's built-in 100% Swift SQLite database.
+        Every <code>/api/*</code> endpoint (except login) and this documentation page require authenticated credentials.
+      </p>
+    </section>
+
+    <section class="block" style="margin-top: 0;">
+      <h2>Authentication</h2>
+      <div class="endpoint-card">
+        <p style="margin-top: 0;">Two authentication methods are supported on every protected endpoint:</p>
+        <ul>
+          <li><strong>HTTP Basic Auth:</strong> Pass <code>-u &lt;username&gt;:&lt;password&gt;</code> (<code>Authorization: Basic ...</code>) on any request.</li>
+          <li><strong>Bearer Session Token:</strong> Call <code>POST /api/auth/login</code> once and pass <code>Authorization: Bearer &lt;token&gt;</code> (valid 24 hours).</li>
+        </ul>
+        <p style="margin-bottom: 0; color: var(--muted); font-size: 0.9rem;">
+          Passwords are stored exclusively as salted <code>PBKDF2-HMAC-SHA256</code> (10,000 iterations) hashes inside SQLite — never in plaintext.
+        </p>
+      </div>
+    </section>
+
+    <section class="block">
+      <h2>Endpoints Reference</h2>
+
+      <article class="endpoint-card">
+        <div class="endpoint-head">
+          <span class="method-pill m-post">POST</span>
+          <span class="ep-path">/api/auth/login</span>
+        </div>
+        <p>Exchange your account username &amp; password for a 24-hour Bearer session token.</p>
+        <pre><code>curl -X POST https://zigvee.com/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"sysadmin","password":"YOUR_PASSWORD"}'</code></pre>
+      </article>
+
+      <article class="endpoint-card">
+        <div class="endpoint-head">
+          <span class="method-pill m-post">POST</span>
+          <span class="ep-path">/api/data</span>
+          <span class="ep-path">/api/data/:collection</span>
+        </div>
+        <p>Insert a JSON object or array into SQLite under <code>:collection</code> (defaults to <code>"default"</code>, or pass <code>{"collection":"events","data":{...}}</code> to <code>/api/data</code>). Returns <code>201 Created</code>.</p>
+        <pre><code>curl -X POST https://zigvee.com/api/data/notes \
+  -u "sysadmin:YOUR_PASSWORD" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"First entry","status":"active","count":1}'</code></pre>
+      </article>
+
+      <article class="endpoint-card">
+        <div class="endpoint-head">
+          <span class="method-pill m-get">GET</span>
+          <span class="ep-path">/api/data</span>
+          <span class="ep-path">/api/data/:collection</span>
+          <span class="ep-path">/api/data/:collection/:id</span>
+        </div>
+        <p>List records (newest first, optional <code>?limit=100&amp;offset=0</code>) or fetch a single record by integer ID.</p>
+        <pre><code>curl https://zigvee.com/api/data/notes?limit=20 \
+  -u "sysadmin:YOUR_PASSWORD"</code></pre>
+      </article>
+
+      <article class="endpoint-card">
+        <div class="endpoint-head">
+          <span class="method-pill m-put">PUT</span>
+          <span class="ep-path">/api/data/:collection/:id</span>
+        </div>
+        <p>Replace the JSON payload of an existing record by ID.</p>
+        <pre><code>curl -X PUT https://zigvee.com/api/data/notes/1 \
+  -u "sysadmin:YOUR_PASSWORD" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Updated entry","status":"done","count":2}'</code></pre>
+      </article>
+
+      <article class="endpoint-card">
+        <div class="endpoint-head">
+          <span class="method-pill m-del">DELETE</span>
+          <span class="ep-path">/api/data/:collection/:id</span>
+        </div>
+        <p>Delete a record permanently from SQLite.</p>
+        <pre><code>curl -X DELETE https://zigvee.com/api/data/notes/1 \
+  -u "sysadmin:YOUR_PASSWORD"</code></pre>
+      </article>
+
+      <article class="endpoint-card">
+        <div class="endpoint-head">
+          <span class="method-pill m-get">GET</span>
+          <span class="ep-path">/api/collections</span>
+        </div>
+        <p>List all collections and their row counts in SQLite.</p>
+        <pre><code>curl https://zigvee.com/api/collections -u "sysadmin:YOUR_PASSWORD"</code></pre>
+      </article>
+    </section>
+
+    <section class="block">
+      <h2>Interactive API Console</h2>
+      <div class="endpoint-card">
+        <p style="margin-top:0; color: var(--muted);">Uses your active browser Basic Auth session automatically.</p>
+        <div class="tester-grid">
+          <div>
+            <label style="display:block; font-size:0.85rem; margin-bottom:0.35rem;">Collection Name</label>
+            <input id="api-col" class="tester-field" type="text" value="notes">
+            <label style="display:block; font-size:0.85rem; margin:0.8rem 0 0.35rem;">JSON Payload (for POST)</label>
+            <textarea id="api-body" class="tester-field">{
+  "title": "Hello from Zigvee API Console",
+  "source": "web"
+}</textarea>
+            <div style="display:flex; gap:0.6rem; margin-top:0.8rem; flex-wrap:wrap;">
+              <button id="btn-post" class="btn btn-primary" type="button">POST Record</button>
+              <button id="btn-get" class="btn btn-secondary" type="button">GET Collection</button>
+              <button id="btn-cols" class="btn btn-secondary" type="button">List Collections</button>
+            </div>
+          </div>
+          <div>
+            <label style="display:block; font-size:0.85rem; margin-bottom:0.35rem;">Response</label>
+            <pre id="api-out" class="api-out">Click POST Record or GET Collection to test live…</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js" defer></script>
+  <script>
+    (function () {
+      const out = document.getElementById("api-out");
+      const colEl = document.getElementById("api-col");
+      const bodyEl = document.getElementById("api-body");
+
+      async function call(method, path, body) {
+        out.textContent = method + " " + path + " …";
+        try {
+          const opts = { method, credentials: "same-origin", headers: {} };
+          if (body !== undefined) {
+            opts.headers["Content-Type"] = "application/json";
+            opts.body = body;
+          }
+          const res = await fetch(path, opts);
+          const text = await res.text();
+          let formatted = text;
+          try { formatted = JSON.stringify(JSON.parse(text), null, 2); } catch (_) {}
+          out.textContent = "HTTP " + res.status + "\n\n" + formatted;
+        } catch (err) {
+          out.textContent = "Error: " + err;
+        }
+      }
+
+      document.getElementById("btn-post").addEventListener("click", () => {
+        const col = encodeURIComponent((colEl.value || "default").trim());
+        call("POST", "/api/data/" + col, bodyEl.value);
+      });
+      document.getElementById("btn-get").addEventListener("click", () => {
+        const col = encodeURIComponent((colEl.value || "default").trim());
+        call("GET", "/api/data/" + col);
+      });
+      document.getElementById("btn-cols").addEventListener("click", () => {
+        call("GET", "/api/collections");
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -154,4 +154,105 @@ final class LinuxCoreTests: XCTestCase {
         default: XCTFail("Path traversal should be forbidden")
         }
     }
+
+    func testWebServerSQLiteAPIAuthAndCRUD() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-sqlite-api-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("test.db")
+        let cfg = BuiltInWebServerConfig(
+            host: "127.0.0.1",
+            port: 0,
+            rootDirectory: tmp,
+            databasePath: dbURL,
+            apiSeedUser: "testadmin",
+            apiSeedPassword: "TestPassword123!"
+        )
+        let server = BuiltInWebServer(config: cfg)
+        try server.start()
+        defer { server.stop() }
+        let port = server.boundPort
+
+        // 1. /_health reports sqlite: true
+        let (hData, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/_health")!)
+        let hJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: hData) as? [String: Any])
+        XCTAssertEqual(hJSON["sqlite"] as? Bool, true)
+
+        // 2. Unauthenticated POST /api/data returns 401
+        var unauthReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/data/items")!)
+        unauthReq.httpMethod = "POST"
+        unauthReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        unauthReq.httpBody = Data(#"{"title":"blocked"}"#.utf8)
+        let (_, unauthResp) = try await URLSession.shared.data(for: unauthReq)
+        XCTAssertEqual((unauthResp as? HTTPURLResponse)?.statusCode, 401)
+
+        // 3. Authenticated POST with HTTP Basic Auth returns 201 Created
+        let basicToken = Data("testadmin:TestPassword123!".utf8).base64EncodedString()
+        var postReq = unauthReq
+        postReq.setValue("Basic \(basicToken)", forHTTPHeaderField: "Authorization")
+        postReq.httpBody = Data(#"{"title":"hello sqlite","value":42}"#.utf8)
+        let (pData, pResp) = try await URLSession.shared.data(for: postReq)
+        XCTAssertEqual((pResp as? HTTPURLResponse)?.statusCode, 201)
+        let created = try XCTUnwrap(JSONSerialization.jsonObject(with: pData) as? [String: Any])
+        let recID = try XCTUnwrap((created["id"] as? NSNumber)?.int64Value)
+        XCTAssertEqual(created["collection"] as? String, "items")
+        XCTAssertEqual(created["created_by"] as? String, "testadmin")
+
+        // 4. POST /api/auth/login returns Bearer token
+        var loginReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/auth/login")!)
+        loginReq.httpMethod = "POST"
+        loginReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        loginReq.httpBody = Data(#"{"username":"testadmin","password":"TestPassword123!"}"#.utf8)
+        let (lData, lResp) = try await URLSession.shared.data(for: loginReq)
+        XCTAssertEqual((lResp as? HTTPURLResponse)?.statusCode, 200)
+        let loginJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: lData) as? [String: Any])
+        let bearer = try XCTUnwrap(loginJSON["token"] as? String)
+        XCTAssertFalse(bearer.isEmpty)
+
+        // 5. GET /api/data/items with Bearer token lists our record
+        var getReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/data/items")!)
+        getReq.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        let (gData, gResp) = try await URLSession.shared.data(for: getReq)
+        XCTAssertEqual((gResp as? HTTPURLResponse)?.statusCode, 200)
+        let listJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: gData) as? [String: Any])
+        XCTAssertEqual(listJSON["count"] as? Int, 1)
+
+        // 6. PUT /api/data/items/<id> updates record
+        var putReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/data/items/\(recID)")!)
+        putReq.httpMethod = "PUT"
+        putReq.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        putReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        putReq.httpBody = Data(#"{"title":"updated","value":99}"#.utf8)
+        let (uData, uResp) = try await URLSession.shared.data(for: putReq)
+        XCTAssertEqual((uResp as? HTTPURLResponse)?.statusCode, 200)
+        let uJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: uData) as? [String: Any])
+        XCTAssertEqual((uJSON["data"] as? [String: Any])?["value"] as? Int, 99)
+
+        // 7. DELETE /api/data/items/<id> deletes record
+        var delReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/data/items/\(recID)")!)
+        delReq.httpMethod = "DELETE"
+        delReq.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        let (_, dResp) = try await URLSession.shared.data(for: delReq)
+        XCTAssertEqual((dResp as? HTTPURLResponse)?.statusCode, 200)
+
+        // 8. Password-protected /api-docs.html requires auth
+        try "<!doctype html><html><body><h1>Secret API Docs</h1></body></html>"
+            .write(to: tmp.appendingPathComponent("api-docs.html"), atomically: true, encoding: .utf8)
+        let (_, docsUnauthResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/api-docs.html")!)
+        XCTAssertEqual((docsUnauthResp as? HTTPURLResponse)?.statusCode, 401)
+        var docsAuthReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api-docs")!)
+        docsAuthReq.setValue("Basic \(basicToken)", forHTTPHeaderField: "Authorization")
+        let (docsData, docsAuthResp) = try await URLSession.shared.data(for: docsAuthReq)
+        XCTAssertEqual((docsAuthResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(String(data: docsData, encoding: .utf8)?.contains("Secret API Docs") == true)
+
+        // 9. Stop server (flushes WAL) and verify password is NOT stored in plaintext inside SQLite
+        server.stop()
+        let dbBytes = try Data(contentsOf: dbURL)
+        let rawText = String(decoding: dbBytes, as: UTF8.self)
+        XCTAssertFalse(rawText.contains("TestPassword123!"))
+        XCTAssertTrue(rawText.contains("pbkdf2_sha256$"))
+    }
 }
