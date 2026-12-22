@@ -101,10 +101,50 @@ enum AceStepPromptBuilder {
             result = "\(style), \(result)"
         }
         let gender = vocalGender.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !instrumental && !gender.isEmpty && gender != "unknown" && gender != "auto" {
-            let tag = (gender == "duet" || gender == "choir") ? gender : "\(gender) vocalist"
-            if !result.localizedCaseInsensitiveContains(tag) {
-                result = "\(tag), \(result)"
+
+        func replaceRegex(_ text: String, pattern: String, with replacement: String) -> String {
+            guard let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+                return text
+            }
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            return rx.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: replacement)
+        }
+
+        if instrumental {
+            result = replaceRegex(result, pattern: #"\b(confident\s+)?(solo\s+)?(male|female|duet|choir)\s+(lead\s+)?(vocals?|vocalist|voice|singer)\b,?\s*"#, with: "")
+            result = replaceRegex(result, pattern: #"\s*,\s*,+"#, with: ", ").trimmingCharacters(in: CharacterSet(charactersIn: ", "))
+            return result
+        }
+
+        if !gender.isEmpty && gender != "unknown" && gender != "auto" {
+            switch gender {
+            case "female":
+                result = replaceRegex(result, pattern: #"\b(male|man|boy|baritone|tenor)\s+(lead\s+)?(vocals?|vocalist|voice|singer)\b"#, with: "female $2$3")
+                result = replaceRegex(result, pattern: #"\bmale\b"#, with: "female")
+                if !result.localizedCaseInsensitiveContains("female vocalist") {
+                    result = "female vocalist, solo female lead vocals, clear female singing voice, \(result)"
+                }
+            case "male":
+                result = replaceRegex(result, pattern: #"\b(female|woman|girl|soprano|alto)\s+(lead\s+)?(vocals?|vocalist|voice|singer)\b"#, with: "male $2$3")
+                result = replaceRegex(result, pattern: #"\bfemale\b"#, with: "male")
+                if !result.localizedCaseInsensitiveContains("male vocalist") {
+                    result = "male vocalist, solo male lead vocals, clear male singing voice, \(result)"
+                }
+            case "duet":
+                result = replaceRegex(result, pattern: #"\b(solo\s+)?(male|female)\s+(lead\s+)?(vocals?|vocalist)\b"#, with: "male and female duet $3$4")
+                if !result.localizedCaseInsensitiveContains("duet") {
+                    result = "male and female vocal duet, \(result)"
+                }
+            case "choir":
+                result = replaceRegex(result, pattern: #"\b(solo\s+)?(male|female)\s+(lead\s+)?(vocals?|vocalist)\b"#, with: "choir $3$4")
+                if !result.localizedCaseInsensitiveContains("choir") {
+                    result = "harmonized choir vocals, \(result)"
+                }
+            default:
+                let tag = "\(gender) vocalist"
+                if !result.localizedCaseInsensitiveContains(tag) {
+                    result = "\(tag), \(result)"
+                }
             }
         }
         return result
