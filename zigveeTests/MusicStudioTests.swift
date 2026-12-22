@@ -18,11 +18,24 @@ final class MusicStudioTests: XCTestCase {
 
         // Instrumental mode should NOT inject vocal gender
         let instEffective = AceStepPromptBuilder.buildEffectiveCaption(
-            caption: "ambient orchestral score",
+            caption: "ambient orchestral score, confident male lead vocals",
             instrumental: true,
             vocalGender: "female"
         )
         XCTAssertFalse(instEffective.contains("female"))
+        XCTAssertFalse(instEffective.lowercased().contains("male"))
+
+        // Selecting Female must override any conflicting 'male' phrasing in caption or singer style
+        let femaleOverride = AceStepPromptBuilder.buildEffectiveCaption(
+            caption: "Polished electro-pop anthem, confident male lead vocals, bright synths",
+            instrumental: false,
+            vocalGender: "female",
+            singerStyleHint: "heroic male vocalist"
+        )
+        XCTAssertTrue(femaleOverride.lowercased().contains("female"))
+        let hasStandaloneMale = (try? NSRegularExpression(pattern: #"\bmale\b"#, options: .caseInsensitive))?
+            .firstMatch(in: femaleOverride, range: NSRange(femaleOverride.startIndex..<femaleOverride.endIndex, in: femaleOverride)) != nil
+        XCTAssertFalse(hasStandaloneMale, "Conflicting 'male' token leaked into female vocal prompt: \(femaleOverride)")
 
         let textPrompt = AceStepPromptBuilder.buildTextPrompt(
             caption: effective,

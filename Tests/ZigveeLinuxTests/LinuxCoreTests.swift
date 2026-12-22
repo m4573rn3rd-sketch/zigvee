@@ -2,6 +2,11 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import XCTest
 @testable import zigvee
 
@@ -237,15 +242,15 @@ final class LinuxCoreTests: XCTestCase {
         let (_, dResp) = try await URLSession.shared.data(for: delReq)
         XCTAssertEqual((dResp as? HTTPURLResponse)?.statusCode, 200)
 
-        // 8. Password-protected /api-docs.html requires auth (use simple URLSessionDelegate so Linux libcurl returns 401 immediately)
+        // 8. Password-protected /api-docs.html requires auth (raw socket avoids Linux libcurl auth-challenge cancellation)
         try "<!doctype html><html><body><h1>Secret API Docs</h1></body></html>"
             .write(to: tmp.appendingPathComponent("api-docs.html"), atomically: true, encoding: .utf8)
-        let (_, docsUnauthResp) = try await Self.noAuthChallengeSession.data(from: URL(string: "http://127.0.0.1:\(port)/api-docs.html")!)
-        XCTAssertEqual((docsUnauthResp as? HTTPURLResponse)?.statusCode, 401)
-        XCTAssertTrue(((docsUnauthResp as? HTTPURLResponse)?.value(forHTTPHeaderField: "WWW-Authenticate") ?? "").contains("Basic"))
+        let rawDocsUnauth = try Self.rawHTTPGet(port: port, path: "/api-docs.html")
+        XCTAssertTrue(rawDocsUnauth.hasPrefix("HTTP/1.1 401"), "Expected 401 response, got: \(rawDocsUnauth.prefix(120))")
+        XCTAssertTrue(rawDocsUnauth.contains("WWW-Authenticate: Basic"))
         var docsAuthReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api-docs")!)
         docsAuthReq.setValue("Basic \(basicToken)", forHTTPHeaderField: "Authorization")
-        let (docsData, docsAuthResp) = try await Self.noAuthChallengeSession.data(for: docsAuthReq)
+        let (docsData, docsAuthResp) = try await URLSession.shared.data(for: docsAuthReq)
         XCTAssertEqual((docsAuthResp as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertTrue(String(data: docsData, encoding: .utf8)?.contains("Secret API Docs") == true)
 
@@ -257,21 +262,44 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertTrue(rawText.contains("pbkdf2_sha256$"))
     }
 
-    private final class CancelAuthChallengeDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            didReceive challenge: URLAuthenticationChallenge,
-            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-        ) {
-            completionHandler(.rejectProtectionSpace, nil)
+    private static func rawHTTPGet(port: UInt16, path: String) throws -> String {
+        #if os(Linux)
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
+        guard fd >= 0 else {
+            throw NSError(domain: "LinuxCoreTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "socket() failed"])
         }
-    }
+        defer { close(fd) }
 
-    private static let noAuthChallengeDelegate = CancelAuthChallengeDelegate()
-    private static let noAuthChallengeSession = URLSession(
-        configuration: .ephemeral,
-        delegate: noAuthChallengeDelegate,
-        delegateQueue: nil
-    )
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let connected = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connected == 0 else {
+            throw NSError(domain: "LinuxCoreTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "connect() failed"])
+        }
+
+        let req = "GET \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n"
+        let reqBytes = Array(req.utf8)
+        _ = reqBytes.withUnsafeBytes { buf in
+            send(fd, buf.baseAddress, buf.count, 0)
+        }
+
+        var response = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = recv(fd, &chunk, chunk.count, 0)
+            if n <= 0 { break }
+            response.append(contentsOf: chunk[0..<n])
+        }
+        return String(decoding: response, as: UTF8.self)
+    }
 }

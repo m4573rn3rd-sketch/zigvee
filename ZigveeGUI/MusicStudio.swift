@@ -97,6 +97,13 @@ final class MusicLibraryStore {
               !decoded.isEmpty else {
             return [
                 SingerProfile(
+                    name: "Zigvee (Electro-Pop Female)",
+                    styleHint: "Polished futuristic electro-pop anthem, confident female lead vocals, bright arpeggiated synthesizers, heroic tech energy",
+                    vocalGender: "female",
+                    vocalLanguage: "en",
+                    fixedSeed: ""
+                ),
+                SingerProfile(
                     name: "Zigvee (Electro-Pop Male)",
                     styleHint: "Polished futuristic electro-pop anthem, confident male lead vocals, bright arpeggiated synthesizers, heroic tech energy",
                     vocalGender: "male",
@@ -214,11 +221,11 @@ final class MusicStudioViewModel: ObservableObject {
         MusicGenrePreset(
             id: "zigvee",
             name: "Zigvee Electro-Pop",
-            caption: "Polished futuristic electro-pop anthem, confident male lead vocals, catchy pop hooks, driving synth bass, punchy four-on-the-floor beat, bright arpeggiated synthesizers, soaring anthemic chorus, modern high-quality production, heroic triumphant tech energy",
+            caption: "Polished futuristic electro-pop anthem, confident lead vocals, catchy pop hooks, driving synth bass, punchy four-on-the-floor beat, bright arpeggiated synthesizers, soaring anthemic chorus, modern high-quality production, heroic triumphant tech energy",
             bpm: 120,
             keyScale: "A Minor",
             timeSignature: "4/4",
-            vocalGender: "male",
+            vocalGender: "auto",
             sampleLyrics: """
             [verse]
             Three a.m. and the servers are humming
@@ -294,7 +301,12 @@ final class MusicStudioViewModel: ObservableObject {
     @Published var caption: String = MusicStudioViewModel.presets[0].caption
     @Published var lyrics: String = MusicStudioViewModel.presets[0].sampleLyrics
     @Published var instrumental: Bool = false
-    @Published var vocalGender: String = "male"
+    @Published var vocalGender: String = "female" {
+        didSet {
+            guard oldValue != vocalGender else { return }
+            syncCaptionGenderCue(to: vocalGender)
+        }
+    }
     @Published var vocalLanguage: String = "en"
     @Published var bpm: Int = 120
     @Published var durationSeconds: Double = 30.0
@@ -452,6 +464,19 @@ final class MusicStudioViewModel: ObservableObject {
                 || item.caption.lowercased().contains(q)
                 || item.lyrics.lowercased().contains(q)
                 || item.keyScale.lowercased().contains(q)
+        }
+    }
+
+    func syncCaptionGenderCue(to gender: String) {
+        let g = gender.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard g == "female" || g == "male" else { return }
+        let opposite = (g == "female") ? "male" : "female"
+        if let rx = try? NSRegularExpression(pattern: "\\b\(opposite)\\b", options: [.caseInsensitive]) {
+            let range = NSRange(caption.startIndex..<caption.endIndex, in: caption)
+            let updated = rx.stringByReplacingMatches(in: caption, options: [], range: range, withTemplate: g)
+            if updated != caption {
+                caption = updated
+            }
         }
     }
 
@@ -843,6 +868,10 @@ struct MusicStudioWindowView: View {
 
                 // Song Length / Duration Controls
                 GroupBox("Song Length") {
+                    let minDur = viewModel.selectedModel.minDurationSeconds
+                    let maxDur = viewModel.selectedModel.maxDurationSeconds
+                    let stepVal: Double = (viewModel.selectedModel == .stableAudioOpenSmall) ? 1 : 5
+                    let midDur = ((minDur + maxDur) / 2.0).rounded()
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("Duration:")
@@ -857,25 +886,44 @@ struct MusicStudioWindowView: View {
                             Stepper(
                                 "",
                                 value: $viewModel.durationSeconds,
-                                in: viewModel.selectedModel.minDurationSeconds...viewModel.selectedModel.maxDurationSeconds,
-                                step: viewModel.selectedModel == .stableAudioOpenSmall ? 1 : 5
+                                in: minDur...maxDur,
+                                step: stepVal
                             )
+                            .id("stepper-\(viewModel.selectedModel.rawValue)")
                             .labelsHidden()
                             .controlSize(.small)
                         }
 
-                        Slider(
-                            value: $viewModel.durationSeconds,
-                            in: viewModel.selectedModel.minDurationSeconds...viewModel.selectedModel.maxDurationSeconds,
-                            step: viewModel.selectedModel == .stableAudioOpenSmall ? 1 : 5
-                        )
+                        VStack(spacing: 2) {
+                            Slider(
+                                value: Binding(
+                                    get: { max(minDur, min(maxDur, viewModel.durationSeconds)) },
+                                    set: { raw in
+                                        let snapped = (raw / stepVal).rounded() * stepVal
+                                        viewModel.durationSeconds = max(minDur, min(maxDur, snapped))
+                                    }
+                                ),
+                                in: minDur...maxDur
+                            )
+                            .id("slider-\(viewModel.selectedModel.rawValue)")
+
+                            HStack {
+                                Text(formatTime(minDur))
+                                Spacer()
+                                Text(formatTime(midDur))
+                                Spacer()
+                                Text(formatTime(maxDur))
+                            }
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(viewModel.selectedModel.durationPresets, id: \.self) { sec in
                                     let isSelected = abs(viewModel.durationSeconds - sec) < 0.5
                                     Button(sec >= 60 ? "\(Int(sec) / 60)m\(Int(sec) % 60 == 0 ? "" : " \(Int(sec) % 60)s")" : "\(Int(sec))s") {
-                                        viewModel.durationSeconds = sec
+                                        viewModel.durationSeconds = max(minDur, min(maxDur, sec))
                                     }
                                     .buttonStyle(.bordered)
                                     .tint(isSelected ? .accentColor : .secondary)
@@ -1268,9 +1316,10 @@ struct MusicStudioWindowView: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Slider(value: Binding(
-                    get: { player.currentTime },
+                    get: { max(0, min(player.duration, player.currentTime)) },
                     set: { player.seek(to: $0) }
                 ), in: 0...max(0.1, player.duration))
+                .id(player.currentTrackID)
                 .disabled(activeTrack == nil)
                 Text(formatTime(player.duration))
                     .font(.caption2.monospacedDigit())
