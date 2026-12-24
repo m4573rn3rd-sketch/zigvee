@@ -1,6 +1,6 @@
 # Zigvee
 
-Native **Swift macOS GUI app (`Zigvee.app`) + cross-platform Swift CLI, MCP Server & Static Web Server (`zigvee`)** powered directly in-process by `llama.cpp` (`Frameworks/llama.xcframework`) on Apple Silicon Metal (and Linux `x86_64` / `arm64` via SwiftPM) — no background `llama-server` required — with Cloud APIs, Antigravity (`agy`) CLI, AI image generation, confirmation-gated local tools, and persistent **Markdown (`.md`) memory**.
+Native **Swift macOS GUI app (`Zigvee.app`) + cross-platform Swift CLI, MCP Server & Static Web Server (`zigvee`)** powered directly in-process by `llama.cpp` (`Frameworks/llama.xcframework`) on Apple Silicon Metal (and Linux `x86_64` / `arm64` and **Windows `x64`** via SwiftPM, with a **Windows desktop app** via `zigvee --gui`) — no background `llama-server` required — with Cloud APIs, Antigravity (`agy`) CLI, AI image generation, confirmation-gated local tools, and persistent **Markdown (`.md`) memory**.
 
 > **Website & Prebuilt Downloads:** [zigvee.com](https://zigvee.com) · [Download macOS `.dmg` & Linux `.zip`](https://zigvee.com/download.html) · [Zigvee GitHub Wiki](https://github.com/m4573rn3rd-sketch/zigvee/wiki)
 
@@ -36,7 +36,8 @@ Native **Swift macOS GUI app (`Zigvee.app`) + cross-platform Swift CLI, MCP Serv
   - **Music Studio (`⇧⌘M`)** — Open **Tools → Media → Music Studio… (`⇧⌘M`)** or click **Music** in the toolbar to compose vocal & instrumental tracks with selectable models (**ACE-Step v1.5 Turbo / Base / SFT**, **Stable Audio Open Small**, **MusicGen Small**, **DiffRhythm DiT** locally on Apple Silicon Metal via `mlx-swift`, plus **Google Lyria 4 / 3.5 / 3 Pro / 3 Clip** via Gemini API and **External MCP Music Servers**), customizable song length, genre presets, singer profiles, lyrics editor, fade-in/out, cover art embedding, native `.m4a` / `.wav` export, and built-in playback.
 - **True Multi-Window (`⌘N`) & Native Sub-Conversation Windows** — Open simultaneous independent Zigvee windows sharing a single Metal engine (`SharedLocalMetalPool`). Double-click any assistant response to launch a resizable, minimizable, maximizable **Sub-Conversation** window that continues running in the background if closed.
 - **Nested Color-Coded Folders, `#tag` Grouping & Persistent `.md` Memory (`⌘M`)** — Organize threads inside collapsible color-coded folders, tag threads with `+ Tag`, save dated notes in `~/Documents/Zigvee/memory/MEMORY.md` (with automatic first-launch migration from `~/Documents/LocalAI`), and customize every storage folder in **Settings (`⌘,`)**.
-- **100% Swift `.gguf` Trainer (`⇧⌘T`), Attachments (`⌘U`), Voice (`⌘L`) & 80 Automated Tests** — `74` macOS XCTests (`zigveeTests`) + `6` Linux SwiftPM tests (`ZigveeCoreTests`).
+- **100% Swift `.gguf` Trainer (`⇧⌘T`), Attachments (`⌘U`), Voice (`⌘L`) & 91 Automated Tests** — `74` macOS XCTests (`zigveeTests`) + `17` cross-platform SwiftPM tests (`ZigveeCoreTests`, run on Linux and Windows).
+- **Windows Desktop App (`zigvee --gui`)** — The same `zigvee` binary opens a 3-pane Zigvee window on Windows `x64` (Conversations · streaming chat with Thinking & tokens/sec · Model Controls), with folders, `#tags`, picture / PDF / text attachments, local tools with an approval prompt, sub-conversations, voice, the Markdown Memory manager, a model manager, a `.gguf` trainer, history import/export, and dark/light themes. Pick a provider per chat — a local OpenAI-compatible server such as **Ollama** or `llama-server`, **Google Gemini**, **OpenAI ChatGPT**, **Anthropic Claude**, an **External MCP server**, the **Antigravity `agy` CLI**, or the **Claude CLI** (`claude`) — and open the **Music / Picture / Video Studios** (cloud and MCP engines, plus storyboard videos rendered on the PC). See [Windows (x64)](#windows-x64--build-run--desktop-app).
 
 ## Open, Run & Test in Xcode
 
@@ -64,9 +65,61 @@ xcodebuild -project Zigvee.xcodeproj -scheme zigvee -configuration Release -dest
 install -m 755 build/Build/Products/Release/zigvee ~/.local/bin/zigvee
 rm -rf build
 
-# On Linux (SwiftPM build + 6 Linux tests):
+# On Linux (SwiftPM build + 17 tests):
 swift test && swift build -c release
 ```
+
+## Windows (x64) — Build, Run & Desktop App
+
+**One-time setup**
+
+1. Install Swift: `winget install --id Swift.Toolchain -e`
+2. Install Visual Studio (Community or Build Tools; tested with Visual Studio 2026) with **MSVC x64/x86 build tools** and a **Windows 11 SDK**.
+3. Install a model server to chat with, e.g. [Ollama](https://ollama.com) (`ollama pull qwen2.5`).
+
+**Install the app** — run `Zigvee-1.0.0-Setup.exe`. It installs for your user only (no administrator prompt), adds **Zigvee** to the Start menu and, if you tick it, the desktop. Remove it from **Settings → Apps**; your chats, settings and models are kept. The installer is not code-signed yet, so Windows SmartScreen may ask you to choose **More info → Run anyway**.
+
+**Build, test, package and open the app** (PowerShell, from the repo root):
+
+```powershell
+.\windows\build.ps1 -Test -Run   # 17 tests, release build, package to dist\Zigvee-windows-x64, open the Zigvee window
+.\windows\build.ps1 -Zip         # also create dist\zigvee-1.0.0-windows-x64.zip (binary-only)
+.\windows\build.ps1 -Installer   # also create dist\Zigvee-1.0.0-Setup.exe (needs: winget install JRSoftware.InnoSetup)
+.\windows\build-music-engine.ps1  # once, before build.ps1: builds the local music engine (needs: winget install KhronosGroup.VulkanSDK)
+
+# Or step by step:
+. .\windows\dev-env.ps1                     # loads the MSVC environment Swift needs
+swift test  --build-system native
+swift build --build-system native -c release
+.build\x86_64-unknown-windows-msvc\release\zigvee.exe --gui
+```
+
+`dist\Zigvee-windows-x64\` is self-contained (`ZigveeApp.exe`, `zigvee.exe`, `desktop\` UI files, Swift runtime DLLs) — double-click **`ZigveeApp.exe`** to open the app; closing the window quits it.
+
+**Using it**
+
+```powershell
+zigvee --gui                                              # Zigvee desktop window (Settings → model server URL, default http://127.0.0.1:11434)
+zigvee --url http://127.0.0.1:11434 -m qwen2.5 "Hello"    # terminal chat through Ollama / llama-server
+zigvee --serve-web --web-port 8080 --web-root .\website   # web server + SQLite JSON API
+zigvee --serve-mcp --mcp-port 8090 --mcp-upstream http://127.0.0.1:11434
+```
+
+| Works on Windows | Not on Windows yet |
+|---|---|
+| CLI chat via `--url`, local tools (`run_command` uses PowerShell), Markdown memory | In-process `llama.cpp` (use Ollama / `llama-server` instead) |
+| MCP server, web server, SQLite JSON API (SQLite is compiled in) | Stable Audio, MusicGen and DiffRhythm music engines and Metal / MLX video engines (Apple Silicon only) |
+| Desktop app: chats, folders with icons, `#tags`, pins, message search, sub-conversations, multiple windows, session restore, themes | `.m4a` export and cover art embedded in the audio file (WAV export; covers stay in the library) |
+| Local tools in the chat (commands, files, memory, pictures) with Allow once / Always allow / Deny and a tool log | |
+| Attachments: pictures (auto-resized), PDF text, text and code files; voice input and read-aloud | |
+| **Get models**: search Hugging Face, pick a size, download into Ollama and chat; save or delete `.gguf` files, run `llama-server`; `.gguf` trainer, token ledger, import / export (`.json`, `.md`, compatible with the Mac app) | |
+| Model providers in the desktop app: local server (Ollama / `llama-server`), Google Gemini, OpenAI ChatGPT, Anthropic Claude, External MCP servers, Antigravity `agy` CLI, Claude CLI (`claude`, uses its own sign-in) | |
+| **Local songs with vocals** in Music Studio (ACE-Step 1.5 through acestep.cpp, on the graphics card; download it under **Get models → Music**, about 5.7 GB) | |
+| Music / Picture / Video Studios with cloud and MCP engines (Google Lyria, Nano Banana, Veo, OpenAI Sora, MCP servers), singer profiles, cover art, fades, favorites; local storyboard videos; local pictures when `sd-cli.exe` and an image model are installed | |
+
+Pick the provider and model at the top of the chat; add API keys and MCP servers under **Settings → External APIs / MCP Servers**. Keys are stored in `%LOCALAPPDATA%\Zigvee` and never leave the backend process. The Studios open from the **Music / Pictures / Video** buttons above the chat list and save into `Documents\Zigvee\desktop\media`. Every save folder can be changed under **Settings → Storage**, and **Help** (`F1`) lists all shortcuts. Voice input uses Microsoft Edge's online speech recognition.
+
+Chats and settings are stored in `Documents\Zigvee\desktop`, memory in `Documents\Zigvee\memory`. Build troubleshooting (for example `'stdlib.h' file not found`) and porting notes are in [`GEMINI.md`](GEMINI.md).
 
 ## CLI Usage
 
@@ -79,6 +132,9 @@ zigvee --serve-web --web-port 8080 --web-root ./website --web-db ./zigvee.db
 
 # Start the built-in 100% Swift MCP Server
 zigvee --serve-mcp --mcp-port 8090 --ctx-size 4096
+
+# Open the desktop app window (Windows)
+zigvee --gui
 ```
 
 ## Developer

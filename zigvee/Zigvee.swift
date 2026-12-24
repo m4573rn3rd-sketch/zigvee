@@ -2,11 +2,13 @@
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WinSDK)
+import WinSDK
 #endif
 import Dispatch
 import Foundation
 
-private func exitProcess(_ code: Int32) -> Never {
+func exitProcess(_ code: Int32) -> Never {
 #if canImport(Darwin)
     Darwin.exit(code)
 #elseif canImport(Glibc)
@@ -16,6 +18,48 @@ private func exitProcess(_ code: Int32) -> Never {
 #endif
 }
 
+#if os(Windows)
+/// Windows has no POSIX signals / DispatchSourceSignal: Control+C, Control+Break and console-close
+/// are delivered through a console control handler instead.
+private nonisolated(unsafe) var activeSignalController: SignalController?
+
+final class SignalController {
+    private let lock = NSLock()
+    private var activeTask: Task<Void, Never>?
+    private var onTerminate: (() -> Void)?
+
+    func install(onTerminate: @escaping () -> Void) {
+        self.onTerminate = onTerminate
+        activeSignalController = self
+        SetConsoleCtrlHandler({ event in
+            guard let controller = activeSignalController else { return false }
+            return WindowsBool(controller.handle(event: event))
+        }, true)
+    }
+
+    private func handle(event: DWORD) -> Bool {
+        if event == DWORD(CTRL_C_EVENT) {
+            lock.lock()
+            let task = activeTask
+            lock.unlock()
+            if let task {
+                task.cancel()
+                return true
+            }
+            onTerminate?()
+            exitProcess(130)
+        }
+        onTerminate?()
+        exitProcess(143)
+    }
+
+    func setActiveTask(_ task: Task<Void, Never>?) {
+        lock.lock()
+        activeTask = task
+        lock.unlock()
+    }
+}
+#else
 final class SignalController {
     private var sigintSource: DispatchSourceSignal?
     private var sigtermSource: DispatchSourceSignal?
@@ -69,6 +113,7 @@ final class SignalController {
         lock.unlock()
     }
 }
+#endif
 
 @main
 struct LocalAI {
@@ -135,6 +180,11 @@ struct LocalAI {
             return
         }
 
+        if options.gui {
+            await DesktopLauncher.run(options: options)
+            return
+        }
+
         let pipedInput = TerminalIO.readAllPipedStdin()
         let cliPrompt = options.promptParts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let singleShotPrompt: String?
@@ -163,7 +213,7 @@ struct LocalAI {
 
         do {
             if let existingURL = options.url {
-                modelLabel = existingURL.absoluteString
+                modelLabel = options.model.map { "\($0) @ \(existingURL.absoluteString)" } ?? existingURL.absoluteString
                 modeNote = "HTTP"
                 backend = ChatClient(
                     baseURL: existingURL,
@@ -171,7 +221,8 @@ struct LocalAI {
                     maxTokens: options.maxTokens,
                     showThinking: !(options.noThink || options.hideThinking),
                     enableThinking: !options.noThink,
-                    enableTools: !options.noTools
+                    enableTools: !options.noTools,
+                    modelName: options.model
                 )
             } else {
                 let modelPath = try ModelStore.resolveModelPath(modelArg: options.model, modelsDir: options.modelsDir)
@@ -344,6 +395,13 @@ struct LocalAI {
                         p.arguments = [memoryStore.directory.path]
                         try? p.run()
                         TerminalIO.writeOut(ANSI.style(ANSI.dim, "Opened \(memoryStore.directory.path) in Finder.\n\n"))
+                        #elseif os(Windows)
+                        let p = Process()
+                        let winRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+                        p.executableURL = URL(fileURLWithPath: winRoot + "\\explorer.exe")
+                        p.arguments = [memoryStore.directory.path.replacingOccurrences(of: "/", with: "\\")]
+                        try? p.run()
+                        TerminalIO.writeOut(ANSI.style(ANSI.dim, "Opened \(memoryStore.directory.path) in File Explorer.\n\n"))
                         #else
                         if FileManager.default.isExecutableFile(atPath: "/usr/bin/xdg-open") {
                             let p = Process()

@@ -45,6 +45,10 @@ struct CLIOptions: Equatable {
     var webDBPath: URL? = nil
     var apiUser: String? = nil
     var apiPassword: String? = nil
+    var gui: Bool = false
+    var guiPort: UInt16 = 0
+    var guiRoot: URL? = nil
+    var guiNoOpen: Bool = false
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -152,6 +156,18 @@ struct CLIOptions: Equatable {
                 opts.apiUser = try requireValue(arg)
             case "--api-password":
                 opts.apiPassword = try requireValue(arg)
+            case "--gui":
+                opts.gui = true
+            case "--gui-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --gui-port: \(val)"])
+                }
+                opts.guiPort = p
+            case "--gui-root":
+                opts.guiRoot = expandPath(try requireValue(arg))
+            case "--gui-no-open":
+                opts.guiNoOpen = true
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts
@@ -175,7 +191,7 @@ struct CLIOptions: Equatable {
         Options:
           -m, --model <path|name>   GGUF model path or name (default: \(defaultModelName))
           --models-dir <dir>        Models directory (default: ~/Downloads/source/llm_modles)
-          --url <http://...>        Connect to an already-running llama-server
+          --url <http://...>        Connect to a running llama-server / Ollama (add -m <model> for Ollama)
           -s, --system <text>       System prompt
           -c, --ctx-size <n>        Context window size (default: 4096)
           -t, --temp <0.0-2.0>      Sampling temperature (default: 0.7)
@@ -200,6 +216,10 @@ struct CLIOptions: Equatable {
           --web-db <path>           SQLite database file for /api/* REST endpoints (or ZIGVEE_WEB_DB)
           --api-user <user>         Seed/update API username in SQLite (or ZIGVEE_API_USER)
           --api-password <pass>     Seed/update API password in SQLite (or ZIGVEE_API_PASSWORD)
+          --gui                     Open the Zigvee desktop app window (Windows; served from ./desktop)
+          --gui-port <port>         Desktop app local port (default: auto)
+          --gui-root <dir>          Directory containing the desktop app files (default: ./desktop next to zigvee)
+          --gui-no-open             Start the desktop app server without opening a window
           -v, --verbose             Show raw llama-server logs
           -V, --version             Show version and developer info
           -h, --help                Show this help

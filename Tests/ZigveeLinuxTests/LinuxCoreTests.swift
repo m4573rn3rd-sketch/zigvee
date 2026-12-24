@@ -6,6 +6,8 @@ import FoundationNetworking
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WinSDK)
+import WinSDK
 #endif
 import XCTest
 @testable import zigvee
@@ -262,8 +264,364 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertTrue(rawText.contains("pbkdf2_sha256$"))
     }
 
+    func testDesktopAppSettingsConversationsAndLocalOnlyGuard() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-desktop-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try "<!doctype html><title>Zigvee</title>".write(to: tmp.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+
+        let memory = MemoryStore(directory: tmp.appendingPathComponent("memory"))
+        let app = DesktopApp(dataDirectory: tmp.appendingPathComponent("data"), memoryStore: memory)
+
+        // Settings: defaults, validated merge, and the API key never leaves the backend.
+        XCTAssertEqual(app.loadSettings()["baseURL"] as? String, "http://127.0.0.1:11434")
+        try app.updateSettings(["temperature": 9.0, "theme": "neon", "apiKey": "secret-key", "unknown": 1])
+        XCTAssertEqual(app.loadSettings()["temperature"] as? Double, 2.0)
+        XCTAssertEqual(app.loadSettings()["theme"] as? String, "dark")
+        XCTAssertNil(app.publicSettings()["apiKey"])
+        XCTAssertEqual(app.publicSettings()["hasApiKey"] as? Bool, true)
+        XCTAssertNil(app.loadSettings()["unknown"])
+
+        // Upstream URL building and conversation id validation (no path traversal).
+        XCTAssertEqual(DesktopApp.upstreamURL(base: "http://127.0.0.1:11434/", path: "models")?.absoluteString, "http://127.0.0.1:11434/v1/models")
+        XCTAssertEqual(DesktopApp.upstreamURL(base: "https://api.example.com/v1", path: "chat/completions")?.absoluteString, "https://api.example.com/v1/chat/completions")
+        XCTAssertNil(DesktopApp.upstreamURL(base: "file:///etc/passwd", path: "models"))
+        XCTAssertTrue(DesktopApp.isValidConversationID("0b6c2f0e-1a2b-4c3d-8e9f-001122334455"))
+        XCTAssertFalse(DesktopApp.isValidConversationID("../../evil"))
+        XCTAssertThrowsError(try app.saveConversation(id: "..\\evil", body: [:]))
+
+        try app.saveConversation(id: "chat-1", body: ["title": "Hello", "updatedAt": 10, "messages": [["role": "user", "content": "hi"]]])
+        XCTAssertEqual(app.listConversations().first?["title"] as? String, "Hello")
+        XCTAssertEqual(app.listConversations().first?["messageCount"] as? Int, 1)
+
+        // Chat payload: system prompt (+ memory) first, only user/assistant turns forwarded.
+        try memory.appendEntry(entry: "User prefers concise answers.")
+        let payload = try XCTUnwrap(app.buildChatPayload(
+            body: ["model": "test-model", "messages": [["role": "system", "content": "ignored"], ["role": "user", "content": "hi"]]],
+            settings: app.loadSettings()
+        ))
+        let sent = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent[0]["role"] as? String, "system")
+        XCTAssertTrue((sent[0]["content"] as? String)?.contains("User prefers concise answers.") == true)
+        XCTAssertEqual(payload["stream"] as? Bool, true)
+        XCTAssertNil(app.buildChatPayload(body: ["model": "", "messages": []], settings: ["model": ""]))
+
+        // Local-only guard: custom header + loopback Host required, foreign Origin rejected.
+        XCTAssertTrue(DesktopApp.isTrustedLocalRequest(headers: ["x-zigvee-desktop": "1", "host": "127.0.0.1:5000"]))
+        XCTAssertFalse(DesktopApp.isTrustedLocalRequest(headers: ["host": "127.0.0.1:5000"]))
+        XCTAssertFalse(DesktopApp.isTrustedLocalRequest(headers: ["x-zigvee-desktop": "1", "host": "evil.example.com"]))
+        XCTAssertFalse(DesktopApp.isTrustedLocalRequest(headers: ["x-zigvee-desktop": "1", "host": "localhost:5000", "origin": "https://evil.example.com"]))
+
+        // End to end through the web server route hook.
+        let server = BuiltInWebServer(config: BuiltInWebServerConfig(host: "127.0.0.1", port: 0, rootDirectory: tmp))
+        server.routeHandler = { request, fd, server in app.handle(request: request, fd: fd, server: server) }
+        try server.start()
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(server.boundPort)"
+
+        let (_, blocked) = try await URLSession.shared.data(for: URLRequest(url: URL(string: "\(base)/desktop-api/state")!))
+        XCTAssertEqual((blocked as? HTTPURLResponse)?.statusCode, 403)
+
+        var stateReq = URLRequest(url: URL(string: "\(base)/desktop-api/state")!)
+        stateReq.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+        let (stateData, stateResp) = try await URLSession.shared.data(for: stateReq)
+        XCTAssertEqual((stateResp as? HTTPURLResponse)?.statusCode, 200)
+        let stateJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: stateData) as? [String: Any])
+        XCTAssertEqual(stateJSON["app"] as? String, "Zigvee")
+        XCTAssertNil((stateJSON["settings"] as? [String: Any])?["apiKey"])
+
+        var memReq = URLRequest(url: URL(string: "\(base)/desktop-api/memory-append")!)
+        memReq.httpMethod = "POST"
+        memReq.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+        memReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        memReq.httpBody = try JSONSerialization.data(withJSONObject: ["topic": "projects", "entry": "Zigvee runs on Windows."])
+        let (_, memResp) = try await URLSession.shared.data(for: memReq)
+        XCTAssertEqual((memResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(try memory.read(topic: "projects").contains("Zigvee runs on Windows."))
+
+        // Static desktop files are still served by the same server.
+        let (indexData, _) = try await URLSession.shared.data(from: URL(string: "\(base)/")!)
+        XCTAssertTrue(String(data: indexData, encoding: .utf8)?.contains("Zigvee") == true)
+    }
+
+    func testDesktopProvidersTagsFoldersAndTranslators() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-desktop-providers-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let app = DesktopApp(dataDirectory: tmp.appendingPathComponent("data"),
+                             memoryStore: MemoryStore(directory: tmp.appendingPathComponent("memory")),
+                             secretsDirectory: tmp.appendingPathComponent("secrets"))
+
+        // Tags: trimmed, '#' stripped, case-insensitive de-dupe; folder ids validated.
+        XCTAssertEqual(DesktopApp.normalizeTags([" #Work ", "work", "ideas#", "", "#"]), ["Work", "ideas"])
+        try app.saveConversation(id: "chat-1", body: ["title": "T", "updatedAt": 5, "tags": ["#a", "A", "b"], "folderId": "../x", "pinned": true, "messages": []])
+        let summary = try XCTUnwrap(app.listConversations().first)
+        XCTAssertEqual(summary["tags"] as? [String], ["a", "b"])
+        XCTAssertEqual(summary["folderId"] as? String, "")
+        XCTAssertEqual(summary["pinned"] as? Bool, true)
+        let folders = try app.saveFolders([["id": "f-1", "name": "  Projects ", "colorHex": "#2f80ed"], ["id": "../bad", "name": "x"], ["id": "f-2", "name": ""]])
+        XCTAssertEqual(folders.count, 1)
+        XCTAssertEqual(app.loadFolders().first?["name"] as? String, "Projects")
+        XCTAssertEqual(app.loadFolders().first?["colorHex"] as? String, "#2F80ED")
+
+        // External API keys live in the secrets folder and are only ever reported as hasKey.
+        try app.updateProvider(.gemini, apiKey: "  test-gemini-key ", model: "gemini-2.5-flash")
+        XCTAssertEqual(app.apiKey(for: .gemini), "test-gemini-key")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("secrets/api_keys.json").path))
+        let stateJSON = String(data: try JSONSerialization.data(withJSONObject: app.providersState()), encoding: .utf8) ?? ""
+        XCTAssertFalse(stateJSON.contains("test-gemini-key"))
+        let listed = try XCTUnwrap(app.providersState()["providers"] as? [[String: Any]])
+        XCTAssertEqual(listed.first(where: { ($0["id"] as? String) == "gemini" })?["hasKey"] as? Bool, true)
+        XCTAssertEqual(listed.first(where: { ($0["id"] as? String) == "claude" })?["ready"] as? Bool, false)
+        try app.updateSettings(["provider": "claude", "agyMode": "rm -rf", "sortOrder": "titleAZ"])
+        XCTAssertEqual(app.loadSettings()["provider"] as? String, "claude")
+        XCTAssertEqual(app.loadSettings()["agyMode"] as? String, "plan")
+        try app.updateSettings(["provider": "nope"])
+        XCTAssertEqual(app.loadSettings()["provider"] as? String, "claude")
+
+        // Chat routing: missing key is a clear error; Gemini gets its own URL, header and translator.
+        let body: [String: Any] = ["provider": "claude", "messages": [["role": "user", "content": "hi"]]]
+        if case .failure(_, let message) = app.planChat(body: body, settings: app.loadSettings()) {
+            XCTAssertTrue(message.contains("Anthropic Claude API key"))
+        } else {
+            XCTFail("Expected a missing-key failure for Claude.")
+        }
+        let image: [String: Any] = ["mime": "image/png", "base64": "QUJD"]
+        let geminiBody: [String: Any] = ["provider": "gemini", "model": "gemini-2.5-flash",
+                                         "messages": [["role": "user", "content": "look", "images": [image, ["mime": "text/html", "base64": "x"]]]]]
+        if case .relay(let request, let translator, _) = app.planChat(body: geminiBody, settings: app.loadSettings()) {
+            XCTAssertEqual(request.url?.absoluteString, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-goog-api-key"), "test-gemini-key")
+            XCTAssertNotNil(translator)
+            let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+            let parts = try XCTUnwrap((sent["contents"] as? [[String: Any]])?.first?["parts"] as? [[String: Any]])
+            XCTAssertEqual(parts.count, 2) // text + the one valid image
+            XCTAssertNotNil(sent["systemInstruction"])
+        } else {
+            XCTFail("Expected a relay plan for Gemini.")
+        }
+
+        // Payload builders.
+        let turns: [[String: Any]] = [["role": "system", "content": "sys"], ["role": "user", "content": "hi", "image_attachments": [["mime_type": "image/png", "base64": "QUJD"]]]]
+        let reasoning = DesktopChatPayloads.openAI(model: "o4-mini", messages: turns, temperature: 0.7, topP: 0.9, maxTokens: 100, strictOpenAI: true)
+        XCTAssertEqual(reasoning["max_completion_tokens"] as? Int, 100)
+        XCTAssertNil(reasoning["temperature"])
+        let local = DesktopChatPayloads.openAI(model: "o4-mini", messages: turns, temperature: 0.7, topP: 0.9, maxTokens: 100, strictOpenAI: false)
+        XCTAssertEqual(local["max_tokens"] as? Int, 100)
+        XCTAssertNotNil(((local["messages"] as? [[String: Any]])?[1]["content"] as? [[String: Any]])?.last?["image_url"])
+        let claude = DesktopChatPayloads.anthropic(model: "claude-sonnet-5-5", messages: turns, temperature: 1.6, maxTokens: 64)
+        XCTAssertEqual(claude["system"] as? String, "sys")
+        XCTAssertEqual(claude["temperature"] as? Double, 1.0)
+        XCTAssertEqual(((claude["messages"] as? [[String: Any]])?.first?["content"] as? [[String: Any]])?.first?["type"] as? String, "image")
+
+        // SSE translation -> OpenAI-style chunks (split mid-line to exercise buffering).
+        func text(_ data: Data) -> String { String(data: data, encoding: .utf8) ?? "" }
+        let gemini = SSETranslator(kind: .gemini)
+        let geminiLine = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"plan\",\"thought\":true},{\"text\":\"Hello\"}]}}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":3}}\r\n\r\n"
+        let half = geminiLine.index(geminiLine.startIndex, offsetBy: 40)
+        XCTAssertEqual(text(gemini.feed(Data(geminiLine[..<half].utf8))), "")
+        let geminiOut = text(gemini.feed(Data(geminiLine[half...].utf8)))
+        XCTAssertTrue(geminiOut.contains("\"reasoning_content\":\"plan\""))
+        XCTAssertTrue(geminiOut.contains("\"content\":\"Hello\""))
+        let geminiEnd = text(gemini.finish())
+        XCTAssertTrue(geminiEnd.contains("\"prompt_tokens\":7") && geminiEnd.contains("\"completion_tokens\":3") && geminiEnd.hasSuffix("data: [DONE]\n\n"))
+
+        let anthropic = SSETranslator(kind: .claude)
+        var claudeOut = text(anthropic.feed(Data("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11}}}\n\n".utf8)))
+        claudeOut += text(anthropic.feed(Data("data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n".utf8)))
+        claudeOut += text(anthropic.feed(Data("data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\n".utf8)))
+        claudeOut += text(anthropic.feed(Data("data: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\"}}\n".utf8)))
+        XCTAssertTrue(claudeOut.contains("\"content\":\"Hi\"") && claudeOut.contains("overloaded"))
+        XCTAssertTrue(text(anthropic.finish()).contains("\"prompt_tokens\":11"))
+
+        // MCP endpoints and the Antigravity CLI bridge.
+        XCTAssertEqual(DesktopApp.mcpEndpoints(from: "http://10.0.0.5:8765/mcp/")?.baseURL.absoluteString, "http://10.0.0.5:8765")
+        XCTAssertEqual(DesktopApp.mcpEndpoints(from: "https://host.example")?.mcpURL.absoluteString, "https://host.example/mcp")
+        XCTAssertNil(DesktopApp.mcpEndpoints(from: "ftp://host"))
+        XCTAssertThrowsError(try app.saveMCPServer(id: nil, fields: ["name": "Bad", "url": "not a url"]))
+        let args = DesktopAgy.buildArguments(prompt: "hi", model: "gemini-4-neon-high", effort: "high", mode: "bogus", conversationID: "abc-1", addDirectory: nil)
+        XCTAssertEqual(args, ["--output-format", "stream-json", "--mode", "plan", "--model", "gemini-4-neon-high", "--conversation", "abc-1", "--print=hi"])
+        XCTAssertTrue(DesktopAgy.buildArguments(prompt: "hi", model: "default", effort: "low", mode: "auto", conversationID: nil, addDirectory: nil).contains("--effort"))
+        let step = DesktopAgy.parseStreamLine("{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c-9\",\"text_delta\":\"yo\"}}")
+        XCTAssertEqual(step?.text, "yo")
+        XCTAssertEqual(step?.conversationID, "c-9")
+        XCTAssertEqual(DesktopAgy.parseModelsOutput("Fetching available models...\nmodel-a   Model A\nmodel-b\tModel B\n").map { $0.id }, ["default", "model-a", "model-b"])
+
+        // Claude CLI bridge: prompt goes on stdin, never in argv; bypassPermissions cannot be selected.
+        XCTAssertEqual(DesktopClaudeCLI.buildArguments(model: "opus", effort: "high", mode: "bypassPermissions", sessionID: "0b6c2f0e-1a2b-4c3d-8e9f-001122334455"),
+                       ["--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "manual",
+                        "--model", "opus", "--effort", "high", "--resume", "0b6c2f0e-1a2b-4c3d-8e9f-001122334455"])
+        XCTAssertFalse(DesktopClaudeCLI.buildArguments(model: "default", effort: "default", mode: "plan", sessionID: nil).contains("--model"))
+        XCTAssertFalse(DesktopClaudeCLI.buildArguments(model: "x --dangerously-skip-permissions", effort: "default", mode: "plan", sessionID: nil).contains("--model"))
+        let claudeDelta = DesktopClaudeCLI.parseStreamLine("{\"type\":\"stream_event\",\"session_id\":\"s-1\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}}")
+        XCTAssertEqual(claudeDelta?.text, "Hi")
+        XCTAssertEqual(claudeDelta?.conversationID, "s-1")
+        XCTAssertEqual(DesktopClaudeCLI.parseStreamLine("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"name\":\"Read\"}}}")?.thinking, "[Read] ")
+        let claudeResult = DesktopClaudeCLI.parseStreamLine("{\"type\":\"result\",\"is_error\":false,\"result\":\"Hi\",\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":10,\"output_tokens\":2}}")
+        XCTAssertEqual(claudeResult?.finalResponse, "Hi")
+        XCTAssertEqual(claudeResult?.inputTokens, 13)
+        XCTAssertEqual(DesktopClaudeCLI.parseStreamLine("{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in\"}")?.error, "Not logged in")
+        try app.updateSettings(["provider": "claudecli", "claudeCliMode": "bypassPermissions"])
+        XCTAssertEqual(app.loadSettings()["provider"] as? String, "claudecli")
+        XCTAssertEqual(app.loadSettings()["claudeCliMode"] as? String, "manual")
+
+        // Studio helpers + media library.
+        XCTAssertTrue(StudioCatalog.effectiveCaption(caption: "pop anthem, male lead vocals", instrumental: false, vocalGender: "female").hasPrefix("female vocalist"))
+        XCTAssertFalse(StudioCatalog.effectiveCaption(caption: "pop anthem, female lead vocals, synths", instrumental: true, vocalGender: "").lowercased().contains("vocals"))
+        XCTAssertTrue(StudioCatalog.lyriaPrompt(caption: "lofi", lyrics: "la", instrumental: true, seconds: 30, bpm: 82, keyScale: "F Major",
+                                                timeSignature: "4/4", vocalGender: "", vocalLanguage: "en").contains("Strictly instrumental"))
+        XCTAssertEqual(StudioCatalog.sanitizeFileName("  My: Song / v2?  ", fallback: "music"), "My Song v2")
+        XCTAssertEqual(StudioCatalog.sanitizeFileName("///", fallback: "music"), "music")
+        let wav = StudioCatalog.audioFile(data: Data(repeating: 0, count: 8), mimeType: "audio/L16;codec=pcm;rate=24000")
+        XCTAssertEqual(wav.ext, "wav")
+        XCTAssertEqual(wav.data.count, 44 + 8)
+        XCTAssertEqual(String(data: wav.data.prefix(4), encoding: .ascii), "RIFF")
+        XCTAssertFalse(text(try JSONSerialization.data(withJSONObject: StudioCatalog.payload())).contains("ACE"))
+        XCTAssertThrowsError(try app.startStudioJob(body: ["kind": "music", "model": "lyria-4", "prompt": "  "]))
+
+        let first = try app.addLibraryItem(kind: "music", data: Data("abc".utf8), ext: "mp3", title: "Night Drive", fields: ["prompt": "synthwave"])
+        let second = try app.addLibraryItem(kind: "music", data: Data("defg".utf8), ext: "mp3", title: "Night Drive", fields: [:])
+        XCTAssertEqual(first["file"] as? String, "Night Drive.mp3")
+        XCTAssertEqual(second["file"] as? String, "Night Drive-2.mp3")
+        XCTAssertEqual(app.loadLibrary().first?["id"] as? String, second["id"] as? String)
+        let stored = try XCTUnwrap(app.libraryFile(id: try XCTUnwrap(first["id"] as? String)))
+        XCTAssertEqual(stored.mime, "audio/mpeg")
+        XCTAssertEqual(try Data(contentsOf: stored.url), Data("abc".utf8))
+        try app.deleteLibraryItem(id: try XCTUnwrap(first["id"] as? String))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.url.path))
+        XCTAssertEqual(app.loadLibrary().count, 1)
+    }
+
+    /// End to end against a fake external MCP server: discovery, streamed chat, Music Studio and Picture Studio jobs.
+    func testDesktopMCPServerChatAndStudiosEndToEnd() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-desktop-mcp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try "<!doctype html><title>Zigvee</title>".write(to: tmp.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+
+        // Fake MCP host: JSON-RPC at /mcp plus the REST endpoints the Mac app's MCP clients use.
+        let upstream = BuiltInWebServer(config: BuiltInWebServerConfig(host: "127.0.0.1", port: 0, rootDirectory: tmp))
+        upstream.routeHandler = { request, fd, server in
+            let path = request.target.split(separator: "?").first.map(String.init) ?? ""
+            let json = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any] ?? [:]
+            guard request.headers["authorization"] == "Bearer mcp-secret" else {
+                server.sendJSON(fd: fd, status: 401, reason: "Unauthorized", object: ["error": ["message": "bad key"]], extraHeaders: [:])
+                return true
+            }
+            switch path {
+            case "/mcp":
+                let method = (json["method"] as? String) ?? ""
+                let result: [String: Any] = method == "initialize"
+                    ? ["serverInfo": ["name": "FakeMCP", "version": "1.2"]]
+                    : ["tools": [["name": "generate_image"], ["name": "disk_usage"]]]
+                server.sendJSON(fd: fd, status: 200, reason: "OK", object: ["jsonrpc": "2.0", "id": json["id"] ?? 1, "result": result], extraHeaders: [:])
+            case "/v1/models":
+                server.sendJSON(fd: fd, status: 200, reason: "OK", object: ["data": [["id": "remote-model"]]], extraHeaders: [:])
+            case "/v1/chat/completions":
+                let model = (json["model"] as? String) ?? "?"
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"pong from \(model)\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n"
+                server.sendResponse(fd: fd, status: 200, reason: "OK", contentType: "text/event-stream", extraHeaders: [:], body: Data(sse.utf8), headOnly: false)
+            case "/v1/audio/generations":
+                server.sendJSON(fd: fd, status: 200, reason: "OK", object: ["b64_audio": Data("FAKEWAV".utf8).base64EncodedString(), "format": "wav"], extraHeaders: [:])
+            case "/v1/images/generations":
+                server.sendJSON(fd: fd, status: 200, reason: "OK", object: ["data": [["b64_json": Data("FAKEPNG".utf8).base64EncodedString()]], "model": "sd-remote"], extraHeaders: [:])
+            default:
+                server.sendJSON(fd: fd, status: 404, reason: "Not Found", object: ["error": "nope"], extraHeaders: [:])
+            }
+            return true
+        }
+        try upstream.start()
+        defer { upstream.stop() }
+
+        let app = DesktopApp(dataDirectory: tmp.appendingPathComponent("data"), memoryStore: MemoryStore(directory: tmp.appendingPathComponent("memory")))
+        let server = BuiltInWebServer(config: BuiltInWebServerConfig(host: "127.0.0.1", port: 0, rootDirectory: tmp))
+        server.routeHandler = { request, fd, server in app.handle(request: request, fd: fd, server: server) }
+        try server.start()
+        defer { server.stop() }
+
+        func call(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> (status: Int, data: Data) {
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(server.boundPort)/desktop-api/\(path)")!)
+            request.httpMethod = method
+            request.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+            if let body {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
+        }
+        func object(_ data: Data) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        // Add the server; the key must not come back.
+        let added = try await call("POST", "mcp-servers", ["name": "Lab", "url": "http://127.0.0.1:\(upstream.boundPort)/mcp", "apiKey": "mcp-secret"])
+        XCTAssertEqual(added.status, 200)
+        XCTAssertFalse(String(data: added.data, encoding: .utf8)?.contains("mcp-secret") ?? true)
+        let serverID = try XCTUnwrap(try object(added.data)["id"] as? String)
+
+        let tested = try object(try await call("POST", "mcp-servers/\(serverID)/test", [:]).data)
+        XCTAssertEqual(tested["online"] as? Bool, true)
+        XCTAssertEqual(tested["serverInfo"] as? String, "FakeMCP v1.2")
+        XCTAssertEqual(tested["models"] as? [String], ["remote-model"])
+        XCTAssertEqual(app.mcpServer(id: serverID)?["modelName"] as? String, "remote-model")
+
+        let models = try object(try await call("GET", "models?provider=mcp%3A\(serverID)").data)
+        XCTAssertEqual(models["models"] as? [String], ["remote-model"])
+
+        let selected = try await call("POST", "select-model", ["provider": "mcp:\(serverID)", "model": "remote-model"])
+        XCTAssertEqual(selected.status, 200)
+        XCTAssertEqual(app.loadSettings()["provider"] as? String, "mcp:\(serverID)")
+
+        // Streamed chat through the MCP server's OpenAI-compatible endpoint.
+        let chat = try await call("POST", "chat", ["provider": "mcp:\(serverID)", "messages": [["role": "user", "content": "ping"]]])
+        XCTAssertEqual(chat.status, 200)
+        let stream = String(data: chat.data, encoding: .utf8) ?? ""
+        XCTAssertTrue(stream.contains("pong from remote-model"))
+        XCTAssertTrue(stream.contains("[DONE]"))
+
+        // Studio jobs via the MCP engines.
+        func runJob(_ body: [String: Any]) async throws -> [String: Any] {
+            let started = try await call("POST", "studio/generate", body)
+            XCTAssertEqual(started.status, 200, String(data: started.data, encoding: .utf8) ?? "")
+            let jobID = try XCTUnwrap(try object(started.data)["jobId"] as? String)
+            for _ in 0..<100 {
+                let polled = try object(try await call("GET", "studio/jobs/\(jobID)").data)
+                let job = try XCTUnwrap(polled["job"] as? [String: Any])
+                if (job["done"] as? Bool) == true { return job }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            XCTFail("Studio job did not finish.")
+            return [:]
+        }
+        let song = try await runJob(["kind": "music", "model": "mcp-music-server", "mcpServerId": serverID, "prompt": "lofi beats", "title": "Test Song", "instrumental": true, "duration": 20])
+        XCTAssertNil(song["error"])
+        let songItem = try XCTUnwrap(song["item"] as? [String: Any])
+        XCTAssertEqual(songItem["file"] as? String, "Test Song.wav")
+        let songFile = try await call("GET", "studio/file/\(try XCTUnwrap(songItem["id"] as? String))")
+        XCTAssertEqual(songFile.data, Data("FAKEWAV".utf8))
+
+        let picture = try await runJob(["kind": "image", "model": "mcp-server", "mcpServerId": serverID, "prompt": "a red fox", "aspect": "16:9"])
+        XCTAssertEqual((picture["item"] as? [String: Any])?["modelName"] as? String, "sd-remote")
+
+        let libraryJSON = try object(try await call("GET", "studio/library").data)
+        let library = try XCTUnwrap(libraryJSON["items"] as? [[String: Any]])
+        XCTAssertEqual(library.count, 2)
+
+        // Cloud engines without a key fail with a clear message instead of calling out.
+        let noKey = try await runJob(["kind": "music", "model": "lyria-4", "prompt": "anthem"])
+        XCTAssertTrue((noKey["error"] as? String)?.contains("Gemini API key") == true)
+
+        let removed = try await call("DELETE", "mcp-servers/\(serverID)")
+        XCTAssertEqual(removed.status, 200)
+        XCTAssertTrue(app.loadMCPServers().isEmpty)
+    }
+
     private static func rawHTTPGet(port: UInt16, path: String) throws -> String {
-        #if os(Linux)
+        #if os(Windows)
+        let fd = zvTCPSocket()
+        #elseif os(Linux)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -271,12 +629,16 @@ final class LinuxCoreTests: XCTestCase {
         guard fd >= 0 else {
             throw NSError(domain: "LinuxCoreTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "socket() failed"])
         }
+        #if os(Windows)
+        defer { zigvee.close(fd) } // Winsock closesocket shim (plain `close` is ambiguous with ucrt here)
+        #else
         defer { close(fd) }
+        #endif
 
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
 
         let connected = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in

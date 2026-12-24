@@ -2,11 +2,17 @@
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WinSDK)
+import WinSDK
 #endif
 import Foundation
 
 enum ANSI {
+    #if os(Windows)
+    static let isTTY: Bool = WindowsPlatform.consoleReady && isatty(STDOUT_FILENO) != 0
+    #else
     static let isTTY: Bool = isatty(STDOUT_FILENO) != 0
+    #endif
     static let useColor: Bool = isTTY && ProcessInfo.processInfo.environment["NO_COLOR"] == nil
 
     static let dim = "2"
@@ -47,6 +53,10 @@ enum TerminalIO {
             return Swift.readLine(strippingNewline: true)
         }
 
+        #if os(Windows)
+        // No /dev/tty on Windows: a piped stdin cannot answer a confirmation prompt.
+        return nil
+        #else
         // If stdin was piped, try reading directly from /dev/tty
         guard let tty = fopen("/dev/tty", "r+") else {
             return nil
@@ -61,10 +71,14 @@ enum TerminalIO {
             return nil
         }
         return String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+        #endif
     }
 
     static func readAllPipedStdin() -> String? {
         guard isatty(STDIN_FILENO) == 0 else { return nil }
+        #if os(Windows)
+        return WindowsPlatform.readPipedStdin()
+        #else
         // In Xcode's debug console, stdin is not a TTY but shouldn't block waiting for EOF
         // if launched interactively without arguments and no redirected file/pipe.
         var st = stat()
@@ -85,6 +99,7 @@ enum TerminalIO {
         let data = FileHandle.standardInput.readDataToEndOfFile()
         let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return text.isEmpty ? nil : text
+        #endif
     }
 }
 

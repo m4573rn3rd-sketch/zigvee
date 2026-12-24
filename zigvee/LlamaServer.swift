@@ -2,6 +2,8 @@
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WinSDK)
+import WinSDK
 #endif
 import Foundation
 #if canImport(FoundationNetworking)
@@ -161,10 +163,13 @@ final class ManagedLlamaServer {
                 while proc.isRunning && Date() < deadline {
                     Thread.sleep(forTimeInterval: 0.05)
                 }
+                #if !os(Windows)
+                // (On Windows `terminate()` is already a hard TerminateProcess.)
                 if proc.isRunning {
                     kill(proc.processIdentifier, SIGKILL)
                     proc.waitUntilExit()
                 }
+                #endif
             }
         }
         try? logFileHandle?.close()
@@ -220,6 +225,15 @@ final class ManagedLlamaServer {
         let fm = FileManager.default
         var candidates: [String] = []
 
+        #if os(Windows)
+        let envPath = ProcessInfo.processInfo.environment
+        if let pathEnv = envPath["PATH"] ?? envPath["Path"] {
+            for dir in pathEnv.split(separator: ";") {
+                candidates.append("\(dir)\\llama-server.exe")
+            }
+        }
+        candidates.append("\(NSHomeDirectory())\\.local\\bin\\llama-server.exe")
+        #else
         if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
             for dir in pathEnv.split(separator: ":") {
                 candidates.append("\(dir)/llama-server")
@@ -230,6 +244,7 @@ final class ManagedLlamaServer {
             "/opt/homebrew/bin/llama-server",
             "/usr/local/bin/llama-server"
         ])
+        #endif
 
         for candidate in candidates {
             if fm.isExecutableFile(atPath: candidate) {
@@ -244,12 +259,16 @@ final class ManagedLlamaServer {
     }
 
     private static func findFreePort() throws -> UInt16 {
+        #if os(Windows)
+        let sock = zvTCPSocket()
+        #else
         #if canImport(Darwin)
         let sockType = SOCK_STREAM
         #else
         let sockType = Int32(SOCK_STREAM.rawValue)
         #endif
         let sock = socket(AF_INET, sockType, 0)
+        #endif
         guard sock >= 0 else {
             throw NSError(domain: "ManagedLlamaServer", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Failed to create socket"])
         }
@@ -269,6 +288,8 @@ final class ManagedLlamaServer {
                 Darwin.bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 #elseif canImport(Glibc)
                 Glibc.bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #elseif os(Windows)
+                zvBind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 #endif
             }
         }

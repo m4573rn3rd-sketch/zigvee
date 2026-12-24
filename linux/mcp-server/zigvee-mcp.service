@@ -1,0 +1,20 @@
+# Install as /etc/systemd/system/zigvee-mcp.service. Replace USER with the account that owns ~/zigvee.
+[Unit]
+Description=Zigvee MCP server (Ollama models and music)
+After=network.target ollama.service
+Wants=ollama.service
+
+[Service]
+User=USER
+WorkingDirectory=/home/USER/zigvee
+EnvironmentFile=/etc/zigvee-mcp.env
+ExecStart=/usr/bin/python3 /home/USER/zigvee/server.py
+Restart=on-failure
+RestartSec=5
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

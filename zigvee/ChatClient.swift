@@ -41,6 +41,9 @@ final class ChatClient: ChatBackend {
     var enableThinking: Bool
     var enableTools: Bool
 
+    /// Model id sent to servers that host several models (e.g. Ollama needs it; llama-server ignores it).
+    var modelName: String?
+
     private let session: URLSession
 
     init(
@@ -50,9 +53,11 @@ final class ChatClient: ChatBackend {
         showThinking: Bool = true,
         enableThinking: Bool = true,
         enableTools: Bool = true,
+        modelName: String? = nil,
         session: URLSession? = nil
     ) {
         self.baseURL = baseURL
+        self.modelName = modelName
         self.temperature = temperature
         self.maxTokens = maxTokens
         self.showThinking = showThinking
@@ -83,6 +88,9 @@ final class ChatClient: ChatBackend {
         if enableTools {
             payload["tools"] = LocalTools.schema
             payload["tool_choice"] = "auto"
+        }
+        if let modelName, !modelName.isEmpty {
+            payload["model"] = modelName
         }
 
         let endpoint = baseURL.appendingPathComponent("v1/chat/completions")
