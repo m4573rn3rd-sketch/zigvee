@@ -144,7 +144,9 @@ async function initDownloadPage() {
   if (cards.length === 0) return;
 
   const ua = (navigator.userAgent || "").toLowerCase();
-  const detected = ua.includes("mac") ? "macos" : (ua.includes("linux") ? "linux" : null);
+  const detected = ua.includes("win")
+    ? "windows"
+    : (ua.includes("mac") ? "macos" : (ua.includes("linux") ? "linux" : null));
   if (detected) {
     cards.forEach((card) => {
       if (card.dataset.platform === detected) {
@@ -163,9 +165,15 @@ async function initDownloadPage() {
       const m = line.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
       if (!m) return;
       const hash = m[1];
-      const file = m[2].trim();
+      const file = m[2].trim().toLowerCase();
       if (file.endsWith(".dmg")) {
         const el = document.getElementById("sha-macos");
+        if (el) el.textContent = hash;
+      } else if (file.endsWith(".exe")) {
+        const el = document.getElementById("sha-windows-exe");
+        if (el) el.textContent = hash;
+      } else if (file.includes("windows") && file.endsWith(".zip")) {
+        const el = document.getElementById("sha-windows-zip");
         if (el) el.textContent = hash;
       } else if (file.endsWith(".zip")) {
         const el = document.getElementById("sha-linux");

@@ -475,12 +475,12 @@ extension DesktopApp {
         guard Self.findExecutable(["llama-server"]) != nil else {
             throw StudioError(message: "llama-server was not found on PATH. Install llama.cpp, or add the file to Ollama instead.")
         }
+        let services = self.services
         let busy = services.locked { services.llamaStatus == "starting" }
         if busy { throw StudioError(message: "llama-server is already starting.") }
         services.locked { services.llama }?.stop()
         let server = try ManagedLlamaServer(modelPath: url, ctxSize: max(512, min(131_072, contextSize)))
         services.locked { services.llama = server; services.llamaFile = file; services.llamaStatus = "starting" }
-        let services = self.services
         Task.detached {
             var status = "running"
             do { try await server.start(timeout: 180) } catch { status = "Error: \(error.localizedDescription)" }
