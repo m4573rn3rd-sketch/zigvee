@@ -723,7 +723,7 @@
 				INFOPLIST_FILE = ZigveeGUI/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Zigvee";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Local AI uses your microphone so you can talk to the AI using voice input.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Local AI uses on-device Speech Recognition to transcribe your voice into chat prompts.";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -753,7 +753,7 @@
 				INFOPLIST_FILE = ZigveeGUI/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Zigvee";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Local AI uses your microphone so you can talk to the AI using voice input.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Local AI uses on-device Speech Recognition to transcribe your voice into chat prompts.";
 				LD_RUNPATH_SEARCH_PATHS = (

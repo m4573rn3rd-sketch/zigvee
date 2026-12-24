@@ -92,9 +92,11 @@ final class CLIOptionsTests: XCTestCase {
         let opts = try CLIOptions.parse(["zigvee", "--version"])
         XCTAssertTrue(opts.showVersion)
         XCTAssertEqual(AppMetadata.developerName, "Brandon McClain")
-        XCTAssertEqual(AppMetadata.developerEmail, "m4573rn3rd@gmail.com")
+        XCTAssertEqual(AppMetadata.developerEmail, "m3573rn3rd@gmail.com")
+        XCTAssertEqual(AppMetadata.companyName, "Zigvee LLC")
         XCTAssertTrue(AppMetadata.versionLine.contains("Brandon McClain"))
-        XCTAssertTrue(AppMetadata.versionLine.contains("m4573rn3rd@gmail.com"))
+        XCTAssertTrue(AppMetadata.versionLine.contains("m3573rn3rd@gmail.com"))
+        XCTAssertTrue(AppMetadata.versionLine.contains("Zigvee LLC"))
     }
 
     func testWebServerCLIFlagsAndValidation() throws {

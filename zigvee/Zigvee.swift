@@ -7,6 +7,9 @@ import WinSDK
 #endif
 import Dispatch
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 func exitProcess(_ code: Int32) -> Never {
 #if canImport(Darwin)
@@ -182,6 +185,11 @@ struct LocalAI {
 
         if options.gui {
             await DesktopLauncher.run(options: options)
+            return
+        }
+
+        if options.generateImagePrompt != nil || options.generateMusicPrompt != nil || options.generateVideoPrompt != nil {
+            await runMediaGenerationCLI(options: options)
             return
         }
 
@@ -542,7 +550,9 @@ struct LocalAI {
             serverName: "zigvee-mcp",
             upstreamBaseURL: options.mcpUpstreamURL,
             imageModelPath: options.imageModelPath,
-            imageModelsDir: options.imageModelsDir
+            imageModelsDir: options.imageModelsDir,
+            musicEngineDir: options.musicEngineDir,
+            musicModelsDir: options.musicModelsDir
         )
         let capturedEngine = loadedEngine
         let capturedName = loadedModelName
@@ -577,17 +587,238 @@ struct LocalAI {
         let imgDesc = (server.findSDCLIBinary() != nil && !imgModels.isEmpty)
             ? imgModels.joined(separator: ", ")
             : "disabled (install sd-cli + model in ~/models/image_models)"
+        let musicCaps = server.availableMusicCapabilities()
+        let musicDesc = musicCaps.available
+            ? "ready (\(musicCaps.models.count) GGUF parts)"
+            : "disabled (build music-engine + models in ~/models/music_models)"
+        let videoDesc = server.findFFmpegBinary() != nil
+            ? "ready (ffmpeg H.264/AAC)"
+            : "disabled (install ffmpeg)"
         TerminalIO.writeOut("Zigvee MCP Server v\(AppMetadata.version) listening on http://\(cfg.host):\(server.boundPort)/\n")
         TerminalIO.writeOut("  Landing page:  http://\(cfg.host):\(server.boundPort)/  (API Console & Docs)\n")
         TerminalIO.writeOut("  Model backend: \(modelDesc)\n")
         TerminalIO.writeOut("  Image backend: \(imgDesc)\n")
+        TerminalIO.writeOut("  Music backend: \(musicDesc)\n")
+        TerminalIO.writeOut("  Video backend: \(videoDesc)\n")
         TerminalIO.writeOut("  REST API:      /api/v1/status | /api/v1/models | /api/v1/tools[/:name] | /api/v1/memory[/:topic] | /api/v1/openapi.json\n")
-        TerminalIO.writeOut("  MCP & OpenAI:  /mcp | /v1/models | /v1/chat/completions | /v1/images/generations | /health\n")
+        TerminalIO.writeOut("  Media & MCP:   /mcp | /v1/models | /v1/chat/completions | /v1/images/generations | /v1/audio/generations | /v1/videos/generations | /health\n")
         TerminalIO.writeOut("  Auth:          \(cfg.apiKey.isEmpty ? "none (LAN/local)" : "Bearer token enabled")\n")
         TerminalIO.writeOut("Press Control+C to stop.\n")
 
         while server.isRunning {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
+    // MARK: - CLI Media Generation (--generate-image / --generate-music / --generate-video)
+
+    private static func normalizedMCPBaseURL(_ url: URL) -> URL {
+        var raw = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+        while raw.hasSuffix("/") { raw.removeLast() }
+        if raw.lowercased().hasSuffix("/mcp") {
+            raw = String(raw.dropLast(4))
+        }
+        return URL(string: raw) ?? url
+    }
+
+    private static func postMCPJSON(
+        baseURL: URL,
+        path: String,
+        apiKey: String,
+        body: [String: Any],
+        timeoutSeconds: TimeInterval = 3600
+    ) async throws -> [String: Any] {
+        let endpoint = baseURL.appendingPathComponent(path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = timeoutSeconds
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            req.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeoutSeconds
+        cfg.timeoutIntervalForResource = timeoutSeconds
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+
+        let (data, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw NSError(domain: "CLI", code: status, userInfo: [NSLocalizedDescriptionKey: "HTTP \(status): \(text.prefix(400))"])
+        }
+        if !(200...299).contains(status) {
+            let msg = (json["error"] as? [String: Any])?["message"] as? String ?? "HTTP \(status)"
+            throw NSError(domain: "CLI", code: status, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        return json
+    }
+
+    static func runMediaGenerationCLI(options: CLIOptions) async {
+        let localHost = BuiltInMCPServer(
+            config: BuiltInMCPServerConfig(
+                imageModelPath: options.imageModelPath,
+                imageModelsDir: options.imageModelsDir,
+                musicEngineDir: options.musicEngineDir,
+                musicModelsDir: options.musicModelsDir
+            ),
+            memoryStore: .shared
+        ) { nil }
+
+        func writeOutput(_ data: Data, defaultName: String) throws -> URL {
+            let outURL = options.outputPath ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(defaultName)
+            try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: outURL, options: .atomic)
+            return outURL
+        }
+
+        do {
+            if let prompt = options.generateImagePrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+                let targetDesc = options.mcpClientURL.map { "MCP \($0.absoluteString)" } ?? "local host"
+                TerminalIO.writeOut("Generating picture via \(targetDesc)...\n")
+                let pngData: Data
+                let meta: String
+                if let remote = options.mcpClientURL {
+                    var body: [String: Any] = ["prompt": prompt]
+                    if let w = options.mediaWidth { body["width"] = w }
+                    if let h = options.mediaHeight { body["height"] = h }
+                    if let s = options.mediaSteps { body["steps"] = s }
+                    if let m = options.model { body["model"] = m }
+                    let json = try await postMCPJSON(baseURL: normalizedMCPBaseURL(remote), path: "/v1/images/generations", apiKey: options.mcpAPIKey, body: body)
+                    guard let arr = json["data"] as? [[String: Any]],
+                          let b64 = arr.first?["b64_json"] as? String,
+                          let decoded = Data(base64Encoded: b64) else {
+                        throw NSError(domain: "CLI", code: 500, userInfo: [NSLocalizedDescriptionKey: "MCP server returned no image data."])
+                    }
+                    pngData = decoded
+                    let w = (json["width"] as? Int) ?? 0
+                    let h = (json["height"] as? Int) ?? 0
+                    let model = (json["model"] as? String) ?? "diffusion"
+                    meta = "\(w)x\(h) (\(model))"
+                } else {
+                    let res = try await localHost.generateImageOnHost(
+                        prompt: prompt,
+                        negativePrompt: "",
+                        width: options.mediaWidth,
+                        height: options.mediaHeight,
+                        steps: options.mediaSteps,
+                        cfgScale: nil,
+                        requestedModel: options.model
+                    )
+                    pngData = res.pngData
+                    meta = "\(res.width)x\(res.height) (\(res.modelName))"
+                }
+                let saved = try writeOutput(pngData, defaultName: "zigvee_picture.png")
+                TerminalIO.writeOut("Saved picture: \(saved.path) [\(meta), \(pngData.count) bytes]\n")
+                return
+            }
+
+            if let prompt = options.generateMusicPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+                let inferredFmt: String
+                if let explicit = options.audioFormat, !explicit.isEmpty {
+                    inferredFmt = explicit
+                } else if options.outputPath?.pathExtension.lowercased() == "wav" {
+                    inferredFmt = "wav"
+                } else {
+                    inferredFmt = "mp3"
+                }
+                let targetDesc = options.mcpClientURL.map { "MCP \($0.absoluteString)" } ?? "local host"
+                TerminalIO.writeOut("Generating song (\(options.mediaDuration ?? 30)s \(inferredFmt.uppercased())) via \(targetDesc)...\n")
+                let audioData: Data
+                let actualFmt: String
+                let elapsed: Int
+                let lyricsOut: String
+                if let remote = options.mcpClientURL {
+                    var body: [String: Any] = [
+                        "prompt": prompt,
+                        "instrumental": options.instrumental,
+                        "format": inferredFmt
+                    ]
+                    if let l = options.lyricsText { body["lyrics"] = l }
+                    if let d = options.mediaDuration { body["duration"] = d }
+                    let json = try await postMCPJSON(baseURL: normalizedMCPBaseURL(remote), path: "/v1/audio/generations", apiKey: options.mcpAPIKey, body: body)
+                    guard let b64 = json["b64_audio"] as? String,
+                          let decoded = Data(base64Encoded: b64) else {
+                        throw NSError(domain: "CLI", code: 500, userInfo: [NSLocalizedDescriptionKey: "MCP server returned no audio data."])
+                    }
+                    audioData = decoded
+                    actualFmt = (json["format"] as? String) ?? inferredFmt
+                    elapsed = (json["seconds"] as? Int) ?? 0
+                    lyricsOut = (json["lyrics"] as? String) ?? ""
+                } else {
+                    let res = try await localHost.generateMusicOnHost(
+                        prompt: prompt,
+                        lyrics: options.lyricsText ?? "",
+                        instrumental: options.instrumental,
+                        duration: options.mediaDuration,
+                        format: inferredFmt
+                    )
+                    audioData = res.audioData
+                    actualFmt = res.format
+                    elapsed = res.elapsedSeconds
+                    lyricsOut = res.lyrics
+                }
+                let saved = try writeOutput(audioData, defaultName: "zigvee_song.\(actualFmt)")
+                TerminalIO.writeOut("Saved song: \(saved.path) [\(actualFmt.uppercased()), \(audioData.count) bytes, generated in \(elapsed)s]\n")
+                if !lyricsOut.isEmpty {
+                    TerminalIO.writeOut("Lyrics:\n\(lyricsOut)\n")
+                }
+                return
+            }
+
+            if let prompt = options.generateVideoPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+                let targetDesc = options.mcpClientURL.map { "MCP \($0.absoluteString)" } ?? "local host"
+                TerminalIO.writeOut("Generating video (\(options.mediaDuration ?? 12)s MP4) via \(targetDesc)...\n")
+                let imgData = try options.inputImagePath.map { try Data(contentsOf: $0) }
+                let audData = try options.inputAudioPath.map { try Data(contentsOf: $0) }
+                let audFmt = options.inputAudioPath?.pathExtension.lowercased() == "wav" ? "wav" : "mp3"
+                let videoData: Data
+                let meta: String
+                if let remote = options.mcpClientURL {
+                    var body: [String: Any] = ["prompt": prompt]
+                    if let d = options.mediaDuration { body["duration"] = d }
+                    if let w = options.mediaWidth { body["width"] = w }
+                    if let h = options.mediaHeight { body["height"] = h }
+                    if let img = imgData { body["image_base64"] = img.base64EncodedString() }
+                    if let aud = audData {
+                        body["audio_base64"] = aud.base64EncodedString()
+                        body["audio_format"] = audFmt
+                    }
+                    let json = try await postMCPJSON(baseURL: normalizedMCPBaseURL(remote), path: "/v1/videos/generations", apiKey: options.mcpAPIKey, body: body)
+                    guard let b64 = json["b64_video"] as? String,
+                          let decoded = Data(base64Encoded: b64) else {
+                        throw NSError(domain: "CLI", code: 500, userInfo: [NSLocalizedDescriptionKey: "MCP server returned no video data."])
+                    }
+                    videoData = decoded
+                    let w = (json["width"] as? Int) ?? 0
+                    let h = (json["height"] as? Int) ?? 0
+                    let dur = (json["duration"] as? Int) ?? 0
+                    let sec = (json["seconds"] as? Int) ?? 0
+                    let hasA = (json["has_audio"] as? Bool) ?? false
+                    meta = "\(w)x\(h), \(dur)s, audio=\(hasA), rendered in \(sec)s"
+                } else {
+                    let res = try await localHost.generateVideoOnHost(
+                        prompt: prompt,
+                        duration: options.mediaDuration,
+                        width: options.mediaWidth,
+                        height: options.mediaHeight,
+                        imageData: imgData,
+                        audioData: audData,
+                        audioFormat: audFmt
+                    )
+                    videoData = res.videoData
+                    meta = "\(res.width)x\(res.height), \(res.durationSeconds)s, audio=\(res.hasAudio), rendered in \(res.elapsedSeconds)s"
+                }
+                let saved = try writeOutput(videoData, defaultName: "zigvee_video.mp4")
+                TerminalIO.writeOut("Saved video: \(saved.path) [\(meta), \(videoData.count) bytes]\n")
+                return
+            }
+        } catch {
+            TerminalIO.writeErr("Media generation failed: \(error.localizedDescription)\n")
+            exitProcess(1)
         }
     }
 

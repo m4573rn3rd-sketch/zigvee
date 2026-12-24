@@ -1,4 +1,4 @@
-# build.ps1 — build, test and package Zigvee for Windows (x64).
+﻿# build.ps1 — build, test and package Zigvee for Windows (x64).
 #
 #   .\windows\build.ps1            # release build + package into dist\Zigvee-windows-x64
 #   .\windows\build.ps1 -Test      # also run the SwiftPM test suite first
@@ -62,7 +62,7 @@ FILEOS 0x40004
 FILETYPE 1
 {
   BLOCK "StringFileInfo" { BLOCK "040904B0" {
-    VALUE "CompanyName", "Brandon McClain"
+    VALUE "CompanyName", "Zigvee LLC"
     VALUE "FileDescription", "$Description"
     VALUE "FileVersion", "$version"
     VALUE "OriginalFilename", "$Name.exe"

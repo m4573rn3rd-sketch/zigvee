@@ -10,7 +10,7 @@
 AppId={{7D0C4B1E-52A6-4E0B-9C3F-2A61D8E5F417}
 AppName=Zigvee
 AppVersion={#AppVersion}
-AppPublisher=Brandon McClain
+AppPublisher=Zigvee LLC (Brandon McClain)
 VersionInfoVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\Zigvee
 DisableProgramGroupPage=yes

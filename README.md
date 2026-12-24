@@ -146,4 +146,4 @@ zigvee --gui
 
 ## Developer
 
-Brandon McClain (<m4573rn3rd@gmail.com>) — [github.com/m4573rn3rd-sketch/zigvee](https://github.com/m4573rn3rd-sketch/zigvee) · [zigvee.com](https://zigvee.com)
+Copyright © 2026 **Zigvee LLC** — Brandon McClain (<m3573rn3rd@gmail.com>) — [zigvee.com](https://zigvee.com) · [github.com/m4573rn3rd-sketch/zigvee](https://github.com/m4573rn3rd-sketch/zigvee)
