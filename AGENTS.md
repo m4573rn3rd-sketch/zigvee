@@ -6,13 +6,14 @@
 
 ## 1. Mandatory Changelog & Versioning Workflow
 
-1. **Before starting work:** Read [`CHANGELOG.md`](CHANGELOG.md) (especially `## [Unreleased]` and the latest release) so you know what was recently built or fixed on other machines (macOS, Windows, Linux).
+1. **Before starting work:** Read [`CHANGELOG.md`](CHANGELOG.md) (especially `## [Unreleased]` and the latest release) and [`BUILDS.md`](BUILDS.md) so you know what was recently changed and **which commit is currently built for each platform** (macOS ARM64, Windows x64, Linux ARM64, Linux x86_64/AMD64).
 2. **After every feature, fix, or behavior change:** Append a concise bullet under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md) under the appropriate subsection (`Added`, `Changed`, or `Fixed`), prefixed with a platform tag:
    - `[All]` — shared core / cross-platform
    - `[macOS]` — `ZigveeGUI/`, `Zigvee.xcodeproj`, Apple Silicon Metal/MLX
    - `[Windows]` — `windows/`, `desktop/`, `WindowsCompat.swift`, `Sources/CSQLiteWindows/`
-   - `[Linux]` — Linux SwiftPM, `linux/mcp-server/`, CI/CD runner
+   - `[Linux]` — Linux SwiftPM, `linux/app/`, `linux/mcp-server/`, CI/CD runner
    - `[Web/API]` — `WebServer.swift`, `SQLiteStore.swift`, `website/`
+3. **After cutting a new binary package for any platform:** Update that platform's row (commit SHA, date, machine, SHA-256, highlights) in **both** [`BUILDS.md`](BUILDS.md) and [`website/builds.json`](website/builds.json) so the live Build Matrix on `https://zigvee.com/download.html` stays accurate even when platforms are built in different orders.
 3. **When rolling a new version (`MAJOR.MINOR.PATCH`):**
    - Update all four version locations in sync:
      1. `zigvee/CLIOptions.swift` (`AppMetadata.version`) — also read automatically by `windows/build.ps1`

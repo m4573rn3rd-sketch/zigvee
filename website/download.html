@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Download Zigvee v1.0.0 — macOS (.dmg), Windows (.exe / .zip) &amp; Linux (.zip)</title>
-  <meta name="description" content="Download prebuilt Zigvee v1.0.0 binaries: Zigvee.app macOS Apple Silicon .dmg, Windows 10/11 x64 Setup .exe &amp; portable .zip, and Linux x86_64 .zip CLI binary.">
+  <title>Download Zigvee v1.0.0 — macOS, Windows, Linux ARM64 &amp; Linux x86_64</title>
+  <meta name="description" content="Download prebuilt Zigvee v1.0.0 binaries: macOS Apple Silicon .dmg, Windows x64 Setup .exe &amp; .zip, Linux ARM64 native GTK3 app .zip, and Linux x86_64/AMD64 CLI .zip.">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -35,7 +35,7 @@
       </div>
       <h1>Download <span class="gradient-text">Zigvee</span></h1>
       <p class="lead">
-        Ready-to-run native binaries for <strong>macOS (Apple Silicon)</strong>, <strong>Windows (x64)</strong>, and <strong>Linux (x86_64)</strong> — no compiler or source code required.
+        Ready-to-run native binaries for <strong>macOS (Apple Silicon)</strong>, <strong>Windows (x64)</strong>, <strong>Linux (ARM64 / aarch64)</strong>, and <strong>Linux (x86_64 / AMD64)</strong> — no compiler or source code required.
       </p>
     </section>
 
@@ -131,36 +131,75 @@
         </ol>
       </article>
 
-      <article class="download-card" data-platform="linux">
+      <article class="download-card" data-platform="linux-arm64">
+        <div class="download-head">
+          <div class="platform-icon" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          </div>
+          <div>
+            <h2>Linux <span class="platform-tag">ARM64 / aarch64</span></h2>
+            <p class="subtitle">Native GTK3 App (<code>ZigveeApp</code>) + CLI &amp; MCP Server</p>
+          </div>
+          <span class="rec-pill" hidden>For Your ARM Linux</span>
+        </div>
+
+        <ul class="meta-list">
+          <li><strong>Package:</strong> <code>zigvee-1.0.0-linux-arm64.zip</code></li>
+          <li><strong>Includes:</strong> Compiled native <code>ZigveeApp</code> (GTK3 + WebKit2GTK, no browser needed), <code>zigvee</code> CLI/MCP/Web binary, <code>desktop/</code> assets, <code>install.sh</code> &amp; <code>INSTALL.txt</code></li>
+          <li><strong>Requirements:</strong> 64-bit ARM Linux (Debian 12 / Ubuntu / Raspberry Pi OS 64-bit)</li>
+          <li><strong>Size:</strong> <span id="size-linux-arm64">1.7 MB</span></li>
+        </ul>
+
+        <a class="btn btn-primary download-cta" href="/downloads/zigvee-1.0.0-linux-arm64.zip" download>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Download .zip for Linux ARM64
+        </a>
+
+        <div class="checksum-box">
+          <div class="checksum-head">
+            <span>SHA-256 Checksum</span>
+            <button class="copy-btn" type="button" data-copy="sha-linux-arm64">Copy</button>
+          </div>
+          <code id="sha-linux-arm64" class="sha-text">ce471388cbaab6ddd65328b29a4de2b47eea0bf46016172a43a09d13f1b24a70</code>
+        </div>
+
+        <ol class="steps-list">
+          <li>Unzip: <code>unzip zigvee-1.0.0-linux-arm64.zip &amp;&amp; cd zigvee-1.0.0-linux-arm64</code></li>
+          <li>Install desktop app + CLI: <code>./install.sh</code> (or run portable with <code>./ZigveeApp</code>)</li>
+          <li>Start the MCP server with REST API &amp; landing page: <code>zigvee --serve-mcp --mcp-port 8090</code>.</li>
+        </ol>
+      </article>
+
+      <article class="download-card" data-platform="linux-x64">
         <div class="download-head">
           <div class="platform-icon" aria-hidden="true">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           </div>
           <div>
-            <h2>Linux <span class="platform-tag">x86_64</span></h2>
-            <p class="subtitle">Prebuilt <code>zigvee</code> CLI, MCP &amp; Web Server</p>
+            <h2>Linux <span class="platform-tag">x86_64 / AMD64</span></h2>
+            <p class="subtitle">Prebuilt <code>zigvee</code> CLI, MCP &amp; SQLite Web Server</p>
           </div>
           <span class="rec-pill" hidden>For Your Linux PC</span>
         </div>
 
         <ul class="meta-list">
           <li><strong>Package:</strong> <code>zigvee-1.0.0-linux-x86_64.zip</code></li>
-          <li><strong>Includes:</strong> Compiled <code>zigvee</code> executable + <code>INSTALL.txt</code></li>
-          <li><strong>Requirements:</strong> Ubuntu 20.04+ / 64-bit Linux (<code>x86_64</code>)</li>
-          <li><strong>Size:</strong> <span id="size-linux">~500 KB</span></li>
+          <li><strong>Includes:</strong> Compiled <code>zigvee</code> executable (CLI, MCP REST API + landing page, SQLite Web Server) + <code>INSTALL.txt</code></li>
+          <li><strong>Requirements:</strong> Ubuntu 20.04+ / 64-bit Linux (<code>x86_64 / amd64</code>)</li>
+          <li><strong>Size:</strong> <span id="size-linux-x64">~1.6 MB</span></li>
         </ul>
 
         <a class="btn btn-primary download-cta" href="/downloads/zigvee-1.0.0-linux-x86_64.zip" download>
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Download .zip for Linux
+          Download .zip for Linux x86_64 / AMD64
         </a>
 
         <div class="checksum-box">
           <div class="checksum-head">
             <span>SHA-256 Checksum</span>
-            <button class="copy-btn" type="button" data-copy="sha-linux">Copy</button>
+            <button class="copy-btn" type="button" data-copy="sha-linux-x64">Copy</button>
           </div>
-          <code id="sha-linux" class="sha-text">Loading checksum…</code>
+          <code id="sha-linux-x64" class="sha-text">Loading checksum…</code>
         </div>
 
         <ol class="steps-list">
@@ -169,6 +208,31 @@
           <li>Run <code>zigvee --help</code> or start a web server with <code>zigvee --serve-web --web-port 8080</code>.</li>
         </ol>
       </article>
+    </section>
+
+    <section class="block" style="padding-top: 2.25rem;" aria-label="Platform Build Matrix">
+      <div class="section-head" style="margin-bottom: 1.25rem;">
+        <h2>Build Matrix — What's Built &amp; Where</h2>
+        <p>Platforms are built on their native hardware as features land. Compare each platform's exact commit and date below (<a href="/builds.json">builds.json</a>).</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>Arch</th>
+              <th>Version</th>
+              <th>Commit</th>
+              <th>Built Date</th>
+              <th>Built On</th>
+              <th>Included Highlights</th>
+            </tr>
+          </thead>
+          <tbody id="build-matrix-body">
+            <tr><td colspan="7" style="color: var(--muted);">Loading build matrix…</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <section class="verify-bar">
