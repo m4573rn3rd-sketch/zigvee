@@ -212,6 +212,7 @@ static void on_about(GtkMenuItem *item, gpointer user_data) {
         GTK_MESSAGE_DIALOG(dialog),
         "Native Swift + GTK3/WebKit2GTK AI Workspace\n"
         "Local LLMs, Cloud APIs, MCP Servers, Picture / Video / Music Studios & Markdown Memory.\n"
+        "Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com)\n"
         "https://zigvee.com"
     );
     gtk_dialog_run(GTK_DIALOG(dialog));
