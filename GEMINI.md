@@ -1,5 +1,7 @@
 # Zigvee on Windows — Build Notes for Gemini
 
+> **Shared AI Rules:** Always follow [`AGENTS.md`](AGENTS.md) and log every feature or fix under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md) with a platform tag (`[All]`, `[macOS]`, `[Windows]`, `[Linux]`, `[Web/API]`).
+>
 > Working notes for the Windows (PC) port of Zigvee. Written 2026-12-22 on a Windows 11 x64 laptop,
 > starting from the `zigvee-source.zip` snapshot (commit `53c26a7`). Keep this file updated as the
 > Windows build evolves. The original brief is `..\..\CLAUDE_HANDOFF.md` (two folders up).
