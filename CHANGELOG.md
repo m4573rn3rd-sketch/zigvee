@@ -19,6 +19,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **[All]** Added shared cross-AI repository instructions (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and top pointer in `GEMINI.md`) so every AI assistant automatically follows the `CHANGELOG.md` and versioning workflow across machines.
 
 ### Changed
+- **[Linux]** Ported the native Linux desktop application (`linux/app/`) from C (`zigvee_app.c`) to **100% Swift** (`Package.swift` + `Sources/ZigveeApp/main.swift` + `CGTKWebKit` system module) and updated `zigvee-1.0.0-linux-arm64.zip`.
 - **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
