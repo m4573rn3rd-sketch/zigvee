@@ -46,19 +46,19 @@
       "id": "linux-arm64",
       "platform": "Linux ARM64 (Raspberry Pi 4/5 & ARM)",
       "arch": "arm64 / aarch64",
-      "app_type": "Native GTK3/WebKit2GTK App (ZigveeApp) + CLI + MCP Server",
+      "app_type": "100% Swift Native GTK3/WebKit2GTK App (ZigveeApp) + CLI + MCP Server",
       "version": "1.0.0",
-      "commit": "1ea9208",
+      "commit": "1b34397",
       "built_at": "2026-12-24",
       "built_on": "Raspberry Pi 5 (Debian 12 aarch64)",
       "artifacts": [
         {
           "file": "zigvee-1.0.0-linux-arm64.zip",
-          "size": "1.7 MB",
-          "sha256": "ce471388cbaab6ddd65328b29a4de2b47eea0bf46016172a43a09d13f1b24a70"
+          "size": "1.9 MB",
+          "sha256": "14bfcc4a8413521a8aa5081fec1cab98666b890541786cf2c0493f404d4dbb70"
         }
       ],
-      "highlights": "Native compiled ZigveeApp (GTK3 + WebKit2GTK, no browser), MCP REST API (/api/v1/*) + interactive landing page, native libllama.so"
+      "highlights": "100% Swift native ZigveeApp (GTK3 + WebKit2GTK, no browser), MCP REST API + Live Task Queue + Music/Video/Image generation, native libllama.so"
     },
     {
       "id": "linux-x86_64",
