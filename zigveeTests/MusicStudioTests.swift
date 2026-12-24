@@ -162,11 +162,10 @@ final class MusicStudioTests: XCTestCase {
         XCTAssertEqual(reloadedTracks.first?.title, "Test Anthem")
         XCTAssertEqual(reloadedTracks.first?.isFavorite, true)
 
-        // Verify Zigvee default branding (no legacy Inframan references)
+        // Verify Zigvee default branding
         XCTAssertTrue(defaultProfiles.first?.name.contains("Zigvee") == true)
-        XCTAssertFalse(defaultProfiles.first?.name.localizedCaseInsensitiveContains("inframan") == true)
         XCTAssertTrue(MusicStudioViewModel.presets.first?.name.contains("Zigvee") == true)
-        XCTAssertFalse(MusicStudioViewModel.presets.first?.sampleLyrics.localizedCaseInsensitiveContains("inframan") == true)
+        XCTAssertTrue(MusicStudioViewModel.presets.first?.sampleLyrics.localizedCaseInsensitiveContains("Zigvee") == true)
     }
 
     func testMusicModelCatalogRangesAndDefaults() {

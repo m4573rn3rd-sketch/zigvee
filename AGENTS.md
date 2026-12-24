@@ -26,7 +26,8 @@
 
 ## 2. Standing Project Rules (Non-Negotiable)
 
-- **Repository & Branding:** Work exclusively in the **`zigvee`** repository (`https://github.com/m4573rn3rd-sketch/zigvee`) and wiki (`zigvee.wiki`). Never use legacy names (`local_ai`, `Parvus`, `Inframan`, or `Raspberry Pi`) in app UI or new work — use **Zigvee** for branding and **MCP** for remote compute/tool servers.
+- **Repository & Branding:** Work exclusively in the **`zigvee`** repository (`https://github.com/m4573rn3rd-sketch/zigvee`) and wiki (`zigvee.wiki`). Never use legacy project/host names in app UI, code, tests, or public docs — use **Zigvee** for branding and **MCP** for remote compute/tool servers.
+- **License & Copyright:** MIT License — `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`. Keep this repo strictly public-facing with zero personal/private host references or credentials.
 - **Music Studio Naming:** Do **not** put `"ACE"` in the Music Studio window title or catalog display names.
 - **Zero Secrets in Git:** Never commit passwords, API keys, SSH credentials, `.env` files, or personal chat transcripts into this public repository.
 - **Git Branching:** Do work on a feature/fix branch (e.g., `feat/...`, `fix/...`, `docs/...`) and merge into `main` with `--no-ff` so history stays clear across machines.

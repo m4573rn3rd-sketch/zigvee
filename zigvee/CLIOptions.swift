@@ -3,13 +3,15 @@ import Foundation
 enum AppMetadata {
     static let appName = "Zigvee"
     static let version = "1.0.0"
+    static let companyName = "Zigvee LLC"
     static let developerName = "Brandon McClain"
-    static let developerEmail = "m4573rn3rd@gmail.com"
+    static let developerEmail = "m3573rn3rd@gmail.com"
+    static let websiteURL = "https://zigvee.com"
     static let repositoryURL = "https://github.com/m4573rn3rd-sketch/zigvee"
-    static let copyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)"
+    static let copyright = "Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com"
 
     static var versionLine: String {
-        "\(appName) \(version) — \(developerName) <\(developerEmail)>"
+        "\(appName) \(version) — \(companyName) / \(developerName) <\(developerEmail)> (\(websiteURL))"
     }
 }
 
@@ -38,6 +40,22 @@ struct CLIOptions: Equatable {
     var mcpUpstreamURL: URL? = nil
     var imageModelPath: URL? = nil
     var imageModelsDir: URL? = nil
+    var musicEngineDir: URL? = nil
+    var musicModelsDir: URL? = nil
+    var generateImagePrompt: String? = nil
+    var generateMusicPrompt: String? = nil
+    var generateVideoPrompt: String? = nil
+    var mcpClientURL: URL? = nil
+    var outputPath: URL? = nil
+    var lyricsText: String? = nil
+    var instrumental: Bool = false
+    var mediaDuration: Int? = nil
+    var audioFormat: String? = nil
+    var inputImagePath: URL? = nil
+    var inputAudioPath: URL? = nil
+    var mediaWidth: Int? = nil
+    var mediaHeight: Int? = nil
+    var mediaSteps: Int? = nil
     var serveWeb: Bool = false
     var webHost: String = "0.0.0.0"
     var webPort: UInt16 = 8080
@@ -138,6 +156,61 @@ struct CLIOptions: Equatable {
                 opts.imageModelPath = expandPath(try requireValue(arg))
             case "--image-models-dir":
                 opts.imageModelsDir = expandPath(try requireValue(arg))
+            case "--music-engine-dir":
+                opts.musicEngineDir = expandPath(try requireValue(arg))
+            case "--music-models-dir":
+                opts.musicModelsDir = expandPath(try requireValue(arg))
+            case "--generate-image":
+                opts.generateImagePrompt = try requireValue(arg)
+            case "--generate-music":
+                opts.generateMusicPrompt = try requireValue(arg)
+            case "--generate-video":
+                opts.generateVideoPrompt = try requireValue(arg)
+            case "--mcp-url":
+                let raw = try requireValue(arg)
+                guard let parsed = URL(string: raw), parsed.scheme != nil, parsed.host != nil else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --mcp-url: \(raw)"])
+                }
+                opts.mcpClientURL = parsed
+            case "-o", "--out":
+                opts.outputPath = expandPath(try requireValue(arg))
+            case "--lyrics":
+                opts.lyricsText = try requireValue(arg)
+            case "--lyrics-file":
+                let p = expandPath(try requireValue(arg))
+                opts.lyricsText = try String(contentsOf: p, encoding: .utf8)
+            case "--instrumental":
+                opts.instrumental = true
+            case "--duration":
+                let val = try requireValue(arg)
+                guard let n = Int(val), n > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --duration: \(val)"])
+                }
+                opts.mediaDuration = n
+            case "--audio-format":
+                opts.audioFormat = try requireValue(arg).lowercased()
+            case "--image":
+                opts.inputImagePath = expandPath(try requireValue(arg))
+            case "--audio":
+                opts.inputAudioPath = expandPath(try requireValue(arg))
+            case "--width":
+                let val = try requireValue(arg)
+                guard let n = Int(val), n > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --width: \(val)"])
+                }
+                opts.mediaWidth = n
+            case "--height":
+                let val = try requireValue(arg)
+                guard let n = Int(val), n > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --height: \(val)"])
+                }
+                opts.mediaHeight = n
+            case "--steps":
+                let val = try requireValue(arg)
+                guard let n = Int(val), n > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --steps: \(val)"])
+                }
+                opts.mediaSteps = n
             case "--serve-web":
                 opts.serveWeb = true
             case "--web-host":
@@ -209,6 +282,20 @@ struct CLIOptions: Equatable {
           --mcp-upstream <url>      Optional upstream OpenAI/Ollama base URL
           --image-model <path>      Optional diffusion model (.gguf/.safetensors) for MCP image generation
           --image-models-dir <dir>  Optional directory containing image diffusion models
+          --music-engine-dir <dir>  Optional directory containing music engine (ace-lm / ace-synth)
+          --music-models-dir <dir>  Optional directory containing GGUF music models
+          --generate-image <prompt> Generate an AI picture (.png) locally or via --mcp-url
+          --generate-music <prompt> Generate an AI song (.mp3/.wav) locally or via --mcp-url
+          --generate-video <prompt> Generate an H.264 video (.mp4) locally or via --mcp-url
+          --mcp-url <http://...>    Remote Zigvee MCP server URL for --generate-{image,music,video}
+          -o, --out <path>          Output file path for generated media
+          --lyrics <text>           Song lyrics for --generate-music (or use --lyrics-file <path>)
+          --instrumental            Generate instrumental music without vocals
+          --duration <sec>          Duration in seconds for --generate-music or --generate-video
+          --audio-format <mp3|wav>  Audio format for --generate-music
+          --image <path>            Input image (.png/.jpg) for --generate-video
+          --audio <path>            Input soundtrack (.mp3/.wav) for --generate-video
+          --width <px> / --height <px> / --steps <n>  Dimensions and diffusion steps
           --serve-web               Run built-in Swift static web server (.html, .css, .js, .svg)
           --web-host <ip>           Web server bind address (default: 0.0.0.0)
           --web-port <port>         Web server port (default: 8080)

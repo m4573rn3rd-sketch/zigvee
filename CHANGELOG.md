@@ -11,13 +11,15 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** Added a live MCP Server Task Queue (`GET /api/v1/tasks`, live stage tracking for image/music/video jobs, and an auto-refreshing 3s Task Queue panel on the MCP landing page).
+- **[All]** Added built-in MCP server music generation (`POST /v1/audio/generations`, MCP `generate_music`, REST `/api/v1/tools/generate_music` via `ace-lm`/`ace-synth` + `ffmpeg` `.mp3`/`.wav`), video generation (`POST /v1/videos/generations`, MCP `generate_video`, REST `/api/v1/tools/generate_video` via `ffmpeg` H.264/AAC `.mp4` with optional image & soundtrack muxing), and CLI commands `--generate-image`, `--generate-music`, and `--generate-video` (supporting both local execution and `--mcp-url`).
 - **[Linux]** Compiled native Linux desktop app (`linux/app/zigvee_app.c` → `ZigveeApp` using GTK3 + WebKit2GTK with native window/menu bar and zero external browser dependency), build script (`linux/app/build-app.sh`), prebuilt ARM64 desktop+CLI release (`zigvee-1.0.0-linux-arm64.zip`), and live Linux ARM64 & MCP landing page screenshots (`docs/screenshots/` & `website/assets/`).
 - **[Web/API]** Split Linux downloads on `https://zigvee.com/download.html` into **Linux ARM64 / aarch64** and **Linux x86_64 / AMD64**, and added a live cross-platform **Build Matrix** (`BUILDS.md` + `website/builds.json`, auto-stamped for Linux x86_64 by CI/CD) so every platform's built commit, date, and included features are tracked independently.
 - **[All]** Built-in Zigvee MCP Server REST API (`/api/v1/status`, `/api/v1/models`, `/api/v1/tools`, `POST /api/v1/tools/{name}`, `GET/POST /api/v1/memory`, `/api/v1/openapi.json`, plus `memory_write` MCP tool) and a self-contained HTML landing page & live API console on `GET /` (`/ui`, `/docs`).
 - **[All]** Added shared cross-AI repository instructions (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and top pointer in `GEMINI.md`) so every AI assistant automatically follows the `CHANGELOG.md` and versioning workflow across machines.
 
 ### Changed
-- _Nothing yet._
+- **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
 - _Nothing yet._
