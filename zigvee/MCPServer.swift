@@ -42,6 +42,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private let acceptQueue = DispatchQueue(label: "com.zigvee.mcp.accept", qos: .userInitiated)
     private let clientQueue = DispatchQueue(label: "com.zigvee.mcp.client", qos: .userInitiated, attributes: .concurrent)
     private let imageGenGate = MCPImageGenerationGate()
+    private let startedAt = Date()
 
     var isRunning: Bool {
         stateLock.lock()
@@ -273,6 +274,10 @@ final class BuiltInMCPServer: @unchecked Sendable {
         let maxBody = 16 * 1024 * 1024
         guard contentLength <= maxBody else { return nil }
 
+        if headers["expect"]?.lowercased() == "100-continue" && body.count < contentLength {
+            _ = sendAll(fd: fd, data: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
+        }
+
         while body.count < contentLength {
             let n = recv(fd, &chunk, min(chunk.count, contentLength - body.count), 0)
             if n <= 0 { break }
@@ -317,6 +322,21 @@ final class BuiltInMCPServer: @unchecked Sendable {
         Access-Control-Allow-Origin: *\r
         Access-Control-Allow-Headers: Content-Type, Authorization\r
         Access-Control-Allow-Methods: GET, POST, OPTIONS\r
+        Connection: close\r
+        \r\n
+        """
+        var packet = Data(header.utf8)
+        packet.append(body)
+        sendAll(fd: fd, data: packet)
+    }
+
+    private func sendHTML(fd: Int32, status: Int = 200, statusText: String = "OK", html: String) {
+        let body = Data(html.utf8)
+        let header = """
+        HTTP/1.1 \(status) \(statusText)\r
+        Content-Type: text/html; charset=utf-8\r
+        Content-Length: \(body.count)\r
+        Cache-Control: no-cache\r
         Connection: close\r
         \r\n
         """
@@ -389,7 +409,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             return
         }
 
-        if req.method == "GET" && (req.path == "/health" || req.path == "/") {
+        if req.method == "GET" && req.path == "/health" {
             let models = await availableModelNames()
             let imgModels = availableImageModelURLs()
             let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
@@ -403,6 +423,34 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     "models": imgModels.map(\.lastPathComponent)
                 ]
             ])
+            return
+        }
+
+        if req.method == "GET" && (req.path == "/" || req.path == "/ui" || req.path == "/docs") {
+            let accept = (req.headers["accept"] ?? "").lowercased()
+            let wantsJSONOnly = req.path == "/" && accept.contains("application/json") && !accept.contains("text/html")
+            if wantsJSONOnly {
+                let models = await availableModelNames()
+                let imgModels = availableImageModelURLs()
+                let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
+                sendJSON(fd: fd, object: [
+                    "status": "ok",
+                    "server": config.serverName,
+                    "version": AppMetadata.version,
+                    "models": models,
+                    "image_generation": [
+                        "available": imgReady,
+                        "models": imgModels.map(\.lastPathComponent)
+                    ]
+                ])
+            } else {
+                sendHTML(fd: fd, html: renderLandingPageHTML())
+            }
+            return
+        }
+
+        if req.method == "GET" && req.path == "/api/v1/openapi.json" {
+            sendJSON(fd: fd, object: buildOpenAPISpec())
             return
         }
 
@@ -421,6 +469,38 @@ final class BuiltInMCPServer: @unchecked Sendable {
             }
             sendJSON(fd: fd, object: ["object": "list", "data": list])
 
+        case ("GET", "/api/v1/status"):
+            await handleAPIStatus(fd: fd)
+
+        case ("GET", "/api/v1/models"):
+            let models = await availableModelNames()
+            let imgModels = availableImageModelURLs()
+            let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
+            sendJSON(fd: fd, object: [
+                "chat_models": models,
+                "image_models": imgModels.map(\.lastPathComponent),
+                "image_generation_available": imgReady
+            ])
+
+        case ("GET", "/api/v1/tools"):
+            sendJSON(fd: fd, object: [
+                "count": Self.builtInToolSpecs.count,
+                "tools": Self.builtInToolSpecs
+            ])
+
+        case ("GET", "/api/v1/memory"):
+            let files: [[String: Any]] = memoryStore.listFiles().map {
+                ["name": $0.name, "bytes": $0.bytes]
+            }
+            sendJSON(fd: fd, object: [
+                "directory": memoryStore.directory.path,
+                "count": files.count,
+                "files": files
+            ])
+
+        case ("POST", "/api/v1/memory"):
+            handleAPIMemoryWrite(fd: fd, body: req.body)
+
         case ("POST", "/mcp"), ("POST", "/mcp/"):
             await handleMCPJSONRPC(fd: fd, body: req.body)
 
@@ -431,6 +511,18 @@ final class BuiltInMCPServer: @unchecked Sendable {
             await handleImageGenerations(fd: fd, body: req.body)
 
         default:
+            if req.method == "POST" && req.path.hasPrefix("/api/v1/tools/") {
+                let rawName = String(req.path.dropFirst("/api/v1/tools/".count))
+                let toolName = rawName.removingPercentEncoding ?? rawName
+                await handleAPIToolInvoke(fd: fd, toolName: toolName, body: req.body)
+                return
+            }
+            if req.method == "GET" && req.path.hasPrefix("/api/v1/memory/") {
+                let rawTopic = String(req.path.dropFirst("/api/v1/memory/".count))
+                let decoded = (rawTopic.removingPercentEncoding ?? rawTopic).trimmingCharacters(in: .whitespacesAndNewlines)
+                handleAPIMemoryRead(fd: fd, rawTopic: decoded)
+                return
+            }
             sendJSON(fd: fd, status: 404, statusText: "Not Found", object: [
                 "error": ["message": "Not found: \(req.method) \(req.path)"]
             ])
@@ -480,6 +572,24 @@ final class BuiltInMCPServer: @unchecked Sendable {
                         ]
                     ],
                     "required": []
+                ]
+            ],
+            [
+                "name": "memory_write",
+                "description": "Append a note or fact to a Markdown (.md) memory file on the MCP host.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "entry": [
+                            "type": "string",
+                            "description": "Markdown text entry to save."
+                        ],
+                        "topic": [
+                            "type": "string",
+                            "description": "Optional topic name (omit for MEMORY.md)."
+                        ]
+                    ],
+                    "required": ["entry"]
                 ]
             ],
             [
@@ -713,6 +823,19 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 return try memoryStore.read(topic: topic)
             } catch {
                 return "Error reading memory: \(error.localizedDescription)"
+            }
+
+        case "memory_write":
+            let entry = ((args["entry"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !entry.isEmpty else {
+                return "Error writing memory: 'entry' must not be empty."
+            }
+            let topic = (args["topic"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                let url = try memoryStore.appendEntry(topic: (topic?.isEmpty == false) ? topic : nil, entry: entry)
+                return "Saved entry to \(url.lastPathComponent)."
+            } catch {
+                return "Error writing memory: \(error.localizedDescription)"
             }
 
         default:
@@ -1329,5 +1452,683 @@ final class BuiltInMCPServer: @unchecked Sendable {
         let text = (msg["content"] as? String) ?? ""
         let usage = (json["usage"] as? [String: Any]) ?? ["prompt_tokens": 0, "completion_tokens": 0]
         return (text, chosen, usage)
+    }
+
+    // MARK: - REST API (/api/v1/*)
+
+    private func handleAPIStatus(fd: Int32) async {
+        let p = ProcessInfo.processInfo
+        let models = await availableModelNames()
+        let imgModels = availableImageModelURLs()
+        let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
+        let authEnabled = !config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let activeEngineName = engineProvider()?.modelName ?? ""
+        sendJSON(fd: fd, object: [
+            "status": "ok",
+            "server": config.serverName,
+            "version": AppMetadata.version,
+            "auth_required": authEnabled,
+            "server_uptime_seconds": Int(max(0, Date().timeIntervalSince(startedAt))),
+            "host": [
+                "name": p.hostName,
+                "os": p.operatingSystemVersionString,
+                "cpu_cores": p.processorCount,
+                "memory_bytes": Int64(p.physicalMemory),
+                "host_uptime_seconds": Int(p.systemUptime)
+            ],
+            "backends": [
+                "in_process_model": activeEngineName,
+                "upstream_url": config.upstreamBaseURL?.absoluteString ?? "",
+                "image_generation_available": imgReady
+            ],
+            "models": models,
+            "image_models": imgModels.map(\.lastPathComponent),
+            "tools": Self.builtInToolSpecs.compactMap { $0["name"] as? String },
+            "endpoints": [
+                "landing_page": "/",
+                "health": "/health",
+                "openapi": "/api/v1/openapi.json",
+                "status": "/api/v1/status",
+                "models": "/api/v1/models",
+                "tools": "/api/v1/tools",
+                "invoke_tool": "/api/v1/tools/{name}",
+                "memory": "/api/v1/memory",
+                "mcp_jsonrpc": "/mcp",
+                "openai_models": "/v1/models",
+                "openai_chat": "/v1/chat/completions",
+                "openai_images": "/v1/images/generations"
+            ]
+        ])
+    }
+
+    private func handleAPIToolInvoke(fd: Int32, toolName: String, body: Data) async {
+        let validNames = Set(Self.builtInToolSpecs.compactMap { $0["name"] as? String })
+        guard validNames.contains(toolName) else {
+            sendJSON(fd: fd, status: 404, statusText: "Not Found", object: [
+                "error": ["message": "Unknown MCP tool: \(toolName)"]
+            ])
+            return
+        }
+
+        let args: [String: Any]
+        if body.isEmpty {
+            args = [:]
+        } else if let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+            if let nested = obj["arguments"] as? [String: Any] {
+                args = nested
+            } else {
+                args = obj
+            }
+        } else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Invalid JSON body for tool arguments."]
+            ])
+            return
+        }
+
+        if toolName == "generate_image" {
+            let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty else {
+                sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                    "error": ["message": "Missing required 'prompt' field."]
+                ])
+                return
+            }
+            do {
+                let result = try await generateImageOnHost(
+                    prompt: prompt,
+                    negativePrompt: (args["negative_prompt"] as? String) ?? "",
+                    width: args["width"] as? Int,
+                    height: args["height"] as? Int,
+                    steps: args["steps"] as? Int,
+                    cfgScale: args["cfg_scale"] as? Double,
+                    requestedModel: args["model"] as? String
+                )
+                sendJSON(fd: fd, object: [
+                    "tool": toolName,
+                    "ok": true,
+                    "model": result.modelName,
+                    "width": result.width,
+                    "height": result.height,
+                    "mime_type": "image/png",
+                    "image_base64": result.pngData.base64EncodedString()
+                ])
+            } catch {
+                sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
+                    "tool": toolName,
+                    "ok": false,
+                    "error": ["message": error.localizedDescription]
+                ])
+            }
+            return
+        }
+
+        let output = executeBuiltInMCPTool(name: toolName, args: args)
+        sendJSON(fd: fd, object: [
+            "tool": toolName,
+            "ok": true,
+            "output": output
+        ])
+    }
+
+    private func handleAPIMemoryRead(fd: Int32, rawTopic: String) {
+        let lower = rawTopic.lowercased()
+        let topic: String?
+        if rawTopic.isEmpty || lower == "default" || lower == "memory" || lower == "memory.md" {
+            topic = nil
+        } else if lower.hasSuffix(".md") {
+            topic = String(rawTopic.dropLast(3))
+        } else {
+            topic = rawTopic
+        }
+        do {
+            let content = try memoryStore.read(topic: topic)
+            sendJSON(fd: fd, object: [
+                "topic": topic ?? "MEMORY.md",
+                "content": content
+            ])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
+    private func handleAPIMemoryWrite(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Invalid JSON body."]
+            ])
+            return
+        }
+        let entry = ((obj["entry"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !entry.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Field 'entry' is required and cannot be empty."]
+            ])
+            return
+        }
+        let rawTopic = ((obj["topic"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let topic: String? = (rawTopic.isEmpty || rawTopic.lowercased() == "memory.md") ? nil : rawTopic
+        do {
+            let savedURL = try memoryStore.appendEntry(topic: topic, entry: entry)
+            sendJSON(fd: fd, status: 201, statusText: "Created", object: [
+                "ok": true,
+                "file": savedURL.lastPathComponent,
+                "topic": topic ?? "MEMORY.md"
+            ])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
+    private func buildOpenAPISpec() -> [String: Any] {
+        [
+            "openapi": "3.0.3",
+            "info": [
+                "title": "Zigvee MCP Server API",
+                "version": AppMetadata.version,
+                "description": "Streamable-HTTP MCP (JSON-RPC 2.0), OpenAI-compatible inference, and REST management API built into Zigvee."
+            ],
+            "paths": [
+                "/health": ["get": ["summary": "Unauthenticated server health and model readiness"]],
+                "/api/v1/status": ["get": ["summary": "Detailed host, model, tool, and endpoint status"]],
+                "/api/v1/models": ["get": ["summary": "List available chat and image generation models"]],
+                "/api/v1/tools": ["get": ["summary": "List MCP tools and JSON schemas"]],
+                "/api/v1/tools/{name}": ["post": ["summary": "Invoke a built-in MCP tool via plain JSON REST"]],
+                "/api/v1/memory": [
+                    "get": ["summary": "List Markdown memory files on the MCP host"],
+                    "post": ["summary": "Append a Markdown entry to MEMORY.md or a topic file"]
+                ],
+                "/api/v1/memory/{topic}": ["get": ["summary": "Read MEMORY.md (topic=default) or a named topic file"]],
+                "/api/v1/openapi.json": ["get": ["summary": "OpenAPI 3.0 machine-readable schema"]],
+                "/mcp": ["post": ["summary": "MCP JSON-RPC 2.0 endpoint (initialize, tools/list, tools/call, sampling/createMessage)"]],
+                "/v1/models": ["get": ["summary": "OpenAI-compatible models list"]],
+                "/v1/chat/completions": ["post": ["summary": "OpenAI-compatible chat completions (streaming SSE and non-streaming)"]],
+                "/v1/images/generations": ["post": ["summary": "OpenAI-compatible image generation (base64 PNG)"]]
+            ]
+        ]
+    }
+
+    // MARK: - Built-in Landing Page & Interactive API Console
+
+    private func renderLandingPageHTML() -> String {
+        let serverTitle = Self.escapeHTML(config.serverName)
+        let version = Self.escapeHTML(AppMetadata.version)
+        let authBadge = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Open LAN (No Key)"
+            : "Bearer Token Auth"
+        return """
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Zigvee MCP Server — \(serverTitle) v\(version)</title>
+          <style>
+            :root {
+              color-scheme: dark;
+              --bg: #070b14;
+              --card: rgba(15, 23, 42, 0.9);
+              --card-2: #0b1222;
+              --border: rgba(148, 163, 184, 0.2);
+              --border-hi: rgba(56, 189, 248, 0.45);
+              --text: #f1f5f9;
+              --muted: #94a3b8;
+              --accent: #38bdf8;
+              --accent-2: #818cf8;
+              --ok: #34d399;
+              --warn: #fbbf24;
+              --err: #f87171;
+              --code-bg: #060a14;
+            }
+            :root[data-theme="light"] {
+              color-scheme: light;
+              --bg: #f8fafc;
+              --card: #ffffff;
+              --card-2: #f1f5f9;
+              --border: rgba(15, 23, 42, 0.12);
+              --border-hi: rgba(2, 132, 199, 0.45);
+              --text: #0f172a;
+              --muted: #475569;
+              --accent: #0284c7;
+              --accent-2: #4f46e5;
+              --ok: #059669;
+              --warn: #d97706;
+              --err: #dc2626;
+              --code-bg: #0f172a;
+            }
+            * { box-sizing: border-box; }
+            body {
+              margin: 0;
+              font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+              background: var(--bg);
+              background-image: radial-gradient(880px 380px at 50% -80px, rgba(56,189,248,.18), rgba(129,140,248,.09) 50%, transparent 78%);
+              background-repeat: no-repeat;
+              color: var(--text);
+              line-height: 1.55;
+            }
+            .wrap { max-width: 1120px; margin: 0 auto; padding: 1.25rem; }
+            header {
+              display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
+              padding: 1rem 1.25rem; border-radius: 16px; background: var(--card); border: 1px solid var(--border);
+              margin-bottom: 1.25rem;
+            }
+            .brand { display: flex; align-items: center; gap: 0.75rem; }
+            .logo {
+              width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center;
+              background: linear-gradient(135deg, #0ea5e9, #4f46e5); color: #fff; font-weight: 800; font-size: 1.15rem;
+            }
+            h1 { margin: 0; font-size: 1.3rem; letter-spacing: -0.02em; }
+            .sub { color: var(--muted); font-size: 0.86rem; }
+            .pills { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+            .pill {
+              display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.7rem;
+              border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+              border: 1px solid var(--border); background: var(--card-2); color: var(--text);
+            }
+            .pill-ok { border-color: rgba(52,211,153,.4); color: var(--ok); }
+            .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+            .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+            .card {
+              background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+              padding: 1.15rem 1.25rem;
+            }
+            .card h2 { margin: 0 0 0.75rem; font-size: 1.02rem; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+            .stat-val { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; }
+            .stat-label { color: var(--muted); font-size: 0.82rem; margin-top: 0.15rem; }
+            .tag-list { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+            .tag {
+              padding: 0.25rem 0.6rem; border-radius: 8px; font-size: 0.8rem; font-family: ui-monospace, Menlo, monospace;
+              background: var(--card-2); border: 1px solid var(--border); color: var(--accent);
+            }
+            .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+            label { display: block; font-size: 0.8rem; font-weight: 700; color: var(--muted); margin: 0.65rem 0 0.25rem; }
+            input, select, textarea {
+              width: 100%; padding: 0.55rem 0.75rem; border-radius: 10px; border: 1px solid var(--border);
+              background: var(--card-2); color: var(--text); font: inherit; font-size: 0.9rem;
+            }
+            textarea { min-height: 76px; resize: vertical; font-family: ui-monospace, Menlo, monospace; font-size: 0.82rem; }
+            input:focus, select:focus, textarea:focus { outline: none; border-color: var(--border-hi); }
+            .row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin-top: 0.75rem; }
+            button {
+              padding: 0.52rem 0.95rem; border-radius: 10px; border: 1px solid var(--border);
+              background: var(--card-2); color: var(--text); font-weight: 700; font-size: 0.84rem; cursor: pointer;
+            }
+            button:hover { border-color: var(--border-hi); }
+            button.primary {
+              background: linear-gradient(135deg, #0ea5e9, #4f46e5); color: #fff; border-color: transparent;
+            }
+            pre {
+              margin: 0.75rem 0 0; padding: 0.85rem; border-radius: 10px; background: var(--code-bg); color: #e2e8f0;
+              font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; overflow-x: auto; max-height: 300px;
+              white-space: pre-wrap; word-break: break-word;
+            }
+            table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+            th, td { text-align: left; padding: 0.6rem 0.65rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+            th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; }
+            tr:last-child td { border-bottom: none; }
+            .method {
+              display: inline-block; padding: 0.14rem 0.45rem; border-radius: 6px; font-weight: 800; font-size: 0.72rem;
+              font-family: ui-monospace, Menlo, monospace;
+            }
+            .m-get { background: rgba(52,211,153,.15); color: var(--ok); }
+            .m-post { background: rgba(56,189,248,.16); color: var(--accent); }
+            code { font-family: ui-monospace, Menlo, monospace; font-size: 0.84em; }
+            .auth-bar {
+              display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center;
+              padding: 0.75rem 1rem; border-radius: 12px; background: var(--card); border: 1px solid var(--border);
+              margin-bottom: 1.25rem;
+            }
+            .auth-bar input { flex: 1 1 240px; }
+            footer { text-align: center; color: var(--muted); font-size: 0.82rem; padding: 1rem 0 2rem; }
+            footer a { color: var(--accent); text-decoration: none; }
+          </style>
+        </head>
+        <body>
+          <div class="wrap">
+            <header>
+              <div class="brand">
+                <div class="logo">Z</div>
+                <div>
+                  <h1>Zigvee MCP Server <span style="color:var(--accent);font-weight:700;">v\(version)</span></h1>
+                  <div class="sub">Server ID: <code>\(serverTitle)</code> · Streamable-HTTP MCP (JSON-RPC 2.0) + REST API + OpenAI-Compatible Inference</div>
+                </div>
+              </div>
+              <div class="pills">
+                <span class="pill pill-ok"><span class="dot"></span><span id="health-label">Online</span></span>
+                <span class="pill" id="auth-pill">\(authBadge)</span>
+                <button type="button" id="refresh-btn">Refresh</button>
+                <button type="button" id="theme-btn">Light Mode</button>
+              </div>
+            </header>
+
+            <div class="auth-bar">
+              <strong style="font-size:0.86rem;">API Key (optional):</strong>
+              <input id="api-key" type="password" placeholder="Bearer token if --mcp-api-key is configured (stored in sessionStorage only)">
+              <button type="button" class="primary" id="save-key-btn">Apply Key</button>
+              <a href="/api/v1/openapi.json" target="_blank" style="color:var(--accent);font-size:0.84rem;font-weight:700;text-decoration:none;">OpenAPI JSON ↗</a>
+            </div>
+
+            <section class="grid">
+              <div class="card">
+                <h2>Host &amp; Runtime</h2>
+                <div class="stat-val" id="host-name">Loading…</div>
+                <div class="stat-label" id="host-meta">Checking /api/v1/status…</div>
+              </div>
+              <div class="card">
+                <h2>Chat Models</h2>
+                <div class="tag-list" id="chat-models"><span class="sub">Loading…</span></div>
+              </div>
+              <div class="card">
+                <h2>Image Generation</h2>
+                <div class="tag-list" id="image-models"><span class="sub">Loading…</span></div>
+              </div>
+              <div class="card">
+                <h2>MCP Tools</h2>
+                <div class="tag-list" id="tool-tags"><span class="sub">Loading…</span></div>
+              </div>
+            </section>
+
+            <section class="two-col">
+              <div class="card">
+                <h2>Quick Tool Runner <span class="sub"><code>POST /api/v1/tools/{name}</code></span></h2>
+                <label for="tool-select">Select MCP Tool</label>
+                <select id="tool-select"></select>
+                <label for="tool-args">JSON Arguments</label>
+                <textarea id="tool-args">{}</textarea>
+                <div class="row">
+                  <button type="button" class="primary" id="run-tool-btn">Run Tool</button>
+                  <button type="button" id="sysinfo-btn">system_info</button>
+                  <button type="button" id="disk-btn">disk_usage</button>
+                  <button type="button" id="memlist-btn">memory_list</button>
+                </div>
+                <pre id="tool-output">Select a tool and click Run Tool.</pre>
+              </div>
+
+              <div class="card">
+                <h2>Quick Chat Test <span class="sub"><code>POST /v1/chat/completions</code></span></h2>
+                <label for="chat-model">Model</label>
+                <select id="chat-model"></select>
+                <label for="chat-prompt">Prompt</label>
+                <textarea id="chat-prompt" placeholder="Ask the MCP host a quick question…">Say hello in one sentence and tell me what model you are.</textarea>
+                <div class="row">
+                  <button type="button" class="primary" id="send-chat-btn">Send Prompt</button>
+                  <span class="sub" id="chat-status"></span>
+                </div>
+                <pre id="chat-output">Response will appear here.</pre>
+              </div>
+            </section>
+
+            <section class="card" style="margin-bottom:1.25rem;">
+              <h2>Markdown Memory API <span class="sub"><code>GET/POST /api/v1/memory</code></span></h2>
+              <div class="two-col" style="margin-bottom:0;">
+                <div>
+                  <label for="mem-topic">Topic (optional — leave blank for MEMORY.md)</label>
+                  <input id="mem-topic" placeholder="e.g. notes">
+                  <label for="mem-entry">Append Memory Entry</label>
+                  <textarea id="mem-entry" placeholder="Write a fact or note to persist on this MCP server…"></textarea>
+                  <div class="row">
+                    <button type="button" class="primary" id="mem-save-btn">Save Entry</button>
+                    <button type="button" id="mem-read-btn">Read Topic</button>
+                  </div>
+                </div>
+                <div>
+                  <label>Memory Output</label>
+                  <pre id="mem-output" style="margin-top:0.25rem;min-height:145px;">Click Read Topic to inspect MEMORY.md.</pre>
+                </div>
+              </div>
+            </section>
+
+            <section class="card">
+              <h2>API Endpoints &amp; Quick <code>curl</code> Reference</h2>
+              <div style="overflow-x:auto;">
+                <table>
+                  <thead>
+                    <tr><th>Method</th><th>Endpoint</th><th>Description</th><th></th></tr>
+                  </thead>
+                  <tbody id="endpoints-body"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <footer>
+              <strong>Zigvee MCP Server</strong> v\(version) · Connect from Zigvee Desktop using <code id="mcp-url-footer"></code>
+            </footer>
+          </div>
+
+          <script>
+            const origin = window.location.origin;
+            document.getElementById("mcp-url-footer").textContent = origin + "/mcp";
+
+            const keyInput = document.getElementById("api-key");
+            keyInput.value = sessionStorage.getItem("zigvee-mcp-key") || "";
+            function authHeaders(extra = {}) {
+              const h = Object.assign({}, extra);
+              const k = keyInput.value.trim();
+              if (k) h["Authorization"] = "Bearer " + k;
+              return h;
+            }
+            document.getElementById("save-key-btn").addEventListener("click", () => {
+              sessionStorage.setItem("zigvee-mcp-key", keyInput.value.trim());
+              loadStatus();
+            });
+
+            const root = document.documentElement;
+            const themeBtn = document.getElementById("theme-btn");
+            if (localStorage.getItem("zigvee-mcp-theme") === "light") root.setAttribute("data-theme", "light");
+            function syncTheme() {
+              themeBtn.textContent = root.getAttribute("data-theme") === "light" ? "Dark Mode" : "Light Mode";
+            }
+            syncTheme();
+            themeBtn.addEventListener("click", () => {
+              const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+              root.setAttribute("data-theme", next);
+              localStorage.setItem("zigvee-mcp-theme", next);
+              syncTheme();
+            });
+
+            const ENDPOINTS = [
+              ["GET", "/health", "Unauthenticated health check, model list, and image capability", `curl -s ${origin}/health`],
+              ["GET", "/api/v1/status", "Detailed host metrics, uptime, backends, models, and tools", `curl -s ${origin}/api/v1/status`],
+              ["GET", "/api/v1/models", "List chat models and local image generation models", `curl -s ${origin}/api/v1/models`],
+              ["GET", "/api/v1/tools", "List MCP tools with JSON input schemas", `curl -s ${origin}/api/v1/tools`],
+              ["POST", "/api/v1/tools/{name}", "Invoke any built-in MCP tool via plain JSON REST", `curl -s -X POST ${origin}/api/v1/tools/system_info -H "Content-Type: application/json" -d '{}'`],
+              ["GET", "/api/v1/memory", "List saved Markdown (.md) memory files on the MCP host", `curl -s ${origin}/api/v1/memory`],
+              ["GET", "/api/v1/memory/{topic}", "Read MEMORY.md (topic=default) or a named topic file", `curl -s ${origin}/api/v1/memory/default`],
+              ["POST", "/api/v1/memory", "Append a Markdown entry to MEMORY.md or a topic", `curl -s -X POST ${origin}/api/v1/memory -H "Content-Type: application/json" -d '{"entry":"Hello from API"}'`],
+              ["GET", "/api/v1/openapi.json", "OpenAPI 3.0 machine-readable schema", `curl -s ${origin}/api/v1/openapi.json`],
+              ["POST", "/mcp", "Streamable-HTTP MCP JSON-RPC 2.0 (initialize, tools/list, tools/call)", `curl -s -X POST ${origin}/mcp -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`],
+              ["GET", "/v1/models", "OpenAI-compatible model catalog", `curl -s ${origin}/v1/models`],
+              ["POST", "/v1/chat/completions", "OpenAI-compatible chat completions (streaming SSE & JSON)", `curl -s -X POST ${origin}/v1/chat/completions -H "Content-Type: application/json" -d '{"model":"default","messages":[{"role":"user","content":"Hello"}],"stream":false}'`],
+              ["POST", "/v1/images/generations", "OpenAI-compatible image generation (returns base64 PNG)", `curl -s -X POST ${origin}/v1/images/generations -H "Content-Type: application/json" -d '{"prompt":"a calm alpine lake at sunrise","size":"512x512"}'`]
+            ];
+
+            const epBody = document.getElementById("endpoints-body");
+            ENDPOINTS.forEach(([m, path, desc, cmd]) => {
+              const tr = document.createElement("tr");
+              tr.innerHTML = `
+                <td><span class="method ${m === "GET" ? "m-get" : "m-post"}">${m}</span></td>
+                <td><code>${path}</code></td>
+                <td style="color:var(--muted)">${desc}</td>
+                <td><button type="button">Copy curl</button></td>`;
+              tr.querySelector("button").addEventListener("click", async (e) => {
+                const k = keyInput.value.trim();
+                const full = k && path !== "/health" && path !== "/api/v1/openapi.json"
+                  ? cmd.replace("curl -s", `curl -s -H "Authorization: Bearer ${k}"`)
+                  : cmd;
+                try {
+                  await navigator.clipboard.writeText(full);
+                  e.target.textContent = "Copied!";
+                  setTimeout(() => { e.target.textContent = "Copy curl"; }, 1300);
+                } catch {}
+              });
+              epBody.appendChild(tr);
+            });
+
+            function renderTags(elId, items, emptyText) {
+              const el = document.getElementById(elId);
+              el.innerHTML = "";
+              if (!items || items.length === 0) {
+                el.innerHTML = `<span class="sub">${emptyText}</span>`;
+                return;
+              }
+              items.forEach((item) => {
+                const s = document.createElement("span");
+                s.className = "tag";
+                s.textContent = item;
+                el.appendChild(s);
+              });
+            }
+
+            async function loadStatus() {
+              try {
+                const hRes = await fetch("/health");
+                const health = await hRes.json();
+                document.getElementById("health-label").textContent = health.status === "ok" ? "Online" : "Degraded";
+                renderTags("chat-models", health.models || [], "No chat models loaded");
+                const imgInfo = health.image_generation || {};
+                renderTags("image-models", imgInfo.available ? (imgInfo.models || []) : [], "Not configured");
+
+                const sel = document.getElementById("chat-model");
+                const prev = sel.value;
+                sel.innerHTML = "";
+                const modelList = (health.models && health.models.length) ? health.models : ["default"];
+                modelList.forEach((m) => {
+                  const opt = document.createElement("option");
+                  opt.value = m; opt.textContent = m;
+                  sel.appendChild(opt);
+                });
+                if (prev && modelList.includes(prev)) sel.value = prev;
+
+                const sRes = await fetch("/api/v1/status", { headers: authHeaders() });
+                if (sRes.status === 401) {
+                  document.getElementById("host-name").textContent = "Auth Required";
+                  document.getElementById("host-meta").textContent = "Enter your Bearer API key above to inspect host details and run tools.";
+                  return;
+                }
+                const st = await sRes.json();
+                const host = st.host || {};
+                const memGB = host.memory_bytes ? (host.memory_bytes / (1024 ** 3)).toFixed(1) + " GiB RAM" : "";
+                document.getElementById("host-name").textContent = host.name || st.server || "MCP Host";
+                document.getElementById("host-meta").textContent = `${host.cpu_cores || "?"} cores · ${memGB} · server uptime ${st.server_uptime_seconds || 0}s`;
+                renderTags("tool-tags", st.tools || [], "None");
+
+                const toolSel = document.getElementById("tool-select");
+                const prevTool = toolSel.value;
+                toolSel.innerHTML = "";
+                (st.tools || []).forEach((t) => {
+                  const opt = document.createElement("option");
+                  opt.value = t; opt.textContent = t;
+                  toolSel.appendChild(opt);
+                });
+                if (prevTool && (st.tools || []).includes(prevTool)) toolSel.value = prevTool;
+              } catch (err) {
+                document.getElementById("health-label").textContent = "Error";
+                document.getElementById("host-meta").textContent = String(err);
+              }
+            }
+
+            async function runTool(name, argsText) {
+              const out = document.getElementById("tool-output");
+              out.textContent = `Running ${name}…`;
+              try {
+                const body = argsText ? JSON.parse(argsText) : {};
+                const res = await fetch("/api/v1/tools/" + encodeURIComponent(name), {
+                  method: "POST",
+                  headers: authHeaders({ "Content-Type": "application/json" }),
+                  body: JSON.stringify(body)
+                });
+                const data = await res.json();
+                if (data.image_base64) {
+                  out.textContent = JSON.stringify({ ...data, image_base64: `<${data.image_base64.length} base64 chars>` }, null, 2);
+                } else {
+                  out.textContent = typeof data.output === "string" ? data.output : JSON.stringify(data, null, 2);
+                }
+              } catch (err) {
+                out.textContent = "Error: " + err;
+              }
+            }
+
+            document.getElementById("run-tool-btn").addEventListener("click", () => {
+              runTool(document.getElementById("tool-select").value, document.getElementById("tool-args").value);
+            });
+            document.getElementById("sysinfo-btn").addEventListener("click", () => runTool("system_info", "{}"));
+            document.getElementById("disk-btn").addEventListener("click", () => runTool("disk_usage", "{}"));
+            document.getElementById("memlist-btn").addEventListener("click", () => runTool("memory_list", "{}"));
+
+            document.getElementById("send-chat-btn").addEventListener("click", async () => {
+              const out = document.getElementById("chat-output");
+              const st = document.getElementById("chat-status");
+              const model = document.getElementById("chat-model").value || "default";
+              const prompt = document.getElementById("chat-prompt").value.trim();
+              if (!prompt) return;
+              st.textContent = "Generating…";
+              out.textContent = "";
+              const t0 = performance.now();
+              try {
+                const res = await fetch("/v1/chat/completions", {
+                  method: "POST",
+                  headers: authHeaders({ "Content-Type": "application/json" }),
+                  body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], stream: false })
+                });
+                const data = await res.json();
+                const ms = Math.round(performance.now() - t0);
+                if (!res.ok) {
+                  out.textContent = JSON.stringify(data, null, 2);
+                  st.textContent = `HTTP ${res.status} (${ms} ms)`;
+                  return;
+                }
+                const text = data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : JSON.stringify(data, null, 2);
+                out.textContent = text;
+                st.textContent = `Done in ${ms} ms`;
+              } catch (err) {
+                out.textContent = "Error: " + err;
+                st.textContent = "Failed";
+              }
+            });
+
+            document.getElementById("mem-read-btn").addEventListener("click", async () => {
+              const out = document.getElementById("mem-output");
+              const topic = document.getElementById("mem-topic").value.trim() || "default";
+              try {
+                const res = await fetch("/api/v1/memory/" + encodeURIComponent(topic), { headers: authHeaders() });
+                const data = await res.json();
+                out.textContent = typeof data.content === "string" ? (data.content || "(empty)") : JSON.stringify(data, null, 2);
+              } catch (err) { out.textContent = "Error: " + err; }
+            });
+
+            document.getElementById("mem-save-btn").addEventListener("click", async () => {
+              const out = document.getElementById("mem-output");
+              const topic = document.getElementById("mem-topic").value.trim();
+              const entry = document.getElementById("mem-entry").value.trim();
+              if (!entry) return;
+              try {
+                const res = await fetch("/api/v1/memory", {
+                  method: "POST",
+                  headers: authHeaders({ "Content-Type": "application/json" }),
+                  body: JSON.stringify({ topic, entry })
+                });
+                const data = await res.json();
+                out.textContent = JSON.stringify(data, null, 2);
+                if (res.ok) document.getElementById("mem-entry").value = "";
+              } catch (err) { out.textContent = "Error: " + err; }
+            });
+
+            document.getElementById("refresh-btn").addEventListener("click", loadStatus);
+            loadStatus();
+          </script>
+        </body>
+        </html>
+        """
+    }
+
+    private static func escapeHTML(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }

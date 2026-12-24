@@ -101,6 +101,71 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual((cResp as? HTTPURLResponse)?.statusCode, 200)
         let cText = String(data: cData, encoding: .utf8) ?? ""
         XCTAssertTrue(cText.contains("Swift MCP test entry"))
+
+        // 5. GET / serves the HTML landing page for browsers and JSON when Accept: application/json
+        let (landingData, landingResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/")!)
+        let landingHTTP = try XCTUnwrap(landingResp as? HTTPURLResponse)
+        XCTAssertEqual(landingHTTP.statusCode, 200)
+        XCTAssertEqual(landingHTTP.value(forHTTPHeaderField: "Content-Type"), "text/html; charset=utf-8")
+        let landingHTML = String(data: landingData, encoding: .utf8) ?? ""
+        XCTAssertTrue(landingHTML.contains("Zigvee MCP Server"))
+        XCTAssertTrue(landingHTML.contains("/api/v1/status"))
+
+        var jsonRootReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!)
+        jsonRootReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (jsonRootData, jsonRootResp) = try await URLSession.shared.data(for: jsonRootReq)
+        XCTAssertEqual((jsonRootResp as? HTTPURLResponse)?.statusCode, 200)
+        let jsonRootObj = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonRootData) as? [String: Any])
+        XCTAssertEqual(jsonRootObj["status"] as? String, "ok")
+
+        // 6. GET /api/v1/openapi.json works without auth
+        let (oaData, oaResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/api/v1/openapi.json")!)
+        XCTAssertEqual((oaResp as? HTTPURLResponse)?.statusCode, 200)
+        let oaJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: oaData) as? [String: Any])
+        XCTAssertEqual(oaJSON["openapi"] as? String, "3.0.3")
+
+        // 7. REST API /api/v1/status requires auth when apiKey is set
+        let (_, unauthStatusResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/api/v1/status")!)
+        XCTAssertEqual((unauthStatusResp as? HTTPURLResponse)?.statusCode, 401)
+
+        var statusReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/status")!)
+        statusReq.setValue("Bearer secret123", forHTTPHeaderField: "Authorization")
+        let (stData, stResp) = try await URLSession.shared.data(for: statusReq)
+        XCTAssertEqual((stResp as? HTTPURLResponse)?.statusCode, 200)
+        let stJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: stData) as? [String: Any])
+        XCTAssertEqual(stJSON["server"] as? String, "zigvee-mcp")
+        XCTAssertEqual(stJSON["auth_required"] as? Bool, true)
+        let stTools = try XCTUnwrap(stJSON["tools"] as? [String])
+        XCTAssertTrue(stTools.contains("system_info"))
+        XCTAssertTrue(stTools.contains("memory_write"))
+
+        // 8. POST /api/v1/tools/system_info invokes MCP tool via REST
+        var toolRestReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/tools/system_info")!)
+        toolRestReq.httpMethod = "POST"
+        toolRestReq.setValue("Bearer secret123", forHTTPHeaderField: "Authorization")
+        toolRestReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        toolRestReq.httpBody = Data("{}".utf8)
+        let (trData, trResp) = try await URLSession.shared.data(for: toolRestReq)
+        XCTAssertEqual((trResp as? HTTPURLResponse)?.statusCode, 200)
+        let trJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: trData) as? [String: Any])
+        XCTAssertEqual(trJSON["ok"] as? Bool, true)
+        XCTAssertTrue(((trJSON["output"] as? String) ?? "").contains("zigvee-mcp"))
+
+        // 9. POST/GET /api/v1/memory writes and reads topic Markdown memory
+        var memWriteReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/memory")!)
+        memWriteReq.httpMethod = "POST"
+        memWriteReq.setValue("Bearer secret123", forHTTPHeaderField: "Authorization")
+        memWriteReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        memWriteReq.httpBody = Data(#"{"topic":"api_notes","entry":"Saved via MCP REST API"}"#.utf8)
+        let (_, mwResp) = try await URLSession.shared.data(for: memWriteReq)
+        XCTAssertEqual((mwResp as? HTTPURLResponse)?.statusCode, 201)
+
+        var memReadReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/memory/api_notes")!)
+        memReadReq.setValue("Bearer secret123", forHTTPHeaderField: "Authorization")
+        let (mrData, mrResp) = try await URLSession.shared.data(for: memReadReq)
+        XCTAssertEqual((mrResp as? HTTPURLResponse)?.statusCode, 200)
+        let mrJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: mrData) as? [String: Any])
+        XCTAssertTrue(((mrJSON["content"] as? String) ?? "").contains("Saved via MCP REST API"))
     }
 
     func testBuiltInWebServerRendersHTMLCSSJSSVG() async throws {
