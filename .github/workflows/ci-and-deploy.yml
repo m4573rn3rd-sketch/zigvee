@@ -66,6 +66,8 @@ jobs:
             cd /var/www/zigvee/downloads
             files=()
             [ -f Zigvee-1.0.0-macos-arm64.dmg ] && files+=(Zigvee-1.0.0-macos-arm64.dmg)
+            [ -f Zigvee-1.0.0-Setup.exe ] && files+=(Zigvee-1.0.0-Setup.exe)
+            [ -f zigvee-1.0.0-windows-x64.zip ] && files+=(zigvee-1.0.0-windows-x64.zip)
             [ -f zigvee-1.0.0-linux-x86_64.zip ] && files+=(zigvee-1.0.0-linux-x86_64.zip)
             if [ "${#files[@]}" -gt 0 ]; then
               sha256sum "${files[@]}" | sudo tee SHA256SUMS.txt >/dev/null
