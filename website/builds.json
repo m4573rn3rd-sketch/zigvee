@@ -1,0 +1,82 @@
+{
+  "updated_at": "2026-12-24",
+  "platforms": [
+    {
+      "id": "macos-arm64",
+      "platform": "macOS (Apple Silicon)",
+      "arch": "arm64",
+      "app_type": "Native SwiftUI + Metal App (Zigvee.app)",
+      "version": "1.0.0",
+      "commit": "53c26a7",
+      "built_at": "2026-12-22",
+      "built_on": "MacBook (Apple A18 Pro)",
+      "artifacts": [
+        {
+          "file": "Zigvee-1.0.0-macos-arm64.dmg",
+          "size": "23.0 MB",
+          "sha256": "3f7a03204eced211e766072831cb78c86d803017daffc0e9ad5a3493e1aee804"
+        }
+      ],
+      "highlights": "Picture, Video & Music Studios (Metal/MLX), Female/Male vocal override, Song Length slider fix, SQLite Web Server"
+    },
+    {
+      "id": "windows-x64",
+      "platform": "Windows 10 / 11",
+      "arch": "x86_64",
+      "app_type": "Native Launcher (ZigveeApp.exe) + CLI (zigvee.exe)",
+      "version": "1.0.0",
+      "commit": "5aeff36",
+      "built_at": "2026-12-23",
+      "built_on": "Windows 11 x64 Laptop",
+      "artifacts": [
+        {
+          "file": "Zigvee-1.0.0-Setup.exe",
+          "size": "26.2 MB",
+          "sha256": "33361872547d7bb1f8e133f909b8ef36777be1e937b6e274b9c4d48e212fd49a"
+        },
+        {
+          "file": "zigvee-1.0.0-windows-x64.zip",
+          "size": "44.1 MB",
+          "sha256": "f1fc28f3ec44b841686d3fd1989cfb0246b286f386d1fd4e9d7b3baf3c398ca8"
+        }
+      ],
+      "highlights": "Desktop GUI, Picture/Video/Music Studios, Local Vulkan Music Engine, bundled SQLite 3.55.0, Ollama/MCP/Claude/agy"
+    },
+    {
+      "id": "linux-arm64",
+      "platform": "Linux ARM64 (Raspberry Pi 4/5 & ARM)",
+      "arch": "arm64 / aarch64",
+      "app_type": "Native GTK3/WebKit2GTK App (ZigveeApp) + CLI + MCP Server",
+      "version": "1.0.0",
+      "commit": "1ea9208",
+      "built_at": "2026-12-24",
+      "built_on": "Raspberry Pi 5 (Debian 12 aarch64)",
+      "artifacts": [
+        {
+          "file": "zigvee-1.0.0-linux-arm64.zip",
+          "size": "1.7 MB",
+          "sha256": "ce471388cbaab6ddd65328b29a4de2b47eea0bf46016172a43a09d13f1b24a70"
+        }
+      ],
+      "highlights": "Native compiled ZigveeApp (GTK3 + WebKit2GTK, no browser), MCP REST API (/api/v1/*) + interactive landing page, native libllama.so"
+    },
+    {
+      "id": "linux-x86_64",
+      "platform": "Linux x86_64 / AMD64",
+      "arch": "x86_64 / amd64",
+      "app_type": "CLI, MCP Server & SQLite Web Server (zigvee)",
+      "version": "1.0.0",
+      "commit": "1ea9208",
+      "built_at": "2026-12-24",
+      "built_on": "GitHub Actions Runner (Ubuntu x86_64)",
+      "artifacts": [
+        {
+          "file": "zigvee-1.0.0-linux-x86_64.zip",
+          "size": "~1.6 MB",
+          "sha256": ""
+        }
+      ],
+      "highlights": "Auto-built on every push to main: CLI, MCP REST API + landing page, SQLite Web Server & protected /api-docs"
+    }
+  ]
+}
