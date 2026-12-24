@@ -577,10 +577,12 @@ struct LocalAI {
         let imgDesc = (server.findSDCLIBinary() != nil && !imgModels.isEmpty)
             ? imgModels.joined(separator: ", ")
             : "disabled (install sd-cli + model in ~/models/image_models)"
-        TerminalIO.writeOut("Zigvee MCP Server v\(AppMetadata.version) listening on http://\(cfg.host):\(server.boundPort)/mcp\n")
+        TerminalIO.writeOut("Zigvee MCP Server v\(AppMetadata.version) listening on http://\(cfg.host):\(server.boundPort)/\n")
+        TerminalIO.writeOut("  Landing page:  http://\(cfg.host):\(server.boundPort)/  (API Console & Docs)\n")
         TerminalIO.writeOut("  Model backend: \(modelDesc)\n")
         TerminalIO.writeOut("  Image backend: \(imgDesc)\n")
-        TerminalIO.writeOut("  Endpoints:     /mcp  |  /v1/models  |  /v1/chat/completions  |  /v1/images/generations  |  /health\n")
+        TerminalIO.writeOut("  REST API:      /api/v1/status | /api/v1/models | /api/v1/tools[/:name] | /api/v1/memory[/:topic] | /api/v1/openapi.json\n")
+        TerminalIO.writeOut("  MCP & OpenAI:  /mcp | /v1/models | /v1/chat/completions | /v1/images/generations | /health\n")
         TerminalIO.writeOut("  Auth:          \(cfg.apiKey.isEmpty ? "none (LAN/local)" : "Bearer token enabled")\n")
         TerminalIO.writeOut("Press Control+C to stop.\n")
 

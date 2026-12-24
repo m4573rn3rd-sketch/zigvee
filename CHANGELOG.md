@@ -11,6 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** Built-in Zigvee MCP Server REST API (`/api/v1/status`, `/api/v1/models`, `/api/v1/tools`, `POST /api/v1/tools/{name}`, `GET/POST /api/v1/memory`, `/api/v1/openapi.json`, plus `memory_write` MCP tool) and a self-contained HTML landing page & live API console on `GET /` (`/ui`, `/docs`).
 - **[All]** Added shared cross-AI repository instructions (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and top pointer in `GEMINI.md`) so every AI assistant automatically follows the `CHANGELOG.md` and versioning workflow across machines.
 
 ### Changed
