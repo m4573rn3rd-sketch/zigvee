@@ -2,7 +2,7 @@
 
 Native **Swift macOS GUI app (`Zigvee.app`) + cross-platform Swift CLI, MCP Server & Static Web Server (`zigvee`)** powered directly in-process by `llama.cpp` (`Frameworks/llama.xcframework`) on Apple Silicon Metal (and Linux `x86_64` / `arm64` and **Windows `x64`** via SwiftPM, with a **Windows desktop app** via `zigvee --gui`) — no background `llama-server` required — with Cloud APIs, Antigravity (`agy`) CLI, AI image generation, confirmation-gated local tools, and persistent **Markdown (`.md`) memory**.
 
-> **Website & Prebuilt Downloads:** [zigvee.com](https://zigvee.com) · [Download macOS `.dmg` & Linux `.zip`](https://zigvee.com/download.html) · [Zigvee GitHub Wiki](https://github.com/m4573rn3rd-sketch/zigvee/wiki)
+> **Website & Prebuilt Downloads:** [zigvee.com](https://zigvee.com) · [Download macOS `.dmg`, Windows `.exe`/`.zip` & Linux `.zip`](https://zigvee.com/download.html) · [Changelog](CHANGELOG.md) · [Zigvee GitHub Wiki](https://github.com/m4573rn3rd-sketch/zigvee/wiki)
 
 ## Screenshots & Animated GIFs
 

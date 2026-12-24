@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to **Zigvee** are documented in this file.
+
+This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+> **Multi-machine rule (macOS / Windows / Linux):** Whenever you add a feature or fix a bug on any machine, add a bullet under `## [Unreleased]` prefixed with the platform tag (`[All]`, `[macOS]`, `[Windows]`, `[Linux]`, or `[Web/API]`). When cutting a new version, move `[Unreleased]` into a dated `## [X.Y.Z] - YYYY-MM-DD` section and open a fresh `## [Unreleased]` block above it.
+
+---
+
+## [Unreleased]
+
+### Added
+- _Nothing yet._
+
+### Changed
+- _Nothing yet._
+
+### Fixed
+- _Nothing yet._
+
+---
+
+## [1.0.0] - 2026-12-24
+
+### Added
+- **[Windows]** Full Windows 10/11 (x64) port: `zigvee.exe` CLI, `ZigveeApp.exe` native desktop window launcher (`windows/launcher.c`), offline HTML/CSS/JS desktop GUI (`desktop/`), cross-platform desktop backend (`DesktopApp`, `DesktopProviders`, `DesktopStudio`, `DesktopTools`, `DesktopModels`, `DesktopMusic`, `DesktopTrainer`), Winsock compatibility layer (`WindowsCompat.swift`), bundled SQLite 3.55.0 amalgamation (`Sources/CSQLiteWindows/`), local ACE-Step 1.5 GGML/Vulkan music engine build script, Inno Setup installer (`Zigvee-1.0.0-Setup.exe`), portable `.zip` (`zigvee-1.0.0-windows-x64.zip`), and 11 new cross-platform SwiftPM tests (`17` total).
+- **[Linux]** Companion Python MCP server (`linux/mcp-server/`) unifying Ollama chat + local music generation over one endpoint with systemd unit and cancellation support.
+- **[Web/API]** Built-in SQLite persistence (`SQLiteStore.swift`) with salted PBKDF2-HMAC-SHA256 authentication, Bearer session tokens (`/api/auth/login`), authenticated JSON collection CRUD (`/api/data/<collection>[/<id>]`), password-protected `/api-docs` & `/api-docs.html`, `.exe`/`.msi` download MIME types, and Windows downloads on `https://zigvee.com/download.html`.
+- **[macOS]** Unified Creative Studios in `Zigvee.app`:
+  - **Picture Studio (`⇧⌘I`)** — inline & gallery image generation (including Google Nano Banana 3, local diffusion, and MCP), double-click image viewer, and progress/ETA indicators.
+  - **Video Studio (`⇧⌘V`)** — local Apple Silicon Metal H.264 `.mp4` storyboard & image-to-video renderer (with Picture Studio frames + Music Studio soundtracks), plus Google Veo 3.1/3.0/2.0, OpenAI Sora 2/2 Pro, and MCP backends.
+  - **Music Studio (`⇧⌘M`)** — 100% Swift multi-model music studio supporting ACE-Step v1.5 (Turbo / Base / SFT), Stable Audio Open Small, MusicGen Small, and DiffRhythm (DiT) with configurable song duration, lyrics, and singer profiles.
+- **[All]** Initial Zigvee rebrand and core platform: in-process `llama.cpp` Apple Silicon Metal engine, Ollama / OpenAI / Anthropic / Google Gemini / Antigravity (`agy`) / Claude CLI / external MCP integrations, sub-conversations, custom tab colors & folder-nested sidebar, `#tags`, persistent Markdown memory, local GGUF trainer, built-in Swift MCP & Web servers, and self-hosted Linux GitHub Actions CI/CD pipeline.
+
+### Fixed
+- **[Linux]** Fixed Swift 6.1 closure capture ordering in `DesktopModels.swift` and switched `/api-docs.html` 401 unit test to raw POSIX socket to avoid `FoundationNetworking` auth-challenge cancellation; added `Expect: 100-continue` support to `WebServer.swift`.
+- **[macOS]** Fixed Music Studio Song Length slider min/max mismatch and Female vocal selection overriding conflicting male vocal tokens in generated captions.
+- **[macOS]** Fixed `agy` effort level and models parser, bundle identifier (`com.zigvee.app`), and HTTPS links across docs and website.
+- **[All]** Drained stdout and stderr concurrently in `Tools.swift` `run_command` to prevent pipe buffer deadlocks on large outputs.
