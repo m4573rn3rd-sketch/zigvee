@@ -28,6 +28,24 @@ const GALLERY_ITEMS = [
     label: "Markdown Memory",
     src: "/assets/zigvee-memory.gif",
     caption: "Human-readable persistent MEMORY.md and topic .md files auto-recalled across GUI and CLI sessions (⌘M)."
+  },
+  {
+    id: "linux-arm64-dark",
+    label: "Linux ARM64 Native App (Dark)",
+    src: "/assets/zigvee-linux-arm64-app-dark.png",
+    caption: "Compiled native GTK3/WebKit2GTK ZigveeApp running on Debian 12 ARM64 (no browser required) with local Ollama & Studios."
+  },
+  {
+    id: "linux-arm64-light",
+    label: "Linux ARM64 Native App (Light)",
+    src: "/assets/zigvee-linux-arm64-app-light.png",
+    caption: "Native Linux ARM64 ZigveeApp in Light Mode with Model Controls, tags, and instant local model switching."
+  },
+  {
+    id: "mcp-landing",
+    label: "MCP Server API & Console",
+    src: "/assets/zigvee-mcp-landing.png",
+    caption: "Built-in Zigvee MCP Server landing page with live host metrics, discovered chat & image models, interactive tool runner, and OpenAPI 3.0."
   }
 ];
 
@@ -146,7 +164,11 @@ async function initDownloadPage() {
   const ua = (navigator.userAgent || "").toLowerCase();
   const detected = ua.includes("win")
     ? "windows"
-    : (ua.includes("mac") ? "macos" : (ua.includes("linux") ? "linux" : null));
+    : (ua.includes("mac")
+      ? "macos"
+      : (ua.includes("linux")
+        ? ((ua.includes("aarch64") || ua.includes("arm")) ? "linux-arm64" : "linux-x64")
+        : null));
   if (detected) {
     cards.forEach((card) => {
       if (card.dataset.platform === detected) {
@@ -159,29 +181,60 @@ async function initDownloadPage() {
 
   try {
     const res = await fetch("/downloads/SHA256SUMS.txt");
-    if (!res.ok) return;
-    const text = await res.text();
-    text.split(/\r?\n/).forEach((line) => {
-      const m = line.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
-      if (!m) return;
-      const hash = m[1];
-      const file = m[2].trim().toLowerCase();
-      if (file.endsWith(".dmg")) {
-        const el = document.getElementById("sha-macos");
-        if (el) el.textContent = hash;
-      } else if (file.endsWith(".exe")) {
-        const el = document.getElementById("sha-windows-exe");
-        if (el) el.textContent = hash;
-      } else if (file.includes("windows") && file.endsWith(".zip")) {
-        const el = document.getElementById("sha-windows-zip");
-        if (el) el.textContent = hash;
-      } else if (file.endsWith(".zip")) {
-        const el = document.getElementById("sha-linux");
-        if (el) el.textContent = hash;
-      }
-    });
+    if (res.ok) {
+      const text = await res.text();
+      text.split(/\r?\n/).forEach((line) => {
+        const m = line.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+        if (!m) return;
+        const hash = m[1];
+        const file = m[2].trim().toLowerCase();
+        if (file.endsWith(".dmg")) {
+          const el = document.getElementById("sha-macos");
+          if (el) el.textContent = hash;
+        } else if (file.endsWith(".exe")) {
+          const el = document.getElementById("sha-windows-exe");
+          if (el) el.textContent = hash;
+        } else if (file.includes("windows") && file.endsWith(".zip")) {
+          const el = document.getElementById("sha-windows-zip");
+          if (el) el.textContent = hash;
+        } else if (file.includes("arm64") && file.endsWith(".zip")) {
+          const el = document.getElementById("sha-linux-arm64");
+          if (el) el.textContent = hash;
+        } else if (file.endsWith(".zip")) {
+          const el = document.getElementById("sha-linux-x64");
+          if (el) el.textContent = hash;
+        }
+      });
+    }
   } catch {
     // Keep inline fallback text
+  }
+
+  const matrixBody = document.getElementById("build-matrix-body");
+  if (matrixBody) {
+    try {
+      const res = await fetch("/builds.json");
+      if (res.ok) {
+        const manifest = await res.json();
+        const rows = manifest.platforms || [];
+        matrixBody.innerHTML = "";
+        rows.forEach((p) => {
+          const tr = document.createElement("tr");
+          const commitText = p.commit || "—";
+          tr.innerHTML = `
+            <td><strong>${p.platform || p.id}</strong><div style="color:var(--muted);font-size:0.8rem;">${p.app_type || ""}</div></td>
+            <td><code>${p.arch || ""}</code></td>
+            <td><code>v${p.version || "1.0.0"}</code></td>
+            <td><a href="https://github.com/m4573rn3rd-sketch/zigvee/commit/${commitText}" target="_blank" rel="noopener"><code>${commitText}</code></a></td>
+            <td>${p.built_at || "—"}</td>
+            <td>${p.built_on || "—"}</td>
+            <td style="color:var(--muted);">${p.highlights || ""}</td>`;
+          matrixBody.appendChild(tr);
+        });
+      }
+    } catch {
+      matrixBody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">Unable to load build matrix.</td></tr>';
+    }
   }
 }
 

@@ -2,9 +2,16 @@
 
 Native **Swift macOS GUI app (`Zigvee.app`) + cross-platform Swift CLI, MCP Server & Static Web Server (`zigvee`)** powered directly in-process by `llama.cpp` (`Frameworks/llama.xcframework`) on Apple Silicon Metal (and Linux `x86_64` / `arm64` and **Windows `x64`** via SwiftPM, with a **Windows desktop app** via `zigvee --gui`) — no background `llama-server` required — with Cloud APIs, Antigravity (`agy`) CLI, AI image generation, confirmation-gated local tools, and persistent **Markdown (`.md`) memory**.
 
-> **Website & Prebuilt Downloads:** [zigvee.com](https://zigvee.com) · [Download macOS `.dmg`, Windows `.exe`/`.zip` & Linux `.zip`](https://zigvee.com/download.html) · [Changelog](CHANGELOG.md) · [Zigvee GitHub Wiki](https://github.com/m4573rn3rd-sketch/zigvee/wiki)
+> **Website & Prebuilt Downloads:** [zigvee.com](https://zigvee.com) · [Download macOS, Windows, Linux ARM64 & Linux x86_64](https://zigvee.com/download.html) · [Build Matrix](BUILDS.md) · [Changelog](CHANGELOG.md) · [Zigvee GitHub Wiki](https://github.com/m4573rn3rd-sketch/zigvee/wiki)
 
 ## Screenshots & Animated GIFs
+
+### Native Linux ARM64 App (`ZigveeApp` — GTK3 / WebKit2GTK, Dark & Light Mode)
+![ZigveeApp Native Linux ARM64 Desktop — Dark Mode](docs/screenshots/zigvee-linux-arm64-app-dark.png)
+![ZigveeApp Native Linux ARM64 Desktop — Light Mode](docs/screenshots/zigvee-linux-arm64-app-light.png)
+
+### Built-In MCP Server Landing Page & REST API Console
+![Zigvee MCP Server Landing Page & API Console](docs/screenshots/zigvee-mcp-landing.png)
 
 ### Full App Walkthrough (Animated GIF)
 ![Zigvee.app Animated Walkthrough — Dark & Light Modes, Media Mode, Media Manager, Settings & Memory](docs/screenshots/zigvee-walkthrough.gif)

@@ -68,11 +68,41 @@ jobs:
             [ -f Zigvee-1.0.0-macos-arm64.dmg ] && files+=(Zigvee-1.0.0-macos-arm64.dmg)
             [ -f Zigvee-1.0.0-Setup.exe ] && files+=(Zigvee-1.0.0-Setup.exe)
             [ -f zigvee-1.0.0-windows-x64.zip ] && files+=(zigvee-1.0.0-windows-x64.zip)
+            [ -f zigvee-1.0.0-linux-arm64.zip ] && files+=(zigvee-1.0.0-linux-arm64.zip)
             [ -f zigvee-1.0.0-linux-x86_64.zip ] && files+=(zigvee-1.0.0-linux-x86_64.zip)
             if [ "${#files[@]}" -gt 0 ]; then
               sha256sum "${files[@]}" | sudo tee SHA256SUMS.txt >/dev/null
             fi
           )
+
+          # Keep Linux x86_64 row in deployed builds.json stamped with exact CI commit & SHA
+          python3 - << 'PY'
+          import datetime, hashlib, json, os
+          p = "/var/www/zigvee/builds.json"
+          z = "/var/www/zigvee/downloads/zigvee-1.0.0-linux-x86_64.zip"
+          if os.path.exists(p) and os.path.exists(z):
+              with open(z, "rb") as f:
+                  data = f.read()
+              sha = hashlib.sha256(data).hexdigest()
+              size_mb = f"{len(data) / (1024 * 1024):.1f} MB"
+              with open(p, "r", encoding="utf-8") as f:
+                  manifest = json.load(f)
+              today = datetime.datetime.utcnow().strftime("%Y-%m-%d")
+              manifest["updated_at"] = today
+              commit = os.environ.get("GITHUB_SHA", "")[:7] or "main"
+              for item in manifest.get("platforms", []):
+                  if item.get("id") == "linux-x86_64":
+                      item["commit"] = commit
+                      item["built_at"] = today
+                      if item.get("artifacts"):
+                          item["artifacts"][0]["sha256"] = sha
+                          item["artifacts"][0]["size"] = size_mb
+              tmp = "/tmp/builds.json"
+              with open(tmp, "w", encoding="utf-8") as f:
+                  json.dump(manifest, f, indent=2)
+                  f.write("\n")
+          PY
+          [ -f /tmp/builds.json ] && sudo install -m 644 /tmp/builds.json /var/www/zigvee/builds.json && rm -f /tmp/builds.json
 
           sudo systemctl start zigvee-web.service
           sleep 1
