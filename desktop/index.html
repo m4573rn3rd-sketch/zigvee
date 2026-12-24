@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <title>Zigvee</title>
+  <link rel="icon" href="icon.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app" id="app">
+
+    <!-- Left pane: conversations -->
+    <aside class="sidebar" aria-label="Conversations">
+      <header class="pane-head">
+        <h1>Conversations</h1>
+        <button class="icon-btn" id="newChatBtn" title="New chat (Ctrl+N)" aria-label="New chat">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </header>
+      <div class="studio-nav" aria-label="Studios">
+        <button class="studio-btn" data-studio="music" title="Music Studio">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>Music</button>
+        <button class="studio-btn" data-studio="image" title="Picture Studio">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m5 18 5-5 3.5 3.5L16 14l3.5 4"/></svg>Pictures</button>
+        <button class="studio-btn" data-studio="video" title="Video Studio">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="12.5" height="12" rx="2.5"/><path d="m16 10.5 4.5-2.5v8L16 13.5"/></svg>Video</button>
+      </div>
+      <div class="studio-nav" aria-label="Tools">
+        <button class="studio-btn" id="modelsBtn" title="Download and manage models (Ctrl+Shift+G)">Get models</button>
+        <button class="studio-btn" id="trainerBtn" title="Train a small GGUF model (Ctrl+Shift+T)">Train</button>
+        <button class="studio-btn" id="historyBtn" title="History, import and export (Ctrl+Shift+H)">History</button>
+      </div>
+      <div class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="searchInput" type="search" placeholder="Search titles, tags and messages…" aria-label="Search chats">
+      </div>
+      <div class="filters">
+        <select id="folderFilter" aria-label="Folder"></select>
+        <select id="sortSelect" aria-label="Sort chats">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="titleAZ">Title A–Z</option>
+          <option value="titleZA">Title Z–A</option>
+          <option value="mostMessages">Most messages</option>
+        </select>
+        <button class="icon-btn" id="foldersBtn" title="Manage folders" aria-label="Manage folders">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>
+        </button>
+      </div>
+      <div class="tag-filter" id="tagFilter" hidden></div>
+      <nav class="chat-list" id="chatList"></nav>
+      <footer class="sidebar-foot">
+        <span id="chatCount">0 chats</span>
+        <span class="foot-actions">
+          <button class="text-btn" id="helpBtn" title="Help and shortcuts (F1)">Help</button>
+          <button class="text-btn" id="memoryBtn" title="Markdown memory (Ctrl+M)">Memory</button>
+          <button class="text-btn" id="settingsBtn" title="Settings (Ctrl+,)">Settings</button>
+        </span>
+      </footer>
+    </aside>
+
+    <!-- Center pane: chat -->
+    <main class="chat">
+      <header class="chat-head">
+        <span class="status-dot" id="statusDot" title="Model server status"></span>
+        <select id="providerSelect" class="model-select provider-select" aria-label="Model provider"></select>
+        <select id="modelSelect" class="model-select" aria-label="Model"></select>
+        <span class="provider" id="providerLabel"></span>
+        <span class="spacer"></span>
+        <button class="btn" id="stopSpeaking" hidden>Stop speaking</button>
+        <button class="icon-btn" id="themeBtn" title="Toggle dark / light (Ctrl+Shift+D)" aria-label="Toggle theme">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+        </button>
+        <button class="icon-btn" id="controlsBtn" title="Model controls (Ctrl+\)" aria-label="Toggle model controls">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>
+        </button>
+      </header>
+
+      <div class="banner" id="banner" hidden>
+        <span id="bannerText"></span>
+        <button class="text-btn" id="bannerRetry">Retry</button>
+        <button class="text-btn" id="bannerSettings">Settings</button>
+      </div>
+
+      <div class="chat-meta" id="chatMeta"></div>
+
+      <section class="messages" id="messages" aria-live="polite"></section>
+
+      <div class="attachments" id="attachments" hidden></div>
+      <footer class="composer">
+        <input type="file" id="attachInput" multiple hidden>
+        <button class="icon-btn attach-btn" id="attachBtn" title="Attach pictures, PDF, text or code" aria-label="Attach files">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 11.5-8 8a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8L10 17a1.8 1.8 0 0 1-2.5-2.5l7.5-7.5"/></svg>
+        </button>
+        <button class="icon-btn attach-btn" id="pictureModeBtn" title="Picture mode: draw instead of chat (Ctrl+Shift+I)" aria-label="Picture mode" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m5 18 5-5 3.5 3.5L16 14l3.5 4"/></svg>
+        </button>
+        <button class="icon-btn attach-btn" id="micBtn" title="Voice input (Ctrl+Shift+V)" aria-label="Voice input" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+        </button>
+        <textarea id="composerInput" rows="1" placeholder="Message Zigvee…" aria-label="Message"></textarea>
+        <button class="send-btn" id="sendBtn" title="Send (Enter)" aria-label="Send">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
+      </footer>
+    </main>
+
+    <!-- Right pane: model controls -->
+    <aside class="controls" id="controls" aria-label="Model controls">
+      <header class="pane-head">
+        <h1>Model Controls</h1>
+        <button class="icon-btn" id="controlsClose" aria-label="Close model controls">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="controls-body">
+        <h2>Active Model</h2>
+        <div class="card">
+          <div class="row"><strong id="activeProvider">Model server</strong><span class="pill" id="activeCount"></span></div>
+          <div class="mono" id="activeModel">—</div>
+          <div class="row-actions">
+            <button class="btn btn-strong" id="getModels2">Get models…</button>
+            <button class="btn" id="refreshModels">Refresh models</button>
+            <button class="btn" id="openSettings2">Server…</button>
+          </div>
+        </div>
+
+        <div id="agyControls" hidden>
+          <h2>Antigravity Agent</h2>
+          <div class="card">
+            <label class="field"><span>Mode</span>
+              <select id="agyMode">
+                <option value="plan">Plan (Read-Only)</option>
+                <option value="accept-edits">Accept Edits</option>
+                <option value="auto">Auto (Full Agent)</option>
+              </select></label>
+            <label class="field"><span>Reasoning effort</span>
+              <select id="agyEffort">
+                <option value="low">Low</option><option value="medium">Medium</option>
+                <option value="high">High</option><option value="xhigh">Xhigh</option>
+              </select></label>
+            <div class="dim small">Plan mode is read-only and answers with a plan; Auto lets the agent act and edit files. It works in the Zigvee agy-workspace folder and keeps its own conversation history.</div>
+          </div>
+        </div>
+
+        <div id="claudeCliControls" hidden>
+          <h2>Claude CLI Agent</h2>
+          <div class="card">
+            <label class="field"><span>Permission mode</span>
+              <select id="claudeCliMode">
+                <option value="manual">Read only (look at files, change nothing)</option>
+                <option value="plan">Plan (Read-Only)</option>
+                <option value="acceptEdits">Accept Edits</option>
+                <option value="auto">Auto</option>
+              </select></label>
+            <div class="field"><span>Folders Claude can open</span><div class="stack" id="claudeFolders"></div></div>
+            <label class="field"><span>Reasoning effort</span>
+              <select id="claudeCliEffort">
+                <option value="default">Default</option><option value="low">Low</option><option value="medium">Medium</option>
+                <option value="high">High</option><option value="xhigh">Xhigh</option><option value="max">Max</option>
+              </select></label>
+            <div class="dim small">Uses the Claude CLI sign-in on this PC. It works in the Zigvee claude-workspace folder plus the folders above, and keeps its own session history; Zigvee's system prompt and memory are not sent.</div>
+          </div>
+        </div>
+
+        <h2>Capabilities</h2>
+        <div class="chips" id="capChips"></div>
+
+        <h2>Parameters</h2>
+        <div class="card">
+          <label class="slider"><span>Temperature</span><output id="tempOut">0.70</output>
+            <input type="range" id="tempRange" min="0" max="2" step="0.05" value="0.7"></label>
+          <label class="slider"><span>Top-P</span><output id="topPOut">0.95</output>
+            <input type="range" id="topPRange" min="0" max="1" step="0.01" value="0.95"></label>
+          <label class="slider"><span>Top-K (local servers)</span><output id="topKOut">40</output>
+            <input type="range" id="topKRange" min="0" max="200" step="1" value="40"></label>
+          <label class="slider"><span>Max Output Tokens</span><output id="maxTokOut">2,048</output>
+            <input type="range" id="maxTokRange" min="128" max="8192" step="64" value="2048"></label>
+        </div>
+
+        <h2>System Prompt</h2>
+        <div class="card">
+          <textarea id="systemPrompt" rows="4" aria-label="System prompt"></textarea>
+          <label class="check"><input type="checkbox" id="includeMemory"> Include Markdown memory in the prompt</label>
+          <label class="check"><input type="checkbox" id="showThinking"> Show model thinking</label>
+          <label class="check"><input type="checkbox" id="enableThinking"> Let reasoning models think first</label>
+          <label class="check"><input type="checkbox" id="toolsEnabled"> Offer local tools (you approve each use)</label>
+        </div>
+
+        <h2>Token Usage</h2>
+        <div class="card usage" id="usageCard"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Markdown memory manager -->
+  <dialog class="modal modal-wide" id="memoryModal">
+    <header class="modal-head">
+      <div>
+        <h1>Markdown Memory (.md)</h1>
+        <div class="mono dim" id="memoryDir"></div>
+      </div>
+      <span class="spacer"></span>
+      <button class="btn" id="memoryOpenFolder">Open Folder</button>
+      <button class="btn btn-strong" id="memoryDone">Done</button>
+    </header>
+    <div class="memory-body">
+      <div class="memory-files">
+        <div class="memory-list" id="memoryList"></div>
+        <input id="memoryNewTopic" type="text" placeholder="New topic (e.g. projects)" aria-label="New memory topic">
+        <button class="btn" id="memoryNewBtn">+ New .md File</button>
+      </div>
+      <div class="memory-editor">
+        <div class="row">
+          <input id="memoryQuick" type="text" placeholder="Quick note to append…" aria-label="Quick note">
+          <button class="btn" id="memoryRemember">Remember</button>
+        </div>
+        <textarea id="memoryText" spellcheck="false" aria-label="Memory file contents"></textarea>
+        <div class="row">
+          <span class="dim" id="memoryStatus"></span>
+          <span class="spacer"></span>
+          <button class="btn btn-danger" id="memoryDelete">Delete</button>
+          <button class="btn btn-strong" id="memorySave">Save .md</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Settings -->
+  <dialog class="modal" id="settingsModal">
+    <header class="modal-head">
+      <h1>Settings</h1>
+      <span class="spacer"></span>
+      <button class="btn btn-strong" id="settingsDone">Done</button>
+    </header>
+    <div class="settings-body">
+      <h2>Local Model Server</h2>
+      <label class="field"><span>Base URL (Ollama, llama-server, or any OpenAI-compatible API)</span>
+        <input id="setBaseURL" type="url" placeholder="http://127.0.0.1:11434" spellcheck="false"></label>
+      <label class="field"><span>API key (optional — leave blank for local servers)</span>
+        <input id="setApiKey" type="password" placeholder="Not set" autocomplete="off" spellcheck="false"></label>
+      <div class="row">
+        <button class="btn btn-strong" id="settingsSave">Save &amp; Test</button>
+        <button class="btn" id="settingsClearKey">Remove saved key</button>
+        <span class="dim" id="settingsStatus"></span>
+      </div>
+      <h2>External APIs</h2>
+      <div class="dim small">Keys are stored on this PC only (never in chats, never sent to the Zigvee window) and are used for chat and the Studios.</div>
+      <div id="apiKeyRows" class="stack"></div>
+
+      <h2>MCP Servers</h2>
+      <div class="dim small">Remote tool / compute servers that serve a model, images, music or video. URL form: http://host:port/mcp</div>
+      <div id="mcpList" class="stack"></div>
+      <div class="mcp-add">
+        <input id="mcpName" type="text" placeholder="Name" aria-label="MCP server name">
+        <input id="mcpURL" type="url" placeholder="http://host:port/mcp" aria-label="MCP server URL" spellcheck="false">
+        <input id="mcpKey" type="password" placeholder="API key (optional)" aria-label="MCP server API key" autocomplete="off">
+        <button class="btn btn-strong" id="mcpAdd">Add &amp; Test</button>
+      </div>
+      <div class="dim" id="mcpStatus"></div>
+
+      <h2>Antigravity CLI</h2>
+      <div class="dim" id="agyStatus"></div>
+
+      <h2>Claude CLI</h2>
+      <div class="dim" id="claudeCliStatus"></div>
+
+      <div id="settingsExtras" class="stack"></div>
+      <h2>Appearance</h2>
+      <div class="row">
+        <button class="btn" data-theme-choice="dark">Dark</button>
+        <button class="btn" data-theme-choice="light">Light</button>
+      </div>
+      <div class="mono dim" id="setDataDir"></div>
+      <h2>About</h2>
+      <div class="dim" id="aboutLine"></div>
+    </div>
+  </dialog>
+
+  <!-- Music / Picture / Video Studio -->
+  <dialog class="modal modal-studio" id="studioModal">
+    <header class="modal-head">
+      <h1 id="studioTitle">Music Studio</h1>
+      <div class="tabs" role="tablist">
+        <button class="tab" data-studio-tab="music" role="tab">Music</button>
+        <button class="tab" data-studio-tab="image" role="tab">Pictures</button>
+        <button class="tab" data-studio-tab="video" role="tab">Video</button>
+      </div>
+      <span class="spacer"></span>
+      <button class="btn" id="studioOpenFolder">Open Folder</button>
+      <button class="btn btn-strong" id="studioDone">Done</button>
+    </header>
+    <div class="studio-body">
+      <div class="studio-form" id="studioForm"></div>
+      <div class="studio-library">
+        <div class="row"><h2 id="studioLibraryTitle">Library</h2><span class="spacer"></span>
+          <input type="search" id="studioSearch" placeholder="Search…" aria-label="Search the library">
+          <label class="check"><input type="checkbox" id="studioFavorites"> Favorites</label>
+          <span class="dim small" id="studioLibraryCount"></span></div>
+        <div class="library-list" id="studioLibrary"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Folders -->
+  <dialog class="modal" id="foldersModal">
+    <header class="modal-head">
+      <h1>Folders</h1>
+      <span class="spacer"></span>
+      <button class="btn btn-strong" id="foldersDone">Done</button>
+    </header>
+    <div class="settings-body">
+      <div id="foldersList" class="stack"></div>
+      <div class="row">
+        <input id="folderNewName" type="text" placeholder="New folder name" aria-label="New folder name">
+        <button class="btn btn-strong" id="folderAdd">Add Folder</button>
+      </div>
+      <div class="dim small">Deleting a folder keeps its chats; they move back to Unfiled.</div>
+    </div>
+  </dialog>
+
+  <!-- Small text prompt -->
+  <dialog class="modal modal-small" id="askModal">
+    <form method="dialog" class="settings-body" id="askForm">
+      <h1 id="askTitle"></h1>
+      <div class="dim small" id="askHint"></div>
+      <input id="askInput" type="text" autocomplete="off" spellcheck="false">
+      <div class="row"><span class="spacer"></span>
+        <button class="btn" type="button" id="askCancel">Cancel</button>
+        <button class="btn btn-strong" type="submit" id="askOK">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="documents.js"></script>
+  <script src="storyboard.js"></script>
+  <script src="features.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

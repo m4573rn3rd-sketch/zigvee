@@ -18,6 +18,13 @@
 		A10000090000000000000001 /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* MemoryStore.swift */; };
 		A10000100000000000000001 /* MCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* MCPServer.swift */; };
 		A10000110000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
+		A100D0010000000000000001 /* DesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0010000000000000001 /* DesktopApp.swift */; };
+		A100D0030000000000000001 /* DesktopStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0030000000000000001 /* DesktopStudio.swift */; };
+		A100D0020000000000000001 /* DesktopProviders.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0020000000000000001 /* DesktopProviders.swift */; };
+		A100D0070000000000000001 /* DesktopMusic.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0070000000000000001 /* DesktopMusic.swift */; };
+		A100D0040000000000000001 /* DesktopTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0040000000000000001 /* DesktopTools.swift */; };
+		A100D0050000000000000001 /* DesktopModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0050000000000000001 /* DesktopModels.swift */; };
+		A100D0060000000000000001 /* DesktopTrainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0060000000000000001 /* DesktopTrainer.swift */; };
 		A10000120000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
 		A10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		B10000020000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
@@ -130,6 +137,13 @@
 		A20000100000000000000001 /* MemoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryStore.swift; sourceTree = "<group>"; };
 		A20000110000000000000001 /* MCPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServer.swift; sourceTree = "<group>"; };
 		A20000120000000000000001 /* WebServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebServer.swift; sourceTree = "<group>"; };
+		A200D0010000000000000001 /* DesktopApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopApp.swift; sourceTree = "<group>"; };
+		A200D0030000000000000001 /* DesktopStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopStudio.swift; sourceTree = "<group>"; };
+		A200D0020000000000000001 /* DesktopProviders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopProviders.swift; sourceTree = "<group>"; };
+		A200D0070000000000000001 /* DesktopMusic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopMusic.swift; sourceTree = "<group>"; };
+		A200D0040000000000000001 /* DesktopTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopTools.swift; sourceTree = "<group>"; };
+		A200D0050000000000000001 /* DesktopModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopModels.swift; sourceTree = "<group>"; };
+		A200D0060000000000000001 /* DesktopTrainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopTrainer.swift; sourceTree = "<group>"; };
 		A20000130000000000000001 /* SQLiteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteStore.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* zigveeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = zigveeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000110000000000000001 /* CLIOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIOptionsTests.swift; sourceTree = "<group>"; };
@@ -225,6 +239,13 @@
 				A20000100000000000000001 /* MemoryStore.swift */,
 				A20000110000000000000001 /* MCPServer.swift */,
 				A20000120000000000000001 /* WebServer.swift */,
+				A200D0010000000000000001 /* DesktopApp.swift */,
+				A200D0030000000000000001 /* DesktopStudio.swift */,
+				A200D0020000000000000001 /* DesktopProviders.swift */,
+				A200D0070000000000000001 /* DesktopMusic.swift */,
+				A200D0040000000000000001 /* DesktopTools.swift */,
+				A200D0050000000000000001 /* DesktopModels.swift */,
+				A200D0060000000000000001 /* DesktopTrainer.swift */,
 				A20000130000000000000001 /* SQLiteStore.swift */,
 				A20000040000000000000001 /* LlamaServer.swift */,
 				A20000050000000000000001 /* ChatClient.swift */,
@@ -428,6 +449,13 @@
 				A10000090000000000000001 /* MemoryStore.swift in Sources */,
 				A10000100000000000000001 /* MCPServer.swift in Sources */,
 				A10000110000000000000001 /* WebServer.swift in Sources */,
+				A100D0010000000000000001 /* DesktopApp.swift in Sources */,
+				A100D0030000000000000001 /* DesktopStudio.swift in Sources */,
+				A100D0020000000000000001 /* DesktopProviders.swift in Sources */,
+				A100D0070000000000000001 /* DesktopMusic.swift in Sources */,
+				A100D0040000000000000001 /* DesktopTools.swift in Sources */,
+				A100D0050000000000000001 /* DesktopModels.swift in Sources */,
+				A100D0060000000000000001 /* DesktopTrainer.swift in Sources */,
 				A10000120000000000000001 /* SQLiteStore.swift in Sources */,
 				A10000040000000000000001 /* LlamaServer.swift in Sources */,
 				A10000050000000000000001 /* ChatClient.swift in Sources */,

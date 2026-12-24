@@ -37,6 +37,22 @@ if hasSystemLlama {
         .unsafeFlags(["-I/usr/local/include"])
     ]
 }
+#elseif os(Windows)
+// Windows: bundle the official SQLite amalgamation as a C target (no external DLLs) and link Winsock.
+// In-process llama.cpp is not linked on Windows yet — use `--url` (Ollama / llama-server) instead.
+packageTargets.append(
+    .target(
+        name: "CSQLite",
+        path: "Sources/CSQLiteWindows",
+        cSettings: [
+            .define("SQLITE_THREADSAFE", to: "1"),
+            .define("SQLITE_OMIT_LOAD_EXTENSION"),
+            .define("SQLITE_DQS", to: "0")
+        ]
+    )
+)
+executableDependencies.append("CSQLite")
+executableLinkerSettings.append(.linkedLibrary("ws2_32"))
 #else
 packageTargets.append(
     .binaryTarget(

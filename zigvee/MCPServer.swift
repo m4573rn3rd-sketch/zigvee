@@ -2,6 +2,8 @@
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WinSDK)
+import WinSDK
 #endif
 import Dispatch
 import Foundation
@@ -77,14 +79,20 @@ final class BuiltInMCPServer: @unchecked Sendable {
         }
 
         // Ignore SIGPIPE so disconnecting HTTP/SSE clients never terminate the process
+        #if !os(Windows)
         signal(SIGPIPE, SIG_IGN)
+        #endif
 
+        #if os(Windows)
+        let fd = zvTCPSocket()
+        #else
         #if canImport(Darwin)
         let sockType = SOCK_STREAM
         #else
         let sockType = Int32(SOCK_STREAM.rawValue)
         #endif
         let fd = socket(AF_INET, sockType, 0)
+        #endif
         guard fd >= 0 else {
             stateLock.unlock()
             throw NSError(domain: "BuiltInMCPServer", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Failed to create server socket (errno \(errno))."])
@@ -119,6 +127,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 #elseif canImport(Glibc)
                 Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #elseif os(Windows)
+                zvBind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 #endif
             }
         }
@@ -167,6 +177,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
             _ = Darwin.shutdown(fd, SHUT_RDWR)
             #elseif canImport(Glibc)
             _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
+            #elseif os(Windows)
+            shutdown(fd, SHUT_RDWR)
             #endif
             close(fd)
         }
@@ -279,7 +291,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             guard let base = rawBuf.baseAddress else { return true }
             var sent = 0
             while sent < rawBuf.count {
-                #if canImport(Darwin)
+                #if canImport(Darwin) || os(Windows)
                 let flags: Int32 = 0
                 #else
                 let flags: Int32 = Int32(MSG_NOSIGNAL)
@@ -658,6 +670,20 @@ final class BuiltInMCPServer: @unchecked Sendable {
             """
 
         case "disk_usage":
+            #if os(Windows)
+            // No `df` on Windows: report each mounted volume via FileManager.
+            let volumeKeys: [URLResourceKey] = [.volumeTotalCapacityKey, .volumeAvailableCapacityKey]
+            let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: volumeKeys, options: []) ?? []
+            let gib = pow(1024.0, 3.0)
+            let rows = volumes.compactMap { url -> String? in
+                guard let values = try? url.resourceValues(forKeys: Set(volumeKeys)),
+                      let total = values.volumeTotalCapacity, total > 0,
+                      let free = values.volumeAvailableCapacity else { return nil }
+                let used = Double(total - free) / Double(total) * 100.0
+                return String(format: "%@  %.1f GiB total  %.1f GiB free  %.0f%% used", url.path, Double(total) / gib, Double(free) / gib, used)
+            }
+            return rows.isEmpty ? "No volumes reported." : rows.joined(separator: "\n")
+            #else
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/df")
             proc.arguments = ["-h", "/"]
@@ -672,6 +698,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             } catch {
                 return "Failed to run df: \(error.localizedDescription)"
             }
+            #endif
 
         case "memory_list":
             let files = memoryStore.listFiles()
@@ -1018,11 +1045,22 @@ final class BuiltInMCPServer: @unchecked Sendable {
             "/usr/local/bin/sd",
             "\(home)/.local/bin/sd"
         ]
+        #if os(Windows)
+        candidates = ["\(home)/.local/bin/sd-cli.exe", "\(home)/.local/bin/sd.exe"]
+        let envPath = ProcessInfo.processInfo.environment
+        if let pathEnv = envPath["PATH"] ?? envPath["Path"] {
+            for dir in pathEnv.split(separator: ";") {
+                candidates.append("\(dir)/sd-cli.exe")
+                candidates.append("\(dir)/sd.exe")
+            }
+        }
+        #else
         if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
             for dir in pathEnv.split(separator: ":") {
                 candidates.append("\(dir)/sd-cli")
             }
         }
+        #endif
         for c in candidates where fm.isExecutableFile(atPath: c) {
             return URL(fileURLWithPath: c)
         }

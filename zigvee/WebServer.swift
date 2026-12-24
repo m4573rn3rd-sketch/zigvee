@@ -2,6 +2,8 @@
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WinSDK)
+import WinSDK
 #endif
 import Dispatch
 import Foundation
@@ -14,6 +16,8 @@ struct BuiltInWebServerConfig: Equatable {
     var databasePath: URL? = nil
     var apiSeedUser: String? = nil
     var apiSeedPassword: String? = nil
+    /// Largest request body accepted. The desktop GUI raises it so rendered storyboard videos can be saved.
+    var maxBodyBytes: Int = 10 * 1024 * 1024
 }
 
 /// 100% Swift cross-platform (macOS + Linux) HTTP/1.1 static web server + SQLite JSON REST API.
@@ -26,6 +30,12 @@ final class BuiltInWebServer: @unchecked Sendable {
     private var running = false
     private var actualPort: UInt16 = 0
     private var sqliteStore: SQLiteStore? = nil
+
+    /// Optional hook consulted before the built-in routes. Return `true` when the request was fully
+    /// handled (response already written to `fd`). Used by the desktop GUI mode (`zigvee --gui`) to add
+    /// its local `/desktop-api/*` endpoints on top of the static file server. Set before `start()`.
+    typealias RouteHandler = (_ request: ParsedHTTPRequest, _ fd: Int32, _ server: BuiltInWebServer) -> Bool
+    var routeHandler: RouteHandler? = nil
     private let acceptQueue = DispatchQueue(label: "com.zigvee.web.accept", qos: .userInitiated)
     private let clientQueue = DispatchQueue(label: "com.zigvee.web.client", qos: .userInitiated, attributes: .concurrent)
 
@@ -84,14 +94,20 @@ final class BuiltInWebServer: @unchecked Sendable {
         }
 
         // Ignore SIGPIPE so disconnecting HTTP clients never terminate the server process
+        #if !os(Windows)
         signal(SIGPIPE, SIG_IGN)
+        #endif
 
+        #if os(Windows)
+        let fd = zvTCPSocket()
+        #else
         #if canImport(Darwin)
         let sockType = SOCK_STREAM
         #else
         let sockType = Int32(SOCK_STREAM.rawValue)
         #endif
         let fd = socket(AF_INET, sockType, 0)
+        #endif
         guard fd >= 0 else {
             stateLock.unlock()
             throw NSError(
@@ -134,6 +150,8 @@ final class BuiltInWebServer: @unchecked Sendable {
                 Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 #elseif canImport(Glibc)
                 Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #elseif os(Windows)
+                zvBind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 #endif
             }
         }
@@ -235,6 +253,10 @@ final class BuiltInWebServer: @unchecked Sendable {
             return "application/pdf"
         case "dmg":
             return "application/x-apple-diskimage"
+        case "exe":
+            return "application/vnd.microsoft.portable-executable"
+        case "msi":
+            return "application/x-msi"
         case "zip":
             return "application/zip"
         default:
@@ -244,7 +266,7 @@ final class BuiltInWebServer: @unchecked Sendable {
 
     static func shouldForceDownload(for fileURL: URL) -> Bool {
         switch fileURL.pathExtension.lowercased() {
-        case "dmg", "zip", "pkg", "tar", "gz":
+        case "dmg", "zip", "pkg", "tar", "gz", "exe", "msi":
             return true
         default:
             return false
@@ -337,7 +359,7 @@ final class BuiltInWebServer: @unchecked Sendable {
         }
     }
 
-    private struct ParsedHTTPRequest {
+    struct ParsedHTTPRequest {
         let method: String
         let target: String
         let headers: [String: String]
@@ -354,6 +376,10 @@ final class BuiltInWebServer: @unchecked Sendable {
 
         guard let req = readHTTPRequest(fd: fd) else {
             sendSimpleError(fd: fd, status: 400, reason: "Bad Request", message: "Malformed HTTP request.", headOnly: false)
+            return
+        }
+
+        if let routeHandler, routeHandler(req, fd, self) {
             return
         }
 
@@ -697,7 +723,7 @@ final class BuiltInWebServer: @unchecked Sendable {
         return out
     }
 
-    private func sendJSON(fd: Int32, status: Int, reason: String, object: [String: Any], extraHeaders: [String: String]) {
+    func sendJSON(fd: Int32, status: Int, reason: String, object: [String: Any], extraHeaders: [String: String]) {
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
         sendResponse(
             fd: fd,
@@ -712,10 +738,10 @@ final class BuiltInWebServer: @unchecked Sendable {
 
     private func readHTTPRequest(fd: Int32) -> ParsedHTTPRequest? {
         var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 8192)
+        var buffer = [UInt8](repeating: 0, count: 65_536)
         let separator = Data([13, 10, 13, 10]) // \r\n\r\n
         let maxHeaderBytes = 64 * 1024
-        let maxBodyBytes = 10 * 1024 * 1024
+        let maxBodyBytes = config.maxBodyBytes
 
         var headerEndRange: Range<Data.Index>? = nil
         while data.count < maxHeaderBytes {
@@ -764,6 +790,8 @@ final class BuiltInWebServer: @unchecked Sendable {
             if n <= 0 { break }
             body.append(buffer, count: n)
         }
+        // A connection that dies mid-upload must not be stored as a shorter file.
+        guard body.count >= contentLength else { return nil }
         if body.count > contentLength && contentLength >= 0 {
             body = body.subdata(in: 0..<contentLength)
         }
@@ -791,7 +819,7 @@ final class BuiltInWebServer: @unchecked Sendable {
         )
     }
 
-    private func sendResponse(
+    func sendResponse(
         fd: Int32,
         status: Int,
         reason: String,
@@ -819,22 +847,27 @@ final class BuiltInWebServer: @unchecked Sendable {
         sendAll(fd: fd, data: payload)
     }
 
-    private func sendAll(fd: Int32, data: Data) {
-        data.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return }
+    /// Writes all bytes to the client socket. Returns `false` if the client disconnected / the write failed.
+    @discardableResult
+    func sendAll(fd: Int32, data: Data) -> Bool {
+        data.withUnsafeBytes { rawBuf -> Bool in
+            guard let base = rawBuf.baseAddress else { return true }
             var offset = 0
             while offset < data.count {
                 #if canImport(Darwin)
                 let sent = Darwin.send(fd, base.advanced(by: offset), data.count - offset, 0)
+                #elseif os(Windows)
+                let sent = send(fd, base.advanced(by: offset), data.count - offset, 0)
                 #else
                 let sent = Glibc.send(fd, base.advanced(by: offset), data.count - offset, Int32(MSG_NOSIGNAL))
                 #endif
                 if sent <= 0 {
                     if errno == EINTR { continue }
-                    break
+                    return false
                 }
                 offset += sent
             }
+            return true
         }
     }
 }

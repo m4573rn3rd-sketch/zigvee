@@ -2,6 +2,8 @@
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WinSDK)
+import WinSDK
 #endif
 import Foundation
 
@@ -24,12 +26,20 @@ enum LocalTools {
     - Keep commands safe, concise, and focused on the user's request.
     """
 
+    #if os(Windows)
+    static let runCommandDescription = "Run a PowerShell command on this Windows machine and return its exit code, stdout, and stderr."
+    #elseif os(macOS)
+    static let runCommandDescription = "Run a shell command in zsh on this macOS machine and return its exit code, stdout, and stderr."
+    #else
+    static let runCommandDescription = "Run a shell command on this Linux machine and return its exit code, stdout, and stderr."
+    #endif
+
     static let schema: [[String: Any]] = [
         [
             "type": "function",
             "function": [
                 "name": "run_command",
-                "description": "Run a shell command in zsh on this macOS machine and return its exit code, stdout, and stderr.",
+                "description": runCommandDescription,
                 "parameters": [
                     "type": "object",
                     "properties": [
@@ -378,11 +388,17 @@ enum LocalTools {
         }
 
         let process = Process()
+        #if os(Windows)
+        let shell = WindowsPlatform.shell(for: command)
+        process.executableURL = shell.executable
+        process.arguments = shell.arguments
+        #else
         let shellPath = ["/bin/zsh", "/bin/bash", "/bin/sh"].first {
             FileManager.default.isExecutableFile(atPath: $0)
         } ?? "/bin/sh"
         process.executableURL = URL(fileURLWithPath: shellPath)
         process.arguments = shellPath.hasSuffix("/sh") ? ["-c", command] : ["-lc", command]
+        #endif
         if let cwd = args["cwd"] as? String, !cwd.isEmpty {
             process.currentDirectoryURL = expandPath(cwd)
         }
@@ -398,6 +414,14 @@ enum LocalTools {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
         }
 
+        // Drain both pipes while the command runs; otherwise a command that prints more than the pipe
+        // buffer holds would block until the timeout.
+        let drained = DispatchGroup()
+        var outData = Data()
+        var errData = Data()
+        DispatchQueue.global().async(group: drained) { outData = outPipe.fileHandleForReading.readDataToEndOfFile() }
+        DispatchQueue.global().async(group: drained) { errData = errPipe.fileHandleForReading.readDataToEndOfFile() }
+
         let deadline = Date().addingTimeInterval(120)
         while process.isRunning && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.05)
@@ -407,9 +431,14 @@ enum LocalTools {
             return (jsonString(["error": "Command timed out after 120 seconds"]), "timed out (120s)")
         }
         process.waitUntilExit()
+        // A background grandchild can keep the pipe open after the command itself has exited: don't wait for it forever.
+        guard drained.wait(timeout: .now() + 10) == .success else {
+            return (jsonString(["exit_code": Int(process.terminationStatus), "stdout": "", "stderr": "Output not captured: a background process is still holding it open."]),
+                    "exit \(process.terminationStatus)")
+        }
 
-        let stdout = truncate(String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
-        let stderr = truncate(String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+        let stdout = truncate(String(decoding: outData, as: UTF8.self))
+        let stderr = truncate(String(decoding: errData, as: UTF8.self))
 
         let payload: [String: Any] = [
             "exit_code": Int(process.terminationStatus),
