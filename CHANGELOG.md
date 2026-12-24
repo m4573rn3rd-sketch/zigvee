@@ -11,7 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
-- _Nothing yet._
+- **[All]** Added shared cross-AI repository instructions (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and top pointer in `GEMINI.md`) so every AI assistant automatically follows the `CHANGELOG.md` and versioning workflow across machines.
 
 ### Changed
 - _Nothing yet._
