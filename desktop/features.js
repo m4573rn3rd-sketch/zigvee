@@ -1081,7 +1081,7 @@ function openHelp() {
     ...topic("Studios", "Music, pictures and video use your cloud keys or an MCP server. Storyboard videos are made on this PC from library pictures. Local pictures need sd-cli (Models → Pictures)."),
     ...topic("Privacy", "Chats, memory and keys stay on this PC. What you send goes only to the provider you picked. Voice input uses Microsoft's online speech service."),
     h("h2", { textContent: "Keyboard shortcuts" }), h("div", { class: "shortcuts" }, ...SHORTCUTS.flatMap(([keys, what]) => [h("kbd", { textContent: keys }), h("span", { textContent: what })])),
-    h("h2", { textContent: "About" }), h("div", { class: "dim", textContent: $("aboutLine").textContent || `${state.info.app} ${state.info.version} — local-first AI. Brandon McClain.` }));
+    h("h2", { textContent: "About" }), h("div", { class: "dim", textContent: $("aboutLine").textContent || `${state.info.app} ${state.info.version} — Copyright © 2026 Zigvee LLC (Brandon McClain · m3573rn3rd@gmail.com · zigvee.com).` }));
   if (!d.el.open) d.el.showModal();
 }
 /// Returns true when the key was used. Called with Ctrl held.

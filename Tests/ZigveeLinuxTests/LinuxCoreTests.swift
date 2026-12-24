@@ -19,6 +19,17 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual(opts.temperature, 0.5)
         XCTAssertTrue(opts.noThink)
         XCTAssertEqual(opts.promptParts, ["hello", "world"])
+
+        let mediaOpts = try CLIOptions.parse([
+            "zigvee", "--generate-music", "synthwave anthem", "--duration", "30",
+            "--audio-format", "mp3", "--mcp-url", "http://192.168.1.205:8090",
+            "--out", "~/Downloads/song.mp3"
+        ])
+        XCTAssertEqual(mediaOpts.generateMusicPrompt, "synthwave anthem")
+        XCTAssertEqual(mediaOpts.mediaDuration, 30)
+        XCTAssertEqual(mediaOpts.audioFormat, "mp3")
+        XCTAssertEqual(mediaOpts.mcpClientURL?.absoluteString, "http://192.168.1.205:8090")
+        XCTAssertTrue(mediaOpts.outputPath?.path.hasSuffix("Downloads/song.mp3") == true)
     }
 
     func testChatTemplateDetectionAndFormatting() {
@@ -138,6 +149,17 @@ final class LinuxCoreTests: XCTestCase {
         let stTools = try XCTUnwrap(stJSON["tools"] as? [String])
         XCTAssertTrue(stTools.contains("system_info"))
         XCTAssertTrue(stTools.contains("memory_write"))
+        XCTAssertTrue(stTools.contains("generate_music"))
+        XCTAssertTrue(stTools.contains("generate_video"))
+
+        // 7b. GET /api/v1/tasks returns live task queue snapshot
+        var tasksReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/tasks")!)
+        tasksReq.setValue("Bearer secret123", forHTTPHeaderField: "Authorization")
+        let (tkData, tkResp) = try await URLSession.shared.data(for: tasksReq)
+        XCTAssertEqual((tkResp as? HTTPURLResponse)?.statusCode, 200)
+        let tkJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: tkData) as? [String: Any])
+        XCTAssertEqual(tkJSON["active_count"] as? Int, 0)
+        XCTAssertEqual(tkJSON["queued_count"] as? Int, 0)
 
         // 8. POST /api/v1/tools/system_info invokes MCP tool via REST
         var toolRestReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/tools/system_info")!)

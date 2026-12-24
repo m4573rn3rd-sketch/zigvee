@@ -20,12 +20,143 @@ struct BuiltInMCPServerConfig: Equatable {
     var upstreamBaseURL: URL? = nil
     var imageModelPath: URL? = nil
     var imageModelsDir: URL? = nil
+    var musicEngineDir: URL? = nil
+    var musicModelsDir: URL? = nil
 }
 
-/// Serializes on-host image diffusion runs so concurrent requests don't exhaust memory.
+/// Serializes on-host image/music/video runs so concurrent requests don't exhaust memory.
 private actor MCPImageGenerationGate {
     func run<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
         try await work()
+    }
+}
+
+/// Thread-safe live task queue tracker for active, queued, and recent MCP server jobs.
+final class MCPTaskTracker: @unchecked Sendable {
+    struct Entry {
+        let id: String
+        let kind: String
+        let label: String
+        let promptPreview: String
+        var status: String // queued, running, completed, failed
+        var stage: String
+        let createdAt: Date
+        var startedAt: Date?
+        var finishedAt: Date?
+        var error: String?
+
+        func toJSON(now: Date = Date()) -> [String: Any] {
+            let iso = ISO8601DateFormatter()
+            let base = startedAt ?? createdAt
+            let end = finishedAt ?? now
+            let elapsed = max(0, Int(end.timeIntervalSince(base).rounded()))
+            var d: [String: Any] = [
+                "id": id,
+                "kind": kind,
+                "label": label,
+                "prompt": promptPreview,
+                "status": status,
+                "stage": stage,
+                "created_at": iso.string(from: createdAt),
+                "elapsed_seconds": elapsed
+            ]
+            if let s = startedAt { d["started_at"] = iso.string(from: s) }
+            if let f = finishedAt { d["finished_at"] = iso.string(from: f) }
+            if let e = error { d["error"] = e }
+            return d
+        }
+    }
+
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+    private let maxRecent = 25
+
+    func enqueue(kind: String, label: String, prompt: String) -> String {
+        let id = "task-\(UUID().uuidString.prefix(8).lowercased())"
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preview = trimmed.count > 120 ? String(trimmed.prefix(120)) + "…" : trimmed
+        let entry = Entry(
+            id: id,
+            kind: kind,
+            label: label,
+            promptPreview: preview,
+            status: "queued",
+            stage: "Waiting in queue…",
+            createdAt: Date(),
+            startedAt: nil,
+            finishedAt: nil,
+            error: nil
+        )
+        lock.lock()
+        entries.append(entry)
+        trimLocked()
+        lock.unlock()
+        return id
+    }
+
+    func markRunning(id: String, stage: String) {
+        lock.lock()
+        if let idx = entries.firstIndex(where: { $0.id == id }) {
+            entries[idx].status = "running"
+            if entries[idx].startedAt == nil { entries[idx].startedAt = Date() }
+            entries[idx].stage = stage
+        }
+        lock.unlock()
+    }
+
+    func updateStage(id: String, stage: String) {
+        lock.lock()
+        if let idx = entries.firstIndex(where: { $0.id == id }) {
+            entries[idx].stage = stage
+        }
+        lock.unlock()
+    }
+
+    func finish(id: String, summary: String) {
+        lock.lock()
+        if let idx = entries.firstIndex(where: { $0.id == id }) {
+            entries[idx].status = "completed"
+            entries[idx].stage = summary
+            entries[idx].finishedAt = Date()
+        }
+        trimLocked()
+        lock.unlock()
+    }
+
+    func fail(id: String, error: String) {
+        lock.lock()
+        if let idx = entries.firstIndex(where: { $0.id == id }) {
+            entries[idx].status = "failed"
+            entries[idx].stage = "Failed"
+            entries[idx].error = error
+            entries[idx].finishedAt = Date()
+        }
+        trimLocked()
+        lock.unlock()
+    }
+
+    private func trimLocked() {
+        let done = entries.filter { $0.status == "completed" || $0.status == "failed" }
+        if done.count > maxRecent {
+            let dropIDs = Set(done.prefix(done.count - maxRecent).map(\.id))
+            entries.removeAll { dropIDs.contains($0.id) }
+        }
+    }
+
+    func snapshot() -> [String: Any] {
+        let now = Date()
+        lock.lock()
+        let active = entries.filter { $0.status == "running" }.map { $0.toJSON(now: now) }
+        let queued = entries.filter { $0.status == "queued" }.map { $0.toJSON(now: now) }
+        let recent = entries.filter { $0.status == "completed" || $0.status == "failed" }.reversed().map { $0.toJSON(now: now) }
+        lock.unlock()
+        return [
+            "active_count": active.count,
+            "queued_count": queued.count,
+            "active": active,
+            "queued": queued,
+            "recent": recent
+        ]
     }
 }
 
@@ -42,6 +173,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private let acceptQueue = DispatchQueue(label: "com.zigvee.mcp.accept", qos: .userInitiated)
     private let clientQueue = DispatchQueue(label: "com.zigvee.mcp.client", qos: .userInitiated, attributes: .concurrent)
     private let imageGenGate = MCPImageGenerationGate()
+    private let taskTracker = MCPTaskTracker()
     private let startedAt = Date()
 
     var isRunning: Bool {
@@ -271,7 +403,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         let contentLength = Int(headers["content-length"] ?? "0") ?? 0
         var body = buffer.subdata(in: sep.upperBound..<buffer.endIndex)
-        let maxBody = 16 * 1024 * 1024
+        let maxBody = 64 * 1024 * 1024
         guard contentLength <= maxBody else { return nil }
 
         if headers["expect"]?.lowercased() == "100-continue" && body.count < contentLength {
@@ -410,19 +542,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
         }
 
         if req.method == "GET" && req.path == "/health" {
-            let models = await availableModelNames()
-            let imgModels = availableImageModelURLs()
-            let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
-            sendJSON(fd: fd, object: [
-                "status": "ok",
-                "server": config.serverName,
-                "version": AppMetadata.version,
-                "models": models,
-                "image_generation": [
-                    "available": imgReady,
-                    "models": imgModels.map(\.lastPathComponent)
-                ]
-            ])
+            sendJSON(fd: fd, object: await buildHealthPayload())
             return
         }
 
@@ -430,19 +550,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             let accept = (req.headers["accept"] ?? "").lowercased()
             let wantsJSONOnly = req.path == "/" && accept.contains("application/json") && !accept.contains("text/html")
             if wantsJSONOnly {
-                let models = await availableModelNames()
-                let imgModels = availableImageModelURLs()
-                let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
-                sendJSON(fd: fd, object: [
-                    "status": "ok",
-                    "server": config.serverName,
-                    "version": AppMetadata.version,
-                    "models": models,
-                    "image_generation": [
-                        "available": imgReady,
-                        "models": imgModels.map(\.lastPathComponent)
-                    ]
-                ])
+                sendJSON(fd: fd, object: await buildHealthPayload())
             } else {
                 sendHTML(fd: fd, html: renderLandingPageHTML())
             }
@@ -472,14 +580,22 @@ final class BuiltInMCPServer: @unchecked Sendable {
         case ("GET", "/api/v1/status"):
             await handleAPIStatus(fd: fd)
 
+        case ("GET", "/api/v1/tasks"):
+            sendJSON(fd: fd, object: taskTracker.snapshot())
+
         case ("GET", "/api/v1/models"):
             let models = await availableModelNames()
             let imgModels = availableImageModelURLs()
             let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
+            let musicInfo = availableMusicCapabilities()
+            let videoReady = findFFmpegBinary() != nil
             sendJSON(fd: fd, object: [
                 "chat_models": models,
                 "image_models": imgModels.map(\.lastPathComponent),
-                "image_generation_available": imgReady
+                "image_generation_available": imgReady,
+                "music_models": musicInfo.models,
+                "music_generation_available": musicInfo.available,
+                "video_generation_available": videoReady
             ])
 
         case ("GET", "/api/v1/tools"):
@@ -509,6 +625,12 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         case ("POST", "/v1/images/generations"):
             await handleImageGenerations(fd: fd, body: req.body)
+
+        case ("POST", "/v1/audio/generations"):
+            await handleAudioGenerations(fd: fd, body: req.body)
+
+        case ("POST", "/v1/videos/generations"):
+            await handleVideoGenerations(fd: fd, body: req.body)
 
         default:
             if req.method == "POST" && req.path.hasPrefix("/api/v1/tools/") {
@@ -625,6 +747,40 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     ],
                     "required": ["prompt"]
                 ]
+            ],
+            [
+                "name": "generate_music",
+                "description": "Generate an AI song (.mp3 or .wav) on the MCP host using the local Zigvee music engine.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "prompt": ["type": "string", "description": "Musical style, genre, instruments, mood, and vocal description."],
+                        "lyrics": ["type": "string", "description": "Optional song lyrics (omit to let the model write them)."],
+                        "instrumental": ["type": "boolean", "description": "True for instrumental-only audio."],
+                        "duration": ["type": "integer", "description": "Song duration in seconds (10-240)."],
+                        "bpm": ["type": "integer", "description": "Optional tempo in BPM."],
+                        "format": ["type": "string", "description": "Audio format: mp3 or wav."]
+                    ],
+                    "required": ["prompt"]
+                ]
+            ],
+            [
+                "name": "generate_video",
+                "description": "Generate an H.264/AAC .mp4 video on the MCP host from a prompt, optional base64 image, and optional base64 audio soundtrack.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "prompt": ["type": "string", "description": "Visual description for the video scene."],
+                        "duration": ["type": "integer", "description": "Video duration in seconds (3-60)."],
+                        "width": ["type": "integer", "description": "Output width in pixels (default 1280)."],
+                        "height": ["type": "integer", "description": "Output height in pixels (default 720)."],
+                        "fps": ["type": "integer", "description": "Frames per second (default 24)."],
+                        "image_base64": ["type": "string", "description": "Optional base64-encoded PNG/JPEG frame to animate."],
+                        "audio_base64": ["type": "string", "description": "Optional base64-encoded MP3/WAV soundtrack to mux."],
+                        "audio_format": ["type": "string", "description": "Format of audio_base64 (mp3 or wav)."]
+                    ],
+                    "required": ["prompt"]
+                ]
             ]
         ]
     }
@@ -648,6 +804,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
             let models = await availableModelNames()
             let imgModels = availableImageModelURLs()
             let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
+            let musicInfo = availableMusicCapabilities()
+            let videoReady = findFFmpegBinary() != nil
             sendJSON(fd: fd, object: [
                 "jsonrpc": "2.0",
                 "id": idVal,
@@ -656,14 +814,17 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     "capabilities": [
                         "tools": [:],
                         "sampling": [:],
-                        "image_generation": ["available": imgReady]
+                        "image_generation": ["available": imgReady],
+                        "music_generation": ["available": musicInfo.available],
+                        "video_generation": ["available": videoReady]
                     ],
                     "serverInfo": [
                         "name": config.serverName,
                         "version": AppMetadata.version
                     ],
                     "models": models,
-                    "imageModels": imgModels.map(\.lastPathComponent)
+                    "imageModels": imgModels.map(\.lastPathComponent),
+                    "musicModels": musicInfo.models
                 ]
             ])
 
@@ -729,6 +890,117 @@ final class BuiltInMCPServer: @unchecked Sendable {
                                 "model": result.modelName,
                                 "width": result.width,
                                 "height": result.height
+                            ]
+                        ]
+                    ])
+                } catch {
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "error": ["code": -32000, "message": error.localizedDescription]
+                    ])
+                }
+                return
+            }
+            if toolName == "generate_music" {
+                let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !prompt.isEmpty else {
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "error": ["code": -32602, "message": "Missing required 'prompt' argument."]
+                    ])
+                    return
+                }
+                do {
+                    let result = try await generateMusicOnHost(
+                        prompt: prompt,
+                        lyrics: (args["lyrics"] as? String) ?? "",
+                        instrumental: (args["instrumental"] as? Bool) ?? false,
+                        duration: args["duration"] as? Int,
+                        bpm: args["bpm"] as? Int,
+                        keyScale: (args["key_scale"] as? String) ?? "",
+                        language: (args["vocal_language"] as? String) ?? "en",
+                        format: (args["format"] as? String) ?? "mp3"
+                    )
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "result": [
+                            "content": [
+                                [
+                                    "type": "audio",
+                                    "data": result.audioData.base64EncodedString(),
+                                    "mimeType": result.mimeType
+                                ],
+                                [
+                                    "type": "text",
+                                    "text": "Generated \(result.durationSeconds)s \(result.format.uppercased()) song in \(result.elapsedSeconds)s."
+                                ]
+                            ],
+                            "meta": [
+                                "format": result.format,
+                                "duration": result.durationSeconds,
+                                "seconds": result.elapsedSeconds,
+                                "lyrics": result.lyrics,
+                                "model": result.modelName
+                            ]
+                        ]
+                    ])
+                } catch {
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "error": ["code": -32000, "message": error.localizedDescription]
+                    ])
+                }
+                return
+            }
+            if toolName == "generate_video" {
+                let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !prompt.isEmpty else {
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "error": ["code": -32602, "message": "Missing required 'prompt' argument."]
+                    ])
+                    return
+                }
+                let imgData = (args["image_base64"] as? String).flatMap { Data(base64Encoded: $0) }
+                let audData = (args["audio_base64"] as? String).flatMap { Data(base64Encoded: $0) }
+                do {
+                    let result = try await generateVideoOnHost(
+                        prompt: prompt,
+                        duration: args["duration"] as? Int,
+                        width: args["width"] as? Int,
+                        height: args["height"] as? Int,
+                        fps: args["fps"] as? Int,
+                        imageData: imgData,
+                        audioData: audData,
+                        audioFormat: (args["audio_format"] as? String) ?? "mp3"
+                    )
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "result": [
+                            "content": [
+                                [
+                                    "type": "video",
+                                    "data": result.videoData.base64EncodedString(),
+                                    "mimeType": "video/mp4"
+                                ],
+                                [
+                                    "type": "text",
+                                    "text": "Generated \(result.width)x\(result.height) \(result.durationSeconds)s MP4 video in \(result.elapsedSeconds)s."
+                                ]
+                            ],
+                            "meta": [
+                                "format": "mp4",
+                                "width": result.width,
+                                "height": result.height,
+                                "duration": result.durationSeconds,
+                                "seconds": result.elapsedSeconds,
+                                "has_audio": result.hasAudio
                             ]
                         ]
                     ])
@@ -1256,7 +1528,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
         return (clampDiffusionDim(w), clampDiffusionDim(h))
     }
 
-    private func generateImageOnHost(
+    func generateImageOnHost(
         prompt: String,
         negativePrompt: String,
         width: Int?,
@@ -1295,54 +1567,65 @@ final class BuiltInMCPServer: @unchecked Sendable {
         let finalCFG = cfgScale ?? (isTurbo ? 1.0 : 7.0)
         let cleanNeg = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        return try await imageGenGate.run {
-            let tmpURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("mcp-img-\(UUID().uuidString).png")
-            defer { try? FileManager.default.removeItem(at: tmpURL) }
+        let taskID = taskTracker.enqueue(kind: "image", label: "Picture (\(finalW)x\(finalH), \(finalSteps) steps)", prompt: prompt)
+        let tracker = taskTracker
 
-            var args = [
-                "-m", modelURL.path,
-                "-p", prompt,
-                "-W", String(finalW),
-                "-H", String(finalH),
-                "--steps", String(finalSteps),
-                "--cfg-scale", String(format: "%.1f", finalCFG),
-                "--vae-tiling",
-                "-o", tmpURL.path
-            ]
-            #if !os(macOS)
-            args.append(contentsOf: ["-t", String(max(1, ProcessInfo.processInfo.processorCount))])
-            #endif
-            if !cleanNeg.isEmpty {
-                args.append(contentsOf: ["-n", cleanNeg])
+        do {
+            let res: (Data, String, Int, Int) = try await imageGenGate.run {
+                tracker.markRunning(id: taskID, stage: "Running diffusion (\(modelURL.lastPathComponent), \(finalSteps) steps)")
+                let tmpURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("mcp-img-\(UUID().uuidString).png")
+                defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+                var args = [
+                    "-m", modelURL.path,
+                    "-p", prompt,
+                    "-W", String(finalW),
+                    "-H", String(finalH),
+                    "--steps", String(finalSteps),
+                    "--cfg-scale", String(format: "%.1f", finalCFG),
+                    "--vae-tiling",
+                    "-o", tmpURL.path
+                ]
+                #if !os(macOS)
+                args.append(contentsOf: ["-t", String(max(1, ProcessInfo.processInfo.processorCount))])
+                #endif
+                if !cleanNeg.isEmpty {
+                    args.append(contentsOf: ["-n", cleanNeg])
+                }
+
+                let (status, combinedLog) = try await Task.detached(priority: .userInitiated) { () -> (Int32, String) in
+                    let proc = Process()
+                    proc.executableURL = sdCLI
+                    proc.arguments = args
+                    let outPipe = Pipe()
+                    let errPipe = Pipe()
+                    proc.standardOutput = outPipe
+                    proc.standardError = errPipe
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    let text = (String(data: errData, encoding: .utf8) ?? "") + "\n" + (String(data: outData, encoding: .utf8) ?? "")
+                    return (proc.terminationStatus, text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }.value
+
+                guard status == 0, FileManager.default.fileExists(atPath: tmpURL.path) else {
+                    let tail = String(combinedLog.suffix(400))
+                    throw NSError(
+                        domain: "BuiltInMCPServer",
+                        code: Int(status),
+                        userInfo: [NSLocalizedDescriptionKey: "MCP image generation failed (exit \(status)): \(tail)"]
+                    )
+                }
+                let pngData = try Data(contentsOf: tmpURL)
+                return (pngData, modelURL.lastPathComponent, finalW, finalH)
             }
-
-            let (status, combinedLog) = try await Task.detached(priority: .userInitiated) { () -> (Int32, String) in
-                let proc = Process()
-                proc.executableURL = sdCLI
-                proc.arguments = args
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                proc.standardOutput = outPipe
-                proc.standardError = errPipe
-                try proc.run()
-                proc.waitUntilExit()
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let text = (String(data: errData, encoding: .utf8) ?? "") + "\n" + (String(data: outData, encoding: .utf8) ?? "")
-                return (proc.terminationStatus, text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }.value
-
-            guard status == 0, FileManager.default.fileExists(atPath: tmpURL.path) else {
-                let tail = String(combinedLog.suffix(400))
-                throw NSError(
-                    domain: "BuiltInMCPServer",
-                    code: Int(status),
-                    userInfo: [NSLocalizedDescriptionKey: "MCP image generation failed (exit \(status)): \(tail)"]
-                )
-            }
-            let pngData = try Data(contentsOf: tmpURL)
-            return (pngData, modelURL.lastPathComponent, finalW, finalH)
+            tracker.finish(id: taskID, summary: "Done (\(res.2)x\(res.3), \(res.0.count) bytes)")
+            return res
+        } catch {
+            tracker.fail(id: taskID, error: error.localizedDescription)
+            throw error
         }
     }
 
@@ -1389,6 +1672,541 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     "b64_json": result.pngData.base64EncodedString(),
                     "revised_prompt": prompt
                 ]]
+            ])
+        } catch {
+            let nsErr = error as NSError
+            let status = (nsErr.code == 404 || nsErr.code == 501) ? nsErr.code : 500
+            let statusText = status == 404 ? "Not Found" : (status == 501 ? "Not Implemented" : "Internal Server Error")
+            sendJSON(fd: fd, status: status, statusText: statusText, object: [
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
+    // MARK: - Host Music Generation (/v1/audio/generations) & Video Generation (/v1/videos/generations)
+
+    private func buildHealthPayload() async -> [String: Any] {
+        let models = await availableModelNames()
+        let imgModels = availableImageModelURLs()
+        let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
+        let musicInfo = availableMusicCapabilities()
+        let videoReady = findFFmpegBinary() != nil
+        let taskSummary = taskTracker.snapshot()
+        return [
+            "status": "ok",
+            "server": config.serverName,
+            "version": AppMetadata.version,
+            "models": models,
+            "image_generation": [
+                "available": imgReady,
+                "models": imgModels.map(\.lastPathComponent)
+            ],
+            "music_generation": [
+                "available": musicInfo.available,
+                "models": musicInfo.models
+            ],
+            "video_generation": [
+                "available": videoReady
+            ],
+            "active_tasks": taskSummary["active_count"] ?? 0,
+            "queued_tasks": taskSummary["queued_count"] ?? 0
+        ]
+    }
+
+    func findFFmpegBinary() -> URL? {
+        let fm = FileManager.default
+        #if os(Windows)
+        var candidates: [String] = []
+        let envPath = ProcessInfo.processInfo.environment
+        if let pathEnv = envPath["PATH"] ?? envPath["Path"] {
+            for dir in pathEnv.split(separator: ";") {
+                candidates.append("\(dir)/ffmpeg.exe")
+            }
+        }
+        #else
+        var candidates = [
+            "/usr/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/opt/homebrew/bin/ffmpeg"
+        ]
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":") {
+                candidates.append("\(dir)/ffmpeg")
+            }
+        }
+        #endif
+        for c in candidates where fm.isExecutableFile(atPath: c) {
+            return URL(fileURLWithPath: c)
+        }
+        return nil
+    }
+
+    func findMusicEngineDirectory() -> URL? {
+        let fm = FileManager.default
+        #if os(Windows)
+        let lmName = "ace-lm.exe"
+        let synthName = "ace-synth.exe"
+        #else
+        let lmName = "ace-lm"
+        let synthName = "ace-synth"
+        #endif
+        var candidates: [URL] = []
+        if let explicit = config.musicEngineDir {
+            candidates.append(explicit)
+        }
+        if let exeDir = Bundle.main.executableURL?.standardizedFileURL.deletingLastPathComponent() {
+            candidates.append(exeDir.appendingPathComponent("music-engine"))
+            candidates.append(exeDir.deletingLastPathComponent().appendingPathComponent("music-engine"))
+        }
+        candidates.append(expandPath("~/zigvee/music-engine"))
+        candidates.append(URL(fileURLWithPath: "/opt/zigvee/music-engine"))
+        candidates.append(URL(fileURLWithPath: "/usr/local/share/zigvee/music-engine"))
+
+        for dir in candidates {
+            let lmPath = dir.appendingPathComponent(lmName).path
+            let synthPath = dir.appendingPathComponent(synthName).path
+            if fm.isExecutableFile(atPath: lmPath) && fm.isExecutableFile(atPath: synthPath) {
+                return dir
+            }
+        }
+        return nil
+    }
+
+    func availableMusicCapabilities() -> (available: Bool, modelsDir: URL?, models: [String]) {
+        let fm = FileManager.default
+        guard findMusicEngineDirectory() != nil else {
+            return (false, nil, [])
+        }
+        var searchDirs: [URL] = []
+        if let explicit = config.musicModelsDir {
+            searchDirs.append(explicit)
+        }
+        searchDirs.append(expandPath("~/models/music_models"))
+        searchDirs.append(expandPath("~/zigvee/music-models"))
+        searchDirs.append(URL(fileURLWithPath: "/opt/zigvee/music-models"))
+
+        for dir in searchDirs {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+                continue
+            }
+            let ggufs = items
+                .filter { $0.pathExtension.lowercased() == "gguf" }
+                .map(\.lastPathComponent)
+                .sorted()
+            if MusicModels.isReady(ggufs) {
+                return (true, dir, ggufs)
+            }
+        }
+        return (false, nil, [])
+    }
+
+    private static func runSubprocess(
+        executable: URL,
+        arguments: [String],
+        workingDirectory: URL? = nil,
+        extraEnv: [String: String] = [:]
+    ) throws -> (exitCode: Int32, output: String) {
+        let proc = Process()
+        proc.executableURL = executable
+        proc.arguments = arguments
+        if let wd = workingDirectory {
+            proc.currentDirectoryURL = wd
+        }
+        if !extraEnv.isEmpty {
+            var env = ProcessInfo.processInfo.environment
+            for (k, v) in extraEnv { env[k] = v }
+            proc.environment = env
+        }
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        proc.standardInput = FileHandle.nullDevice
+        try proc.run()
+        let outData = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        let text = String(data: outData, encoding: .utf8) ?? ""
+        return (proc.terminationStatus, text)
+    }
+
+    func generateMusicOnHost(
+        prompt: String,
+        lyrics: String = "",
+        instrumental: Bool = false,
+        duration: Int? = nil,
+        bpm: Int? = nil,
+        keyScale: String = "",
+        language: String = "en",
+        format: String = "mp3"
+    ) async throws -> (audioData: Data, format: String, mimeType: String, lyrics: String, durationSeconds: Int, elapsedSeconds: Int, modelName: String) {
+        guard let engineDir = findMusicEngineDirectory() else {
+            throw NSError(
+                domain: "BuiltInMCPServer",
+                code: 501,
+                userInfo: [NSLocalizedDescriptionKey: "Music engine (ace-lm / ace-synth) is not installed on the MCP host."]
+            )
+        }
+        let musicCaps = availableMusicCapabilities()
+        guard musicCaps.available, let modelsDir = musicCaps.modelsDir else {
+            throw NSError(
+                domain: "BuiltInMCPServer",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Music GGUF models are not installed on the MCP host (expected planner, generator, text encoder, and VAE in ~/models/music_models)."]
+            )
+        }
+
+        let clampedDuration = max(10, min(240, duration ?? 30))
+        let requestedFmt = format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "wav" ? "wav" : "mp3"
+        let ffmpegURL = findFFmpegBinary()
+
+        // Prefer 0.6B planner on ARM/CPU if present for responsiveness, otherwise 1.7B / first installed planner
+        let planners = MusicModels.installed("planner", in: musicCaps.models)
+        let chosenPlanner = planners.first(where: { $0.file.contains("0.6B") })?.file
+            ?? planners.first(where: { $0.file.contains("1.7B") })?.file
+            ?? planners[0].file
+        let generators = MusicModels.installed("generator", in: musicCaps.models)
+        let chosenGenerator = generators.first(where: { $0.file.contains("turbo") })?.file
+            ?? generators[0].file
+
+        var song = MusicModels.Song()
+        song.caption = prompt
+        song.lyrics = lyrics
+        song.instrumental = instrumental
+        song.seconds = clampedDuration
+        song.bpm = bpm ?? 0
+        song.keyScale = keyScale
+        song.language = language.isEmpty ? "en" : language
+        song.planner = chosenPlanner
+        song.generator = chosenGenerator
+
+        let requestData = try JSONSerialization.data(withJSONObject: MusicModels.request(song), options: [.prettyPrinted])
+        let upstream = config.upstreamBaseURL
+        let taskID = taskTracker.enqueue(kind: "music", label: "Song (\(clampedDuration)s \(requestedFmt.uppercased()))", prompt: prompt)
+        let tracker = taskTracker
+
+        do {
+            let res: (Data, String, String, String, Int, Int, String) = try await imageGenGate.run {
+                let started = Date()
+                tracker.markRunning(id: taskID, stage: "Preparing memory & unloading chat models")
+                // Ask Ollama upstream to free RAM before loading music GGUF weights
+                if let upstream {
+                    var psReq = URLRequest(url: upstream.appendingPathComponent("api/ps"))
+                    psReq.timeoutInterval = 5
+                    if let (psData, _) = try? await URLSession.shared.data(for: psReq),
+                       let psJSON = try? JSONSerialization.jsonObject(with: psData) as? [String: Any],
+                       let loaded = psJSON["models"] as? [[String: Any]] {
+                        for m in loaded {
+                            if let name = m["name"] as? String {
+                                var unload = URLRequest(url: upstream.appendingPathComponent("api/generate"))
+                                unload.httpMethod = "POST"
+                                unload.timeoutInterval = 15
+                                unload.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                                unload.httpBody = try? JSONSerialization.data(withJSONObject: ["model": name, "keep_alive": 0])
+                                _ = try? await URLSession.shared.data(for: unload)
+                            }
+                        }
+                    }
+                }
+
+                let work = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("zigvee-mcp-music-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: work) }
+
+                try requestData.write(to: work.appendingPathComponent("request.json"))
+
+                #if os(Windows)
+                let lmURL = engineDir.appendingPathComponent("ace-lm.exe")
+                let synthURL = engineDir.appendingPathComponent("ace-synth.exe")
+                let env: [String: String] = [:]
+                #else
+                let lmURL = engineDir.appendingPathComponent("ace-lm")
+                let synthURL = engineDir.appendingPathComponent("ace-synth")
+                let existingLD = ProcessInfo.processInfo.environment["LD_LIBRARY_PATH"] ?? ""
+                let ldPath = existingLD.isEmpty ? engineDir.path : "\(engineDir.path):\(existingLD)"
+                let env: [String: String] = ["LD_LIBRARY_PATH": ldPath]
+                #endif
+
+                tracker.updateStage(id: taskID, stage: "Planning song structure & audio codes (ace-lm)")
+                let lmRes = try Self.runSubprocess(
+                    executable: lmURL,
+                    arguments: ["--models", modelsDir.path, "--request", "request.json"],
+                    workingDirectory: work,
+                    extraEnv: env
+                )
+                guard lmRes.exitCode == 0 else {
+                    throw NSError(
+                        domain: "BuiltInMCPServer",
+                        code: 500,
+                        userInfo: [NSLocalizedDescriptionKey: "Music planner (ace-lm) failed (exit \(lmRes.exitCode)): \(String(lmRes.output.suffix(500)))"]
+                    )
+                }
+
+                tracker.updateStage(id: taskID, stage: "Synthesizing 48 kHz stereo audio (ace-synth)")
+                let synthRes = try Self.runSubprocess(
+                    executable: synthURL,
+                    arguments: ["--models", modelsDir.path, "--request", "request0.json"],
+                    workingDirectory: work,
+                    extraEnv: env
+                )
+                let wavURL = work.appendingPathComponent("request00.wav")
+                guard synthRes.exitCode == 0, FileManager.default.fileExists(atPath: wavURL.path) else {
+                    throw NSError(
+                        domain: "BuiltInMCPServer",
+                        code: 500,
+                        userInfo: [NSLocalizedDescriptionKey: "Music synthesizer (ace-synth) failed (exit \(synthRes.exitCode)): \(String(synthRes.output.suffix(500)))"]
+                    )
+                }
+
+                var plannedLyrics = lyrics
+                if !instrumental,
+                   let pData = try? Data(contentsOf: work.appendingPathComponent("request0.json")),
+                   let pObj = try? JSONSerialization.jsonObject(with: pData) as? [String: Any],
+                   let generatedLyrics = pObj["lyrics"] as? String,
+                   !generatedLyrics.isEmpty {
+                    plannedLyrics = generatedLyrics
+                }
+
+                var finalData = try Data(contentsOf: wavURL)
+                var finalFormat = "wav"
+                var finalMime = "audio/wav"
+
+                if requestedFmt == "mp3", let ffmpeg = ffmpegURL {
+                    tracker.updateStage(id: taskID, stage: "Encoding MP3 (ffmpeg)")
+                    let mp3URL = work.appendingPathComponent("request00.mp3")
+                    let encRes = try Self.runSubprocess(
+                        executable: ffmpeg,
+                        arguments: ["-y", "-i", wavURL.path, "-vn", "-codec:a", "libmp3lame", "-q:a", "2", mp3URL.path],
+                        workingDirectory: work
+                    )
+                    if encRes.exitCode == 0, let mp3Bytes = try? Data(contentsOf: mp3URL), !mp3Bytes.isEmpty {
+                        finalData = mp3Bytes
+                        finalFormat = "mp3"
+                        finalMime = "audio/mpeg"
+                    }
+                }
+
+                let elapsed = max(1, Int(Date().timeIntervalSince(started).rounded()))
+                return (finalData, finalFormat, finalMime, instrumental ? "" : plannedLyrics, clampedDuration, elapsed, chosenGenerator)
+            }
+            tracker.finish(id: taskID, summary: "Done (\(res.4)s \(res.1.uppercased()), \(res.0.count) bytes)")
+            return res
+        } catch {
+            tracker.fail(id: taskID, error: error.localizedDescription)
+            throw error
+        }
+    }
+
+    private func handleAudioGenerations(fd: Int32, body: Data) async {
+        guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let rawPrompt = payload["prompt"] as? String else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Invalid JSON body or missing 'prompt' string."]
+            ])
+            return
+        }
+        let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Music prompt cannot be empty."]
+            ])
+            return
+        }
+
+        do {
+            let result = try await generateMusicOnHost(
+                prompt: prompt,
+                lyrics: (payload["lyrics"] as? String) ?? "",
+                instrumental: (payload["instrumental"] as? Bool) ?? false,
+                duration: payload["duration"] as? Int,
+                bpm: payload["bpm"] as? Int,
+                keyScale: (payload["key_scale"] as? String) ?? "",
+                language: (payload["vocal_language"] as? String) ?? "en",
+                format: (payload["format"] as? String) ?? "mp3"
+            )
+            sendJSON(fd: fd, object: [
+                "created": Int(Date().timeIntervalSince1970),
+                "model": result.modelName,
+                "format": result.format,
+                "mime_type": result.mimeType,
+                "duration": result.durationSeconds,
+                "seconds": result.elapsedSeconds,
+                "lyrics": result.lyrics,
+                "b64_audio": result.audioData.base64EncodedString()
+            ])
+        } catch {
+            let nsErr = error as NSError
+            let status = (nsErr.code == 404 || nsErr.code == 501) ? nsErr.code : 500
+            let statusText = status == 404 ? "Not Found" : (status == 501 ? "Not Implemented" : "Internal Server Error")
+            sendJSON(fd: fd, status: status, statusText: statusText, object: [
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
+    func generateVideoOnHost(
+        prompt: String,
+        duration: Int? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        fps: Int? = nil,
+        imageData: Data? = nil,
+        audioData: Data? = nil,
+        audioFormat: String = "mp3"
+    ) async throws -> (videoData: Data, width: Int, height: Int, durationSeconds: Int, elapsedSeconds: Int, hasAudio: Bool) {
+        guard let ffmpeg = findFFmpegBinary() else {
+            throw NSError(
+                domain: "BuiltInMCPServer",
+                code: 501,
+                userInfo: [NSLocalizedDescriptionKey: "ffmpeg is not installed on the MCP host. Install ffmpeg to enable video generation."]
+            )
+        }
+
+        let finalDuration = max(3, min(60, duration ?? 12))
+        let rawW = max(320, min(1920, width ?? 1280))
+        let rawH = max(240, min(1080, height ?? 720))
+        let finalW = (rawW / 2) * 2
+        let finalH = (rawH / 2) * 2
+        let finalFPS = max(15, min(30, fps ?? 24))
+        let totalFrames = finalDuration * finalFPS
+
+        // If no image was supplied, generate one with sd-cli when available!
+        var baseImageData = imageData
+        if baseImageData == nil, findSDCLIBinary() != nil, !availableImageModelURLs().isEmpty {
+            let generated = try await generateImageOnHost(
+                prompt: prompt,
+                negativePrompt: "blurry, low quality, text, watermark",
+                width: 512,
+                height: 320,
+                steps: 10,
+                cfgScale: 7.0,
+                requestedModel: nil
+            )
+            baseImageData = generated.pngData
+        }
+
+        let chosenImageData = baseImageData
+        let chosenAudioData = audioData
+        let cleanAudioExt = audioFormat.lowercased() == "wav" ? "wav" : "mp3"
+        let taskID = taskTracker.enqueue(kind: "video", label: "Video (\(finalW)x\(finalH), \(finalDuration)s MP4)", prompt: prompt)
+        let tracker = taskTracker
+
+        do {
+            let res: (Data, Int, Int, Int, Int, Bool) = try await imageGenGate.run {
+                let started = Date()
+                tracker.markRunning(id: taskID, stage: "Encoding H.264/AAC MP4 (ffmpeg)")
+                let work = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("zigvee-mcp-video-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: work) }
+
+                let outMP4 = work.appendingPathComponent("output.mp4")
+                var args: [String] = ["-y"]
+
+                if let imgBytes = chosenImageData, !imgBytes.isEmpty {
+                    let frameURL = work.appendingPathComponent("frame.png")
+                    try imgBytes.write(to: frameURL)
+                    args.append(contentsOf: ["-loop", "1", "-i", frameURL.path])
+                } else {
+                    // Procedural animated Zigvee dark-indigo visual fallback when no image or sd-cli is present
+                    args.append(contentsOf: [
+                        "-f", "lavfi",
+                        "-i", "color=c=#0f172a:s=\(finalW)x\(finalH):r=\(finalFPS):d=\(finalDuration)"
+                    ])
+                }
+
+                var hasAudio = false
+                if let audBytes = chosenAudioData, !audBytes.isEmpty {
+                    let audioURL = work.appendingPathComponent("soundtrack.\(cleanAudioExt)")
+                    try audBytes.write(to: audioURL)
+                    args.append(contentsOf: ["-i", audioURL.path])
+                    hasAudio = true
+                }
+
+                if chosenImageData != nil {
+                    // Smooth Ken Burns zoom-in with aspect-preserving cover crop
+                    let zoomFilter = "scale=\(finalW * 2):\(finalH * 2):force_original_aspect_ratio=increase,crop=\(finalW * 2):\(finalH * 2),zoompan=z='min(zoom+0.0007,1.18)':d=\(totalFrames):x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=\(finalW)x\(finalH):fps=\(finalFPS),format=yuv420p"
+                    args.append(contentsOf: ["-vf", zoomFilter])
+                } else {
+                    args.append(contentsOf: ["-vf", "format=yuv420p"])
+                }
+
+                args.append(contentsOf: [
+                    "-t", "\(finalDuration)",
+                    "-c:v", "libx264",
+                    "-preset", "fast",
+                    "-crf", "22",
+                    "-pix_fmt", "yuv420p"
+                ])
+
+                if hasAudio {
+                    args.append(contentsOf: ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k", "-shortest"])
+                } else {
+                    args.append("-an")
+                }
+
+                args.append(contentsOf: ["-movflags", "+faststart", outMP4.path])
+
+                let res = try Self.runSubprocess(executable: ffmpeg, arguments: args, workingDirectory: work)
+                guard res.exitCode == 0, FileManager.default.fileExists(atPath: outMP4.path) else {
+                    throw NSError(
+                        domain: "BuiltInMCPServer",
+                        code: 500,
+                        userInfo: [NSLocalizedDescriptionKey: "Video generation (ffmpeg) failed (exit \(res.exitCode)): \(String(res.output.suffix(500)))"]
+                    )
+                }
+
+                let mp4Data = try Data(contentsOf: outMP4)
+                let elapsed = max(1, Int(Date().timeIntervalSince(started).rounded()))
+                return (mp4Data, finalW, finalH, finalDuration, elapsed, hasAudio)
+            }
+            tracker.finish(id: taskID, summary: "Done (\(res.1)x\(res.2) \(res.3)s MP4, \(res.0.count) bytes)")
+            return res
+        } catch {
+            tracker.fail(id: taskID, error: error.localizedDescription)
+            throw error
+        }
+    }
+
+    private func handleVideoGenerations(fd: Int32, body: Data) async {
+        guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let rawPrompt = payload["prompt"] as? String else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Invalid JSON body or missing 'prompt' string."]
+            ])
+            return
+        }
+        let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Video prompt cannot be empty."]
+            ])
+            return
+        }
+
+        let imgData = (payload["image_base64"] as? String).flatMap { Data(base64Encoded: $0) }
+        let audData = (payload["audio_base64"] as? String).flatMap { Data(base64Encoded: $0) }
+
+        do {
+            let result = try await generateVideoOnHost(
+                prompt: prompt,
+                duration: payload["duration"] as? Int,
+                width: payload["width"] as? Int,
+                height: payload["height"] as? Int,
+                fps: payload["fps"] as? Int,
+                imageData: imgData,
+                audioData: audData,
+                audioFormat: (payload["audio_format"] as? String) ?? "mp3"
+            )
+            sendJSON(fd: fd, object: [
+                "created": Int(Date().timeIntervalSince1970),
+                "format": "mp4",
+                "mime_type": "video/mp4",
+                "width": result.width,
+                "height": result.height,
+                "duration": result.durationSeconds,
+                "seconds": result.elapsedSeconds,
+                "has_audio": result.hasAudio,
+                "b64_video": result.videoData.base64EncodedString()
             ])
         } catch {
             let nsErr = error as NSError
@@ -1479,16 +2297,21 @@ final class BuiltInMCPServer: @unchecked Sendable {
             "backends": [
                 "in_process_model": activeEngineName,
                 "upstream_url": config.upstreamBaseURL?.absoluteString ?? "",
-                "image_generation_available": imgReady
+                "image_generation_available": imgReady,
+                "music_generation_available": availableMusicCapabilities().available,
+                "video_generation_available": findFFmpegBinary() != nil
             ],
             "models": models,
             "image_models": imgModels.map(\.lastPathComponent),
+            "music_models": availableMusicCapabilities().models,
             "tools": Self.builtInToolSpecs.compactMap { $0["name"] as? String },
+            "tasks": taskTracker.snapshot(),
             "endpoints": [
                 "landing_page": "/",
                 "health": "/health",
                 "openapi": "/api/v1/openapi.json",
                 "status": "/api/v1/status",
+                "tasks": "/api/v1/tasks",
                 "models": "/api/v1/models",
                 "tools": "/api/v1/tools",
                 "invoke_tool": "/api/v1/tools/{name}",
@@ -1496,7 +2319,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "mcp_jsonrpc": "/mcp",
                 "openai_models": "/v1/models",
                 "openai_chat": "/v1/chat/completions",
-                "openai_images": "/v1/images/generations"
+                "openai_images": "/v1/images/generations",
+                "audio_generations": "/v1/audio/generations",
+                "video_generations": "/v1/videos/generations"
             ]
         ])
     }
@@ -1552,6 +2377,89 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     "height": result.height,
                     "mime_type": "image/png",
                     "image_base64": result.pngData.base64EncodedString()
+                ])
+            } catch {
+                sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
+                    "tool": toolName,
+                    "ok": false,
+                    "error": ["message": error.localizedDescription]
+                ])
+            }
+            return
+        }
+
+        if toolName == "generate_music" {
+            let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty else {
+                sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                    "error": ["message": "Missing required 'prompt' field."]
+                ])
+                return
+            }
+            do {
+                let result = try await generateMusicOnHost(
+                    prompt: prompt,
+                    lyrics: (args["lyrics"] as? String) ?? "",
+                    instrumental: (args["instrumental"] as? Bool) ?? false,
+                    duration: args["duration"] as? Int,
+                    bpm: args["bpm"] as? Int,
+                    keyScale: (args["key_scale"] as? String) ?? "",
+                    language: (args["vocal_language"] as? String) ?? "en",
+                    format: (args["format"] as? String) ?? "mp3"
+                )
+                sendJSON(fd: fd, object: [
+                    "tool": toolName,
+                    "ok": true,
+                    "model": result.modelName,
+                    "format": result.format,
+                    "mime_type": result.mimeType,
+                    "duration": result.durationSeconds,
+                    "seconds": result.elapsedSeconds,
+                    "lyrics": result.lyrics,
+                    "b64_audio": result.audioData.base64EncodedString()
+                ])
+            } catch {
+                sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
+                    "tool": toolName,
+                    "ok": false,
+                    "error": ["message": error.localizedDescription]
+                ])
+            }
+            return
+        }
+
+        if toolName == "generate_video" {
+            let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty else {
+                sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                    "error": ["message": "Missing required 'prompt' field."]
+                ])
+                return
+            }
+            let imgData = (args["image_base64"] as? String).flatMap { Data(base64Encoded: $0) }
+            let audData = (args["audio_base64"] as? String).flatMap { Data(base64Encoded: $0) }
+            do {
+                let result = try await generateVideoOnHost(
+                    prompt: prompt,
+                    duration: args["duration"] as? Int,
+                    width: args["width"] as? Int,
+                    height: args["height"] as? Int,
+                    fps: args["fps"] as? Int,
+                    imageData: imgData,
+                    audioData: audData,
+                    audioFormat: (args["audio_format"] as? String) ?? "mp3"
+                )
+                sendJSON(fd: fd, object: [
+                    "tool": toolName,
+                    "ok": true,
+                    "format": "mp4",
+                    "mime_type": "video/mp4",
+                    "width": result.width,
+                    "height": result.height,
+                    "duration": result.durationSeconds,
+                    "seconds": result.elapsedSeconds,
+                    "has_audio": result.hasAudio,
+                    "b64_video": result.videoData.base64EncodedString()
                 ])
             } catch {
                 sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
@@ -1635,6 +2543,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             "paths": [
                 "/health": ["get": ["summary": "Unauthenticated server health and model readiness"]],
                 "/api/v1/status": ["get": ["summary": "Detailed host, model, tool, and endpoint status"]],
+                "/api/v1/tasks": ["get": ["summary": "Live task queue (running, queued, and recent MCP jobs)"]],
                 "/api/v1/models": ["get": ["summary": "List available chat and image generation models"]],
                 "/api/v1/tools": ["get": ["summary": "List MCP tools and JSON schemas"]],
                 "/api/v1/tools/{name}": ["post": ["summary": "Invoke a built-in MCP tool via plain JSON REST"]],
@@ -1647,7 +2556,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "/mcp": ["post": ["summary": "MCP JSON-RPC 2.0 endpoint (initialize, tools/list, tools/call, sampling/createMessage)"]],
                 "/v1/models": ["get": ["summary": "OpenAI-compatible models list"]],
                 "/v1/chat/completions": ["post": ["summary": "OpenAI-compatible chat completions (streaming SSE and non-streaming)"]],
-                "/v1/images/generations": ["post": ["summary": "OpenAI-compatible image generation (base64 PNG)"]]
+                "/v1/images/generations": ["post": ["summary": "OpenAI-compatible image generation (base64 PNG)"]],
+                "/v1/audio/generations": ["post": ["summary": "Generate an AI song (.mp3 or .wav) on the MCP host"]],
+                "/v1/videos/generations": ["post": ["summary": "Generate an H.264/AAC .mp4 video on the MCP host"]]
             ]
         ]
     }
@@ -1823,12 +2734,29 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 <div class="tag-list" id="chat-models"><span class="sub">Loading…</span></div>
               </div>
               <div class="card">
-                <h2>Image Generation</h2>
+                <h2>Image &amp; Media Backends</h2>
                 <div class="tag-list" id="image-models"><span class="sub">Loading…</span></div>
               </div>
               <div class="card">
                 <h2>MCP Tools</h2>
                 <div class="tag-list" id="tool-tags"><span class="sub">Loading…</span></div>
+              </div>
+            </section>
+
+            <section class="card" style="margin-bottom:1.25rem;">
+              <h2>
+                <span>Live Task Queue <span class="pill" id="queue-count-pill" style="margin-left:0.4rem;">Idle</span></span>
+                <span class="sub"><code>GET /api/v1/tasks</code> · auto-updates every 3s</span>
+              </h2>
+              <div style="overflow-x:auto;">
+                <table>
+                  <thead>
+                    <tr><th>Status</th><th>Job</th><th>Stage</th><th>Prompt</th><th>Elapsed</th></tr>
+                  </thead>
+                  <tbody id="task-queue-body">
+                    <tr><td colspan="5" style="color:var(--muted);">No active or recent tasks yet.</td></tr>
+                  </tbody>
+                </table>
               </div>
             </section>
 
@@ -1933,6 +2861,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             const ENDPOINTS = [
               ["GET", "/health", "Unauthenticated health check, model list, and image capability", `curl -s ${origin}/health`],
               ["GET", "/api/v1/status", "Detailed host metrics, uptime, backends, models, and tools", `curl -s ${origin}/api/v1/status`],
+              ["GET", "/api/v1/tasks", "Live task queue (running, queued, and recent MCP jobs)", `curl -s ${origin}/api/v1/tasks`],
               ["GET", "/api/v1/models", "List chat models and local image generation models", `curl -s ${origin}/api/v1/models`],
               ["GET", "/api/v1/tools", "List MCP tools with JSON input schemas", `curl -s ${origin}/api/v1/tools`],
               ["POST", "/api/v1/tools/{name}", "Invoke any built-in MCP tool via plain JSON REST", `curl -s -X POST ${origin}/api/v1/tools/system_info -H "Content-Type: application/json" -d '{}'`],
@@ -1943,7 +2872,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
               ["POST", "/mcp", "Streamable-HTTP MCP JSON-RPC 2.0 (initialize, tools/list, tools/call)", `curl -s -X POST ${origin}/mcp -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`],
               ["GET", "/v1/models", "OpenAI-compatible model catalog", `curl -s ${origin}/v1/models`],
               ["POST", "/v1/chat/completions", "OpenAI-compatible chat completions (streaming SSE & JSON)", `curl -s -X POST ${origin}/v1/chat/completions -H "Content-Type: application/json" -d '{"model":"default","messages":[{"role":"user","content":"Hello"}],"stream":false}'`],
-              ["POST", "/v1/images/generations", "OpenAI-compatible image generation (returns base64 PNG)", `curl -s -X POST ${origin}/v1/images/generations -H "Content-Type: application/json" -d '{"prompt":"a calm alpine lake at sunrise","size":"512x512"}'`]
+              ["POST", "/v1/images/generations", "OpenAI-compatible image generation (returns base64 PNG)", `curl -s -X POST ${origin}/v1/images/generations -H "Content-Type: application/json" -d '{"prompt":"a calm alpine lake at sunrise","size":"512x512"}'`],
+              ["POST", "/v1/audio/generations", "Generate an AI song (.mp3 or .wav) on the MCP host", `curl -s -X POST ${origin}/v1/audio/generations -H "Content-Type: application/json" -d '{"prompt":"upbeat synthwave anthem","duration":30,"format":"mp3"}'`],
+              ["POST", "/v1/videos/generations", "Generate an H.264/AAC .mp4 video (optional image + soundtrack)", `curl -s -X POST ${origin}/v1/videos/generations -H "Content-Type: application/json" -d '{"prompt":"futuristic neon city at dusk","duration":10}'`]
             ];
 
             const epBody = document.getElementById("endpoints-body");
@@ -1990,7 +2921,13 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 document.getElementById("health-label").textContent = health.status === "ok" ? "Online" : "Degraded";
                 renderTags("chat-models", health.models || [], "No chat models loaded");
                 const imgInfo = health.image_generation || {};
-                renderTags("image-models", imgInfo.available ? (imgInfo.models || []) : [], "Not configured");
+                const musicInfo = health.music_generation || {};
+                const videoInfo = health.video_generation || {};
+                const mediaTags = [];
+                if (imgInfo.available) (imgInfo.models || []).forEach((m) => mediaTags.push("Image: " + m));
+                if (musicInfo.available) mediaTags.push("Music: ready (" + (musicInfo.models || []).length + " parts)");
+                if (videoInfo.available) mediaTags.push("Video: H.264/AAC");
+                renderTags("image-models", mediaTags, "Not configured");
 
                 const sel = document.getElementById("chat-model");
                 const prev = sel.value;
@@ -2025,11 +2962,68 @@ final class BuiltInMCPServer: @unchecked Sendable {
                   toolSel.appendChild(opt);
                 });
                 if (prevTool && (st.tools || []).includes(prevTool)) toolSel.value = prevTool;
+                if (st.tasks) renderTasks(st.tasks);
               } catch (err) {
                 document.getElementById("health-label").textContent = "Error";
                 document.getElementById("host-meta").textContent = String(err);
               }
             }
+
+            function fmtElapsed(sec) {
+              const s = Math.max(0, Number(sec) || 0);
+              if (s < 60) return s + "s";
+              const m = Math.floor(s / 60);
+              return m + "m " + (s % 60) + "s";
+            }
+
+            function renderTasks(q) {
+              const body = document.getElementById("task-queue-body");
+              const pill = document.getElementById("queue-count-pill");
+              const active = q.active || [];
+              const queued = q.queued || [];
+              const recent = q.recent || [];
+              if (active.length > 0 || queued.length > 0) {
+                pill.textContent = `${active.length} running · ${queued.length} queued`;
+                pill.style.borderColor = "var(--border-hi)";
+                pill.style.color = "var(--accent)";
+              } else {
+                pill.textContent = recent.length ? `Idle · ${recent.length} recent` : "Idle";
+                pill.style.borderColor = "var(--border)";
+                pill.style.color = "var(--muted)";
+              }
+              const all = [...active, ...queued, ...recent];
+              body.innerHTML = "";
+              if (all.length === 0) {
+                body.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No active or recent tasks yet.</td></tr>';
+                return;
+              }
+              all.forEach((t) => {
+                const tr = document.createElement("tr");
+                const cls = t.status === "running" ? "m-post" : (t.status === "completed" ? "m-get" : "");
+                const color = t.status === "failed" ? "color:var(--err);" : (t.status === "queued" ? "color:var(--warn);" : "");
+                const td1 = document.createElement("td");
+                td1.innerHTML = `<span class="method ${cls}" style="${color}">${String(t.status || "").toUpperCase()}</span>`;
+                const td2 = document.createElement("td");
+                td2.innerHTML = `<strong>${t.label || t.kind || ""}</strong>`;
+                const td3 = document.createElement("td");
+                td3.textContent = t.error ? `${t.stage}: ${t.error}` : (t.stage || "");
+                const td4 = document.createElement("td");
+                td4.style.color = "var(--muted)";
+                td4.textContent = t.prompt || "";
+                const td5 = document.createElement("td");
+                td5.innerHTML = `<code>${fmtElapsed(t.elapsed_seconds)}</code>`;
+                tr.append(td1, td2, td3, td4, td5);
+                body.appendChild(tr);
+              });
+            }
+
+            async function pollTasks() {
+              try {
+                const res = await fetch("/api/v1/tasks", { headers: authHeaders() });
+                if (res.ok) renderTasks(await res.json());
+              } catch {}
+            }
+            setInterval(pollTasks, 3000);
 
             async function runTool(name, argsText) {
               const out = document.getElementById("tool-output");

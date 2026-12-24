@@ -705,7 +705,7 @@ function openSettings() {
     ? `Found at ${state.claudeCli.path} — pick "Claude (claude CLI)" in the provider list.`
     : "Not installed on this PC. Install Claude Code (the claude CLI) and sign in to use it as a chat provider.";
   $("setDataDir").style.whiteSpace = "pre-wrap";
-  $("aboutLine").textContent = `${state.info.app} ${state.info.version} for ${state.info.platform === "windows" ? "Windows" : state.info.platform} — local-first AI. Brandon McClain.`;
+  $("aboutLine").textContent = `${state.info.app} ${state.info.version} for ${state.info.platform === "windows" ? "Windows" : state.info.platform} — Copyright © 2026 Zigvee LLC (Brandon McClain · m3573rn3rd@gmail.com · zigvee.com).`;
   $("settingsModal").showModal();
 }
 async function saveServerSettings() {
