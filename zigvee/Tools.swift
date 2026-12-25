@@ -11,7 +11,7 @@ enum LocalTools {
     static let maxToolRounds = 10
     static let maxOutputChars = 8000
     static let memoryToolNames: Set<String> = [
-        "save_memory", "read_memory", "list_memories", "forget_memory"
+        "save_memory", "read_memory", "list_memories", "forget_memory", "search_knowledge"
     ]
 
     static let systemAddendum = """
@@ -193,6 +193,32 @@ enum LocalTools {
         [
             "type": "function",
             "function": [
+                "name": "search_knowledge",
+                "description": "Search Zigvee's local SQLite FTS5 RAG knowledge base (past conversations, Markdown memory notes, and indexed workspace files) for relevant facts and citations.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "query": [
+                            "type": "string",
+                            "description": "Keywords or natural language question to search across zigvee.db."
+                        ],
+                        "source_type": [
+                            "type": "string",
+                            "enum": ["all", "memory", "chat", "file"],
+                            "description": "Optional filter: 'memory', 'chat', 'file', or 'all' (default)."
+                        ],
+                        "limit": [
+                            "type": "integer",
+                            "description": "Maximum number of matching chunks to return (default 5, max 12)."
+                        ]
+                    ],
+                    "required": ["query"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
                 "name": "generate_image",
                 "description": "Generate an AI image using Nano Banana 3 (cloud), Local Metal Diffusion (offline), or a connected MCP Server, and save it to the Media Manager library (~/Documents/Zigvee/media/).",
                 "parameters": [
@@ -298,6 +324,9 @@ enum LocalTools {
             let topic = (args["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "MEMORY.md"
             let query = (args["query"] as? String) ?? ""
             lines.append("  file: \(ANSI.style(ANSI.bold, topic))  remove matching: \"\(query)\"")
+        case "search_knowledge":
+            let query = (args["query"] as? String) ?? ""
+            lines.append("  query: \(ANSI.style(ANSI.bold, String(query.prefix(160))))")
         case "generate_image":
             let prompt = (args["prompt"] as? String) ?? ""
             let ratio = (args["aspect_ratio"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "1:1"
@@ -371,6 +400,8 @@ enum LocalTools {
             return listMemories(store: memoryStore)
         case "forget_memory":
             return forgetMemory(args: args, store: memoryStore)
+        case "search_knowledge":
+            return searchKnowledge(args: args, store: memoryStore)
         case "generate_image":
             return (
                 jsonString(["error": "generate_image is handled natively inside Zigvee.app (Media Manager)."]),
@@ -628,5 +659,26 @@ enum LocalTools {
         } catch {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
         }
+    }
+
+    private static func searchKnowledge(args: [String: Any], store: MemoryStore) -> (String, String) {
+        let query = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return (jsonString(["error": "Query cannot be empty."]), "empty search query")
+        }
+        let rawSource = (args["source_type"] as? String)?.lowercased()
+        let sourceFilter: String? = (rawSource == nil || rawSource == "all" || rawSource == "") ? nil : rawSource
+        let limit = max(1, min(12, (args["limit"] as? Int) ?? 5))
+        guard let db = try? ZigveeDatabase.shared(at: store.databaseURL) else {
+            return (jsonString(["error": "Could not open zigvee.db"]), "database unavailable")
+        }
+        _ = try? LocalRAG.syncDatabaseSources(database: db)
+        let hits = LocalRAG.search(query: query, database: db, sourceType: sourceFilter, limit: limit)
+        let payload: [String: Any] = [
+            "query": query,
+            "count": hits.count,
+            "hits": hits.map { $0.toJSON() }
+        ]
+        return (jsonString(payload), "found \(hits.count) knowledge hit(s) in zigvee.db")
     }
 }

@@ -67,6 +67,14 @@ struct CLIOptions: Equatable {
     var guiPort: UInt16 = 0
     var guiRoot: URL? = nil
     var guiNoOpen: Bool = false
+    var inspectModelPath: URL? = nil
+    var optimizeModelPath: URL? = nil
+    var quantizeFormat: String = "q8_0"
+    var pruneRatio: Float = 0.0
+    var benchmarkModelPath: URL? = nil
+    var showBenchmarkHistory: Bool = false
+    var ragIndexPath: URL? = nil
+    var ragSearchQuery: String? = nil
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -241,6 +249,26 @@ struct CLIOptions: Equatable {
                 opts.guiRoot = expandPath(try requireValue(arg))
             case "--gui-no-open":
                 opts.guiNoOpen = true
+            case "--inspect-model":
+                opts.inspectModelPath = expandPath(try requireValue(arg))
+            case "--optimize-model":
+                opts.optimizeModelPath = expandPath(try requireValue(arg))
+            case "--quantize":
+                opts.quantizeFormat = try requireValue(arg).lowercased()
+            case "--prune":
+                let val = try requireValue(arg)
+                guard let f = Float(val), f >= 0.0, f <= 0.5 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --prune ratio (must be 0.0 to 0.5): \(val)"])
+                }
+                opts.pruneRatio = f
+            case "--benchmark-model":
+                opts.benchmarkModelPath = expandPath(try requireValue(arg))
+            case "--benchmark-history":
+                opts.showBenchmarkHistory = true
+            case "--rag-index":
+                opts.ragIndexPath = expandPath(try requireValue(arg))
+            case "--rag-search":
+                opts.ragSearchQuery = try requireValue(arg)
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts

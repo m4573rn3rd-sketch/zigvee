@@ -222,6 +222,62 @@ final class ZigveeDatabase: @unchecked Sendable {
             started_at TEXT NOT NULL DEFAULT '',
             finished_at TEXT NOT NULL DEFAULT ''
         );
+
+        CREATE TABLE IF NOT EXISTS model_benchmarks (
+            id TEXT PRIMARY KEY,
+            model_name TEXT NOT NULL,
+            model_path TEXT NOT NULL,
+            quant_type TEXT NOT NULL DEFAULT '',
+            file_size_bytes INTEGER NOT NULL DEFAULT 0,
+            ctx_size INTEGER NOT NULL DEFAULT 4096,
+            prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            generated_tokens INTEGER NOT NULL DEFAULT 0,
+            prompt_tps REAL NOT NULL DEFAULT 0,
+            gen_tps REAL NOT NULL DEFAULT 0,
+            ttft_ms REAL NOT NULL DEFAULT 0,
+            elapsed_seconds REAL NOT NULL DEFAULT 0,
+            host_platform TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_model_benchmarks_created ON model_benchmarks(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS rag_documents (
+            id TEXT PRIMARY KEY,
+            source_type TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            path TEXT NOT NULL DEFAULT '',
+            content_hash TEXT NOT NULL DEFAULT '',
+            chunk_count INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rag_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            path TEXT NOT NULL DEFAULT '',
+            chunk_index INTEGER NOT NULL DEFAULT 0,
+            content TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc ON rag_chunks(doc_id);
+        """)
+        // Enable SQLite FTS5 virtual table for instant BM25 full-text RAG search (graceful if unavailable)
+        try? execRaw("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS rag_fts USING fts5(
+            doc_id UNINDEXED,
+            source_type UNINDEXED,
+            source_id UNINDEXED,
+            title,
+            path UNINDEXED,
+            content,
+            tokenize='porter unicode61'
+        );
         """)
     }
 
@@ -1032,6 +1088,305 @@ final class ZigveeDatabase: @unchecked Sendable {
             let fin = colString(stmt, 9)
             if !fin.isEmpty { row["finished_at"] = fin }
             out.append(row)
+        }
+        return out
+    }
+
+    // MARK: - Model Optimizer Benchmarks
+
+    func insertModelBenchmark(_ record: ModelBenchmarkRecord) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT OR REPLACE INTO model_benchmarks
+        (id, model_name, model_path, quant_type, file_size_bytes, ctx_size, prompt_tokens, generated_tokens,
+         prompt_tps, gen_tps, ttft_ms, elapsed_seconds, host_platform, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, record.id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, record.modelName, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, record.modelPath, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, record.quantType, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int64(stmt, 5, record.fileSizeBytes)
+        sqlite3_bind_int(stmt, 6, Int32(record.ctxSize))
+        sqlite3_bind_int(stmt, 7, Int32(record.promptTokens))
+        sqlite3_bind_int(stmt, 8, Int32(record.generatedTokens))
+        sqlite3_bind_double(stmt, 9, record.promptTokPerSec)
+        sqlite3_bind_double(stmt, 10, record.genTokPerSec)
+        sqlite3_bind_double(stmt, 11, record.ttftMs)
+        sqlite3_bind_double(stmt, 12, record.elapsedSeconds)
+        sqlite3_bind_text(stmt, 13, record.hostPlatform, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 14, record.createdAt, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listModelBenchmarks(limit: Int = 50) -> [ModelBenchmarkRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = """
+        SELECT id, model_name, model_path, quant_type, file_size_bytes, ctx_size, prompt_tokens, generated_tokens,
+               prompt_tps, gen_tps, ttft_ms, elapsed_seconds, host_platform, created_at
+        FROM model_benchmarks ORDER BY created_at DESC LIMIT ?
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var out: [ModelBenchmarkRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(ModelBenchmarkRecord(
+                id: colString(stmt, 0),
+                modelName: colString(stmt, 1),
+                modelPath: colString(stmt, 2),
+                quantType: colString(stmt, 3),
+                fileSizeBytes: sqlite3_column_int64(stmt, 4),
+                ctxSize: Int(sqlite3_column_int(stmt, 5)),
+                promptTokens: Int(sqlite3_column_int(stmt, 6)),
+                generatedTokens: Int(sqlite3_column_int(stmt, 7)),
+                promptTokPerSec: sqlite3_column_double(stmt, 8),
+                genTokPerSec: sqlite3_column_double(stmt, 9),
+                ttftMs: sqlite3_column_double(stmt, 10),
+                elapsedSeconds: sqlite3_column_double(stmt, 11),
+                hostPlatform: colString(stmt, 12),
+                createdAt: colString(stmt, 13)
+            ))
+        }
+        return out
+    }
+
+    // MARK: - SQLite FTS5 + Local RAG Index
+
+    func upsertRAGDocument(
+        docId: String,
+        sourceType: String,
+        sourceId: String,
+        title: String,
+        path: String,
+        contentHash: String,
+        chunks: [String]
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let now = isoNow()
+        try execRaw("BEGIN IMMEDIATE;")
+        do {
+            // Remove previous chunks for this docId
+            for delSQL in ["DELETE FROM rag_chunks WHERE doc_id = ?", "DELETE FROM rag_fts WHERE doc_id = ?"] {
+                var delStmt: OpaquePointer?
+                if sqlite3_prepare_v2(handle, delSQL, -1, &delStmt, nil) == SQLITE_OK {
+                    defer { sqlite3_finalize(delStmt) }
+                    sqlite3_bind_text(delStmt, 1, docId, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    _ = sqlite3_step(delStmt)
+                }
+            }
+
+            // Upsert document record
+            let docSQL = """
+            INSERT OR REPLACE INTO rag_documents (id, source_type, source_id, title, path, content_hash, chunk_count, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            var docStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, docSQL, -1, &docStmt, nil) == SQLITE_OK else {
+                throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+            }
+            defer { sqlite3_finalize(docStmt) }
+            sqlite3_bind_text(docStmt, 1, docId, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_text(docStmt, 2, sourceType, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_text(docStmt, 3, sourceId, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_text(docStmt, 4, title, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_text(docStmt, 5, path, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_text(docStmt, 6, contentHash, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_int(docStmt, 7, Int32(chunks.count))
+            sqlite3_bind_text(docStmt, 8, now, -1, ZIGVEE_SQLITE_TRANSIENT)
+            guard sqlite3_step(docStmt) == SQLITE_DONE else {
+                throw ZigveeDatabaseError.stepFailed(lastError(handle))
+            }
+
+            // Insert chunks into rag_chunks and rag_fts
+            let chunkSQL = "INSERT INTO rag_chunks (doc_id, source_type, source_id, title, path, chunk_index, content, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            var chunkStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, chunkSQL, -1, &chunkStmt, nil) == SQLITE_OK else {
+                throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+            }
+            defer { sqlite3_finalize(chunkStmt) }
+
+            var ftsStmt: OpaquePointer?
+            let hasFTS = sqlite3_prepare_v2(handle, "INSERT INTO rag_fts (doc_id, source_type, source_id, title, path, content) VALUES (?, ?, ?, ?, ?, ?)", -1, &ftsStmt, nil) == SQLITE_OK
+            defer { if let ftsStmt { sqlite3_finalize(ftsStmt) } }
+
+            for (idx, chunk) in chunks.enumerated() {
+                sqlite3_reset(chunkStmt)
+                sqlite3_clear_bindings(chunkStmt)
+                sqlite3_bind_text(chunkStmt, 1, docId, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(chunkStmt, 2, sourceType, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(chunkStmt, 3, sourceId, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(chunkStmt, 4, title, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(chunkStmt, 5, path, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_int(chunkStmt, 6, Int32(idx))
+                sqlite3_bind_text(chunkStmt, 7, chunk, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(chunkStmt, 8, now, -1, ZIGVEE_SQLITE_TRANSIENT)
+                guard sqlite3_step(chunkStmt) == SQLITE_DONE else {
+                    throw ZigveeDatabaseError.stepFailed(lastError(handle))
+                }
+
+                if hasFTS, let ftsStmt {
+                    sqlite3_reset(ftsStmt)
+                    sqlite3_clear_bindings(ftsStmt)
+                    sqlite3_bind_text(ftsStmt, 1, docId, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    sqlite3_bind_text(ftsStmt, 2, sourceType, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    sqlite3_bind_text(ftsStmt, 3, sourceId, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    sqlite3_bind_text(ftsStmt, 4, title, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    sqlite3_bind_text(ftsStmt, 5, path, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    sqlite3_bind_text(ftsStmt, 6, chunk, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    _ = sqlite3_step(ftsStmt)
+                }
+            }
+            try execRaw("COMMIT;")
+        } catch {
+            try? execRaw("ROLLBACK;")
+            throw error
+        }
+    }
+
+    func deleteRAGDocument(docId: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        try execRaw("BEGIN IMMEDIATE;")
+        do {
+            for sql in [
+                "DELETE FROM rag_documents WHERE id = ?",
+                "DELETE FROM rag_chunks WHERE doc_id = ?",
+                "DELETE FROM rag_fts WHERE doc_id = ?"
+            ] {
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK {
+                    defer { sqlite3_finalize(stmt) }
+                    sqlite3_bind_text(stmt, 1, docId, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    _ = sqlite3_step(stmt)
+                }
+            }
+            try execRaw("COMMIT;")
+        } catch {
+            try? execRaw("ROLLBACK;")
+            throw error
+        }
+    }
+
+    func ragStats() -> (documents: Int, chunks: Int, fts5Available: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return (0, 0, false) }
+        func count(_ sql: String) -> Int {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return 0 }
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+            return Int(sqlite3_column_int64(stmt, 0))
+        }
+        var ftsCheck: OpaquePointer?
+        let hasFTS = sqlite3_prepare_v2(handle, "SELECT count(*) FROM rag_fts", -1, &ftsCheck, nil) == SQLITE_OK
+        if let ftsCheck { sqlite3_finalize(ftsCheck) }
+        return (count("SELECT count(*) FROM rag_documents"), count("SELECT count(*) FROM rag_chunks"), hasFTS)
+    }
+
+    func searchRAGFTS(ftsQuery: String, fallbackTerms: [String], sourceType: String? = nil, limit: Int = 8) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        var out: [[String: Any]] = []
+
+        // 1. Primary path: SQLite FTS5 BM25 ranked search with highlighted snippet
+        if !ftsQuery.isEmpty {
+            let sql: String
+            if sourceType != nil {
+                sql = """
+                SELECT doc_id, source_type, source_id, title, path,
+                       snippet(rag_fts, 5, '«', '»', '…', 28) AS snip,
+                       content, bm25(rag_fts) AS rank
+                FROM rag_fts
+                WHERE rag_fts MATCH ? AND source_type = ?
+                ORDER BY rank ASC
+                LIMIT ?
+                """
+            } else {
+                sql = """
+                SELECT doc_id, source_type, source_id, title, path,
+                       snippet(rag_fts, 5, '«', '»', '…', 28) AS snip,
+                       content, bm25(rag_fts) AS rank
+                FROM rag_fts
+                WHERE rag_fts MATCH ?
+                ORDER BY rank ASC
+                LIMIT ?
+                """
+            }
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_text(stmt, 1, ftsQuery, -1, ZIGVEE_SQLITE_TRANSIENT)
+                if let sourceType {
+                    sqlite3_bind_text(stmt, 2, sourceType, -1, ZIGVEE_SQLITE_TRANSIENT)
+                    sqlite3_bind_int(stmt, 3, Int32(max(1, limit)))
+                } else {
+                    sqlite3_bind_int(stmt, 2, Int32(max(1, limit)))
+                }
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    out.append([
+                        "docId": colString(stmt, 0),
+                        "sourceType": colString(stmt, 1),
+                        "sourceId": colString(stmt, 2),
+                        "title": colString(stmt, 3),
+                        "path": colString(stmt, 4),
+                        "snippet": colString(stmt, 5),
+                        "content": colString(stmt, 6),
+                        "score": -sqlite3_column_double(stmt, 7),
+                        "engine": "fts5"
+                    ])
+                }
+                if !out.isEmpty { return out }
+            }
+        }
+
+        // 2. Fallback LIKE search (if FTS5 wasn't compiled in or query had special symbols)
+        guard let firstTerm = fallbackTerms.first, !firstTerm.isEmpty else { return [] }
+        let pattern = "%\(firstTerm)%"
+        let likeSQL = sourceType != nil
+            ? "SELECT doc_id, source_type, source_id, title, path, content FROM rag_chunks WHERE (content LIKE ? COLLATE NOCASE OR title LIKE ? COLLATE NOCASE) AND source_type = ? ORDER BY updated_at DESC LIMIT ?"
+            : "SELECT doc_id, source_type, source_id, title, path, content FROM rag_chunks WHERE (content LIKE ? COLLATE NOCASE OR title LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, likeSQL, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, pattern, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, pattern, -1, ZIGVEE_SQLITE_TRANSIENT)
+        if let sourceType {
+            sqlite3_bind_text(stmt, 3, sourceType, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 4, Int32(max(1, limit)))
+        } else {
+            sqlite3_bind_int(stmt, 3, Int32(max(1, limit)))
+        }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let content = colString(stmt, 5)
+            out.append([
+                "docId": colString(stmt, 0),
+                "sourceType": colString(stmt, 1),
+                "sourceId": colString(stmt, 2),
+                "title": colString(stmt, 3),
+                "path": colString(stmt, 4),
+                "snippet": String(content.prefix(240)),
+                "content": content,
+                "score": 1.0,
+                "engine": "like"
+            ])
         }
         return out
     }

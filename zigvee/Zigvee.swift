@@ -159,6 +159,114 @@ struct LocalAI {
             return
         }
 
+        if let inspectURL = options.inspectModelPath {
+            do {
+                let r = try GGUFInspector.inspect(url: inspectURL)
+                let sizeMB = String(format: "%.1f MB", Double(r.fileSizeBytes) / (1024.0 * 1024.0))
+                let estRAM = String(format: "%.2f GB", Double(r.estimatedTotalRAMBytes) / (1024.0 * 1024.0 * 1024.0))
+                let hostGB = String(format: "%.1f GB", Double(r.hostRAMBytes) / (1024.0 * 1024.0 * 1024.0))
+                TerminalIO.writeOut("""
+                GGUF Model Inspection — \(r.fileName)
+                  Architecture : \(r.architecture) (GGUF v\(r.ggufVersion))
+                  Model Name   : \(r.modelName)
+                  File Size    : \(sizeMB) (\(r.dominantQuantType), \(r.tensorCount) tensors, \(r.totalParameters) params)
+                  Dimensions   : \(r.blockCount) layers, \(r.embeddingLength) embd, \(r.headCount)/\(r.headCountKV) heads, \(r.contextLength) max ctx
+                  Host Hardware: \(r.hostPlatform) — \(hostGB) RAM, \(r.hostCPUCores) cores
+                  Memory Fit   : \(r.fitRating) (est. \(estRAM) @ 4K ctx)
+                  Auto-Tuned   : --ctx-size \(r.recommendedCtxSize)  threads=\(r.recommendedThreads)  gpu_layers=\(r.recommendedGPULayers)
+                  Note         : \(r.recommendationNote)\n
+                """)
+            } catch {
+                TerminalIO.writeErr("Inspect failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if let optimizeURL = options.optimizeModelPath {
+            guard let format = ModelQuantizationFormat(rawValue: options.quantizeFormat) else {
+                TerminalIO.writeErr("Unknown --quantize format '\(options.quantizeFormat)'. Use: f32, f16, q8_0, q5_k_m, q4_k_m, q3_k_m\n")
+                exitProcess(2)
+            }
+            do {
+                let res = try GGUFOptimizer.optimize(
+                    inputURL: optimizeURL,
+                    outputURL: options.outputPath,
+                    format: format,
+                    pruneRatio: options.pruneRatio
+                ) { frac, stage in
+                    TerminalIO.writeErr(String(format: "\r[%3d%%] %@", Int((frac * 100).rounded()), stage))
+                }
+                TerminalIO.writeErr("\n")
+                let origMB = Double(res.originalBytes) / (1024.0 * 1024.0)
+                let optMB = Double(res.optimizedBytes) / (1024.0 * 1024.0)
+                let pct = res.originalBytes > 0 ? (1.0 - Double(res.optimizedBytes) / Double(res.originalBytes)) * 100.0 : 0.0
+                TerminalIO.writeOut(String(format: "Optimized -> %@ (%.2f MB -> %.2f MB, %.1f%% smaller, %.2fx, %lld weights pruned, %.2fs via %@)\n",
+                                           res.outputPath, origMB, optMB, pct, res.compressionRatio, res.weightsPruned, res.elapsedSeconds, res.engineUsed))
+            } catch {
+                TerminalIO.writeErr("\nOptimization failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if let benchURL = options.benchmarkModelPath {
+            do {
+                TerminalIO.writeErr("Benchmarking \(benchURL.lastPathComponent)…\n")
+                let rec = try await ModelBenchmarker.runLocalBenchmark(modelURL: benchURL, ctxSize: options.ctxSize)
+                TerminalIO.writeOut(String(format: "Benchmark saved to zigvee.db (%@):\n  Model      : %@ (%@)\n  Prompt     : %d tok @ %.1f tok/s\n  Generation : %d tok @ %.1f tok/s\n  TTFT       : %.0f ms | Elapsed: %.2fs | Ctx: %d\n",
+                                           rec.id, rec.modelName, rec.quantType, rec.promptTokens, rec.promptTokPerSec, rec.generatedTokens, rec.genTokPerSec, rec.ttftMs, rec.elapsedSeconds, rec.ctxSize))
+            } catch {
+                TerminalIO.writeErr("Benchmark failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if options.showBenchmarkHistory {
+            let db = try? ZigveeDatabase.shared()
+            let list = db?.listModelBenchmarks(limit: 30) ?? []
+            if list.isEmpty {
+                TerminalIO.writeOut("No benchmark runs recorded in zigvee.db yet. Run `zigvee --benchmark-model <path.gguf>`.\n")
+                return
+            }
+            for b in list {
+                TerminalIO.writeOut(String(format: "%@ | %-28@ | %-6@ | gen %5.1f tok/s | prompt %5.1f tok/s | TTFT %4.0fms | ctx %d\n",
+                                           String(b.createdAt.prefix(19)), b.modelName, b.quantType, b.genTokPerSec, b.promptTokPerSec, b.ttftMs, b.ctxSize))
+            }
+            return
+        }
+
+        if let ragPath = options.ragIndexPath {
+            do {
+                let db = try ZigveeDatabase.shared()
+                let summary = try LocalRAG.rebuildIndex(database: db, folders: [ragPath])
+                TerminalIO.writeOut("Indexed zigvee.db FTS5 RAG: \(summary.memoryNotesIndexed) memory notes, \(summary.conversationsIndexed) chats, \(summary.filesIndexed) files (\(summary.totalDocuments) docs / \(summary.totalChunks) chunks, FTS5=\(summary.fts5Available)).\n")
+            } catch {
+                TerminalIO.writeErr("RAG index failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if let ragQuery = options.ragSearchQuery {
+            do {
+                let db = try ZigveeDatabase.shared()
+                let hits = LocalRAG.search(query: ragQuery, database: db, limit: 10)
+                if hits.isEmpty {
+                    TerminalIO.writeOut("No matches found in zigvee.db for \"\(ragQuery)\".\n")
+                    return
+                }
+                for (i, h) in hits.enumerated() {
+                    TerminalIO.writeOut("[\(i + 1)] (\(h.sourceType)) \(h.title) — \(h.path)\n    \(h.snippet.replacingOccurrences(of: "\n", with: " "))\n")
+                }
+            } catch {
+                TerminalIO.writeErr("RAG search failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
         if options.listModels {
             let models = ModelStore.listGGUFModels(in: options.modelsDir)
             if models.isEmpty {

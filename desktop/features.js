@@ -1095,11 +1095,128 @@ function handleShortcut(key, event) {
   action();
   return true;
 }
+function openOptimizerModal() {
+  const modal = $("optimizerModal");
+  if (!modal) return;
+  modal.showModal();
+  loadOptimizerState();
+}
+
+async function loadOptimizerState() {
+  try {
+    const [opt, rag] = await Promise.all([
+      api("GET", "optimizer/models"),
+      api("GET", "rag/stats")
+    ]);
+    const sel = $("optModelSelect");
+    sel.innerHTML = "";
+    const models = opt.models || [];
+    if (!models.length) {
+      const o = document.createElement("option");
+      o.value = "";
+      o.textContent = "No .gguf models in Models folder yet";
+      sel.appendChild(o);
+    } else {
+      for (const m of models) {
+        const o = document.createElement("option");
+        o.value = m.file || m.path || "";
+        o.textContent = `${m.file || m.name} (${((m.bytes || 0) / 1048576).toFixed(1)} MB)`;
+        sel.appendChild(o);
+      }
+    }
+    $("ragStatsBox").textContent = `${rag.documents || 0} docs / ${rag.chunks || 0} chunks (${rag.fts5Available ? "FTS5 BM25" : "LIKE"})`;
+  } catch (err) {
+    $("optInspectBox").textContent = err.message || String(err);
+  }
+}
+
+async function inspectSelectedGGUF() {
+  const path = $("optModelSelect").value;
+  if (!path) return;
+  $("optInspectBox").textContent = "Inspecting GGUF header…";
+  try {
+    const res = await api("POST", "optimizer/inspect", { path });
+    const r = res.report;
+    $("optInspectBox").textContent = `${r.fitRating} • ${r.architecture} (GGUF v${r.ggufVersion}, ${r.dominantQuantType}, ${r.fileSizeMB.toFixed(1)} MB, ${r.tensorCount} tensors) • Est. RAM ${(r.estimatedTotalRAMMB / 1024).toFixed(2)} GB / ${r.hostRAMGB.toFixed(1)} GB • Auto-tuned: --ctx-size ${r.recommendedCtxSize}, threads=${r.recommendedThreads}, gpu=${r.recommendedGPULayers}. ${r.recommendationNote}`;
+  } catch (err) {
+    $("optInspectBox").textContent = `Error: ${err.message || err}`;
+  }
+}
+
+async function runDesktopOptimize() {
+  const path = $("optModelSelect").value;
+  if (!path) return;
+  const format = $("optFormatSelect").value;
+  const pruneRatio = Math.max(0, Math.min(0.4, (Number($("optPruneInput").value) || 0) / 100));
+  $("optResultBox").textContent = "Optimizing model…";
+  try {
+    const res = await api("POST", "optimizer/optimize", { path, format, pruneRatio });
+    const r = res.result;
+    $("optResultBox").textContent = `Saved ${r.outputPath} (${r.originalMB.toFixed(2)} MB -> ${r.optimizedMB.toFixed(2)} MB, ${r.savingsPercent.toFixed(1)}% smaller, ${r.compressionRatio.toFixed(2)}x, ${r.weightsPruned} weights pruned via ${r.engineUsed}).`;
+    loadOptimizerState();
+  } catch (err) {
+    $("optResultBox").textContent = `Error: ${err.message || err}`;
+  }
+}
+
+async function syncDesktopRAG() {
+  const path = ($("ragFolderInput").value || "").trim();
+  $("ragStatsBox").textContent = "Indexing…";
+  try {
+    const res = await api("POST", "rag/index", path ? { path } : {});
+    const s = res.summary;
+    $("ragStatsBox").textContent = `${s.totalDocuments} docs / ${s.totalChunks} chunks (${s.memoryNotesIndexed} mem, ${s.conversationsIndexed} chats, ${s.filesIndexed} files)`;
+  } catch (err) {
+    $("ragStatsBox").textContent = `Error: ${err.message || err}`;
+  }
+}
+
+async function searchDesktopRAG() {
+  const q = ($("ragQueryInput").value || "").trim();
+  const source = $("ragSourceSelect").value || "all";
+  const box = $("ragResultsBox");
+  box.innerHTML = "";
+  if (!q) return;
+  try {
+    const res = await api("GET", `rag/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}&limit=12`);
+    const hits = res.hits || [];
+    if (!hits.length) {
+      box.textContent = "No matching chunks in zigvee.db.";
+      return;
+    }
+    for (const h of hits) {
+      const card = document.createElement("div");
+      card.className = "small";
+      card.style.padding = "8px";
+      card.style.border = "1px solid var(--border)";
+      card.style.borderRadius = "8px";
+      const head = document.createElement("strong");
+      head.textContent = `[${(h.sourceType || "").toUpperCase()}] ${h.title} (score ${(h.score || 0).toFixed(2)})`;
+      const snip = document.createElement("div");
+      snip.textContent = h.snippet || "";
+      const p = document.createElement("div");
+      p.className = "dim";
+      p.textContent = h.path || "";
+      card.append(head, snip, p);
+      box.appendChild(card);
+    }
+  } catch (err) {
+    box.textContent = `Error: ${err.message || err}`;
+  }
+}
+
 function wireFeatures() {
   sessionKey();
   $("modelsBtn").addEventListener("click", () => openModels("get"));
   $("getModels2").addEventListener("click", () => openModels("get"));
   $("trainerBtn").addEventListener("click", openTrainer);
+  if ($("optimizerBtn")) $("optimizerBtn").addEventListener("click", openOptimizerModal);
+  if ($("optimizerDone")) $("optimizerDone").addEventListener("click", () => $("optimizerModal").close());
+  if ($("optInspectBtn")) $("optInspectBtn").addEventListener("click", inspectSelectedGGUF);
+  if ($("optRunBtn")) $("optRunBtn").addEventListener("click", runDesktopOptimize);
+  if ($("ragSyncBtn")) $("ragSyncBtn").addEventListener("click", syncDesktopRAG);
+  if ($("ragSearchBtn")) $("ragSearchBtn").addEventListener("click", searchDesktopRAG);
+  if ($("ragQueryInput")) $("ragQueryInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); searchDesktopRAG(); } });
   $("historyBtn").addEventListener("click", () => openHistory());
   $("helpBtn").addEventListener("click", openHelp);
   $("micBtn").addEventListener("click", () => voice.listen());
