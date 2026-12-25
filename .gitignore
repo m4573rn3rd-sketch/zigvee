@@ -35,5 +35,6 @@ video_library.json
 .env
 *.env
 scripts/
+logs/
 website/downloads/*.dmg
 website/downloads/*.zip
