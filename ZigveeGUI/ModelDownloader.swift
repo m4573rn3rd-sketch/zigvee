@@ -19,6 +19,14 @@ struct DownloadableModel: Identifiable, Equatable {
             downloadURL: URL(string: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf")!
         ),
         DownloadableModel(
+            name: "Qwen 2.5 Coder 7B Instruct (Q3_K_M)",
+            provider: "Alibaba / Bartowski",
+            filename: "Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf",
+            sizeLabel: "3.6 GB",
+            description: "Strong local coding & SQLite/Swift agent model tuned to fit 8 GB Apple Silicon Macs.",
+            downloadURL: URL(string: "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf")!
+        ),
+        DownloadableModel(
             name: "Microsoft Phi-4-mini 3.8B (Q4_K_M)",
             provider: "Microsoft / Unsloth",
             filename: "Phi-4-mini-instruct-Q4_K_M.gguf",

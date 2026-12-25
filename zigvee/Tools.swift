@@ -574,7 +574,10 @@ enum LocalTools {
         let topic = args["topic"] as? String
         do {
             let url = try store.resolveFileURL(topic: topic)
-            if !FileManager.default.fileExists(atPath: url.path) {
+            let content: String
+            do {
+                content = try store.read(topic: topic)
+            } catch MemoryStoreError.fileNotFound {
                 let payload: [String: Any] = [
                     "file": url.lastPathComponent,
                     "content": "",
@@ -582,7 +585,6 @@ enum LocalTools {
                 ]
                 return (jsonString(payload), "\(url.lastPathComponent) is empty")
             }
-            let content = try store.read(topic: topic)
             let payload: [String: Any] = [
                 "file": url.lastPathComponent,
                 "path": url.path,

@@ -1,6 +1,7 @@
 # macOS, Xcode & SwiftPM
 .DS_Store
 .build/
+linux/app/.build/
 .swiftpm/
 build/
 dist/
@@ -26,6 +27,11 @@ media_library.json
 music_library.json
 singer_profiles.json
 video_library.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 .env
 *.env
 scripts/

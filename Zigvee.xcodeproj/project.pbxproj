@@ -26,6 +26,8 @@
 		A100D0050000000000000001 /* DesktopModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0050000000000000001 /* DesktopModels.swift */; };
 		A100D0060000000000000001 /* DesktopTrainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0060000000000000001 /* DesktopTrainer.swift */; };
 		A10000120000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
+		A10000130000000000000001 /* ZigveeDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000140000000000000001 /* ZigveeDatabase.swift */; };
+		A10000140000000000000001 /* MusicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* MusicModels.swift */; };
 		A10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		B10000020000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		B10000030000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -51,6 +53,8 @@
 		B10000230000000000000001 /* MediaManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000160000000000000001 /* MediaManager.swift */; };
 		B10000240000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
 		B10000310000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
+		B10000320000000000000001 /* ZigveeDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000140000000000000001 /* ZigveeDatabase.swift */; };
+		B10000330000000000000001 /* MusicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* MusicModels.swift */; };
 		B10000250000000000000001 /* AceStepTokenizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000180000000000000001 /* AceStepTokenizer.swift */; };
 		B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000190000000000000001 /* AceStepMLXEngine.swift */; };
 		B10000270000000000000001 /* MusicStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* MusicStudio.swift */; };
@@ -92,6 +96,8 @@
 		C10000210000000000000001 /* MCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* MCPServer.swift */; };
 		C10000240000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
 		C10000300000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
+		C10000310000000000000001 /* ZigveeDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000140000000000000001 /* ZigveeDatabase.swift */; };
+		C10000320000000000000001 /* MusicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* MusicModels.swift */; };
 		C10000980000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000990000000000000001 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C10000A10000000000000001 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = M20000010000000000000001 /* MLX */; };
@@ -145,6 +151,8 @@
 		A200D0050000000000000001 /* DesktopModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopModels.swift; sourceTree = "<group>"; };
 		A200D0060000000000000001 /* DesktopTrainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopTrainer.swift; sourceTree = "<group>"; };
 		A20000130000000000000001 /* SQLiteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteStore.swift; sourceTree = "<group>"; };
+		A20000140000000000000001 /* ZigveeDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZigveeDatabase.swift; sourceTree = "<group>"; };
+		A20000150000000000000001 /* MusicModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicModels.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* zigveeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = zigveeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000110000000000000001 /* CLIOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIOptionsTests.swift; sourceTree = "<group>"; };
 		B20000120000000000000001 /* ToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolsTests.swift; sourceTree = "<group>"; };
@@ -247,6 +255,8 @@
 				A200D0050000000000000001 /* DesktopModels.swift */,
 				A200D0060000000000000001 /* DesktopTrainer.swift */,
 				A20000130000000000000001 /* SQLiteStore.swift */,
+				A20000140000000000000001 /* ZigveeDatabase.swift */,
+				A20000150000000000000001 /* MusicModels.swift */,
 				A20000040000000000000001 /* LlamaServer.swift */,
 				A20000050000000000000001 /* ChatClient.swift */,
 			);
@@ -457,6 +467,8 @@
 				A100D0050000000000000001 /* DesktopModels.swift in Sources */,
 				A100D0060000000000000001 /* DesktopTrainer.swift in Sources */,
 				A10000120000000000000001 /* SQLiteStore.swift in Sources */,
+				A10000130000000000000001 /* ZigveeDatabase.swift in Sources */,
+				A10000140000000000000001 /* MusicModels.swift in Sources */,
 				A10000040000000000000001 /* LlamaServer.swift in Sources */,
 				A10000050000000000000001 /* ChatClient.swift in Sources */,
 			);
@@ -489,6 +501,8 @@
 				B10000230000000000000001 /* MediaManager.swift in Sources */,
 				B10000240000000000000001 /* WebServer.swift in Sources */,
 				B10000310000000000000001 /* SQLiteStore.swift in Sources */,
+				B10000320000000000000001 /* ZigveeDatabase.swift in Sources */,
+				B10000330000000000000001 /* MusicModels.swift in Sources */,
 				B10000250000000000000001 /* AceStepTokenizer.swift in Sources */,
 				B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */,
 				B10000270000000000000001 /* MusicStudio.swift in Sources */,
@@ -530,6 +544,8 @@
 				C10000210000000000000001 /* MCPServer.swift in Sources */,
 				C10000240000000000000001 /* WebServer.swift in Sources */,
 				C10000300000000000000001 /* SQLiteStore.swift in Sources */,
+				C10000310000000000000001 /* ZigveeDatabase.swift in Sources */,
+				C10000320000000000000001 /* MusicModels.swift in Sources */,
 				C10000140000000000000001 /* LlamaServer.swift in Sources */,
 				C10000150000000000000001 /* ChatClient.swift in Sources */,
 			);

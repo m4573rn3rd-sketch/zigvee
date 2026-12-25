@@ -56,7 +56,8 @@ final class LinuxCoreTests: XCTestCase {
 
         let store = MemoryStore(directory: tmp)
         let saved = try store.appendEntry(topic: "pi", entry: "Runs Swift 6 natively on ARM64")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: saved.path))
+        XCTAssertEqual(saved.lastPathComponent, "pi.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.databaseURL.path))
         let content = try store.read(topic: "pi")
         XCTAssertTrue(content.contains("Runs Swift 6 natively on ARM64"))
 
@@ -452,10 +453,10 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual(app.loadFolders().first?["name"] as? String, "Projects")
         XCTAssertEqual(app.loadFolders().first?["colorHex"] as? String, "#2F80ED")
 
-        // External API keys live in the secrets folder and are only ever reported as hasKey.
+        // External API keys live inside zigvee.db and are only ever reported as hasKey.
         try app.updateProvider(.gemini, apiKey: "  test-gemini-key ", model: "gemini-2.5-flash")
         XCTAssertEqual(app.apiKey(for: .gemini), "test-gemini-key")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("secrets/api_keys.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: app.databaseURL.path))
         let stateJSON = String(data: try JSONSerialization.data(withJSONObject: app.providersState()), encoding: .utf8) ?? ""
         XCTAssertFalse(stateJSON.contains("test-gemini-key"))
         let listed = try XCTUnwrap(app.providersState()["providers"] as? [[String: Any]])
@@ -750,5 +751,83 @@ final class LinuxCoreTests: XCTestCase {
             response.append(contentsOf: chunk[0..<n])
         }
         return String(decoding: response, as: UTF8.self)
+    }
+
+    func testUnifiedZigveeSQLiteDatabaseAndLegacyMigration() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-unified-db-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let dbURL = tmp.appendingPathComponent("zigvee.db")
+
+        // 1. Direct ZigveeDatabase CRUD across all unified tables + reopen persistence
+        do {
+            let db = try ZigveeDatabase(url: dbURL)
+            #if !os(Windows)
+            let attrs = try FileManager.default.attributesOfItem(atPath: dbURL.path)
+            XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+            #endif
+
+            try db.setKV(namespace: "test", key: "theme", json: "\"dark\"")
+            XCTAssertEqual(db.getKV(namespace: "test", key: "theme"), "\"dark\"")
+
+            try db.upsertAPIKey(provider: "gemini", apiKey: "gem-secret", selectedModel: "gemini-2.5-flash")
+            XCTAssertEqual(db.getAPIKey(provider: "gemini")?.apiKey, "gem-secret")
+
+            try db.upsertMCPServer(id: "srv-1", name: "Parvus", url: "http://192.168.1.205:8090/mcp", apiKey: "k1", modelName: "qwen", enabled: true)
+            XCTAssertEqual(db.listMCPServers().first?["name"] as? String, "Parvus")
+
+            try db.upsertMemoryNote(topic: "MEMORY.md", content: "# Zigvee Memory\n\n- Likes Swift\n")
+            XCTAssertTrue(db.getMemoryNote(topic: "MEMORY.md")?.content.contains("Likes Swift") == true)
+
+            try db.replaceFolders([["id": "f1", "name": "Work", "colorHex": "#2F80ED", "icon": "briefcase"]])
+            XCTAssertEqual(db.listFolders().first?["colorHex"] as? String, "#2F80ED")
+
+            try db.upsertConversation(id: "c1", title: "SQLite Plan", folderId: "f1", provider: "local", model: "qwen", pinned: true, tagsJSON: "[\"db\"]", payloadJSON: "{\"id\":\"c1\",\"messages\":[{\"role\":\"user\",\"content\":\"zigvee.db rocks\"}]}")
+            XCTAssertEqual(db.searchConversations(query: "zigvee.db").count, 1)
+
+            try db.upsertMediaItem(id: "m1", kind: "music", title: "Anthem", prompt: "synthwave", model: "local", filePath: "Anthem.mp3", metadataJSON: "{\"id\":\"m1\"}", favorite: true)
+            XCTAssertEqual(db.listMediaItems(kind: "music").count, 1)
+
+            try db.replaceSingerProfiles([(id: "s1", name: "Zigvee", payloadJSON: "{\"id\":\"s1\",\"name\":\"Zigvee\"}")])
+            XCTAssertEqual(db.listSingerProfilePayloads().count, 1)
+
+            try db.insertTokenUsage(provider: "local", model: "qwen", promptTokens: 50, completionTokens: 25)
+            try db.insertToolLog(toolName: "save_memory", status: "ok", summary: "Saved")
+
+            try db.upsertMCPTask(id: "task-1", kind: "music", label: "Song", prompt: "pop", status: "completed", stage: "Done", createdAt: "2026-12-25T20:00:00Z", startedAt: "2026-12-25T20:00:01Z", finishedAt: "2026-12-25T20:05:00Z")
+            XCTAssertEqual(db.listRecentMCPTasks().first?["id"] as? String, "task-1")
+            db.close()
+        }
+
+        // Reopen and verify WAL persistence
+        do {
+            let reopened = try ZigveeDatabase(url: dbURL)
+            XCTAssertEqual(reopened.getAPIKey(provider: "gemini")?.apiKey, "gem-secret")
+            XCTAssertEqual(reopened.listRecentMCPTasks().count, 1)
+            reopened.close()
+        }
+
+        // 2. Automatic one-time migration from legacy JSON & Markdown files into zigvee.db
+        let legacyRoot = tmp.appendingPathComponent("legacy")
+        let legacyMemDir = legacyRoot.appendingPathComponent("memory")
+        let legacyDataDir = legacyRoot.appendingPathComponent("desktop")
+        let legacyConvDir = legacyDataDir.appendingPathComponent("conversations")
+        let legacySecretsDir = legacyRoot.appendingPathComponent("secrets")
+        try FileManager.default.createDirectory(at: legacyMemDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: legacyConvDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: legacySecretsDir, withIntermediateDirectories: true)
+
+        try "# Zigvee Memory\n\n- Legacy note migrated\n".write(to: legacyMemDir.appendingPathComponent("MEMORY.md"), atomically: true, encoding: .utf8)
+        try "{\"theme\":\"light\"}".write(to: legacyDataDir.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8)
+        try "{\"keys\":{\"openai\":\"sk-legacy-123\"},\"models\":{\"openai\":\"gpt-4o\"}}".write(to: legacySecretsDir.appendingPathComponent("api_keys.json"), atomically: true, encoding: .utf8)
+        try "{\"id\":\"old-chat\",\"title\":\"Old Chat\",\"updatedAt\":1000,\"messages\":[{\"role\":\"user\",\"content\":\"hello legacy\"}]}".write(to: legacyConvDir.appendingPathComponent("old-chat.json"), atomically: true, encoding: .utf8)
+
+        let migratedMemory = MemoryStore(directory: legacyMemDir)
+        XCTAssertTrue(try migratedMemory.read().contains("Legacy note migrated"))
+
+        let migratedApp = DesktopApp(dataDirectory: legacyDataDir, memoryStore: migratedMemory, secretsDirectory: legacySecretsDir)
+        XCTAssertEqual(migratedApp.loadSettings()["theme"] as? String, "light")
+        XCTAssertEqual(migratedApp.apiKey(for: .openai), "sk-legacy-123")
+        XCTAssertEqual(migratedApp.loadConversation(id: "old-chat")?["title"] as? String, "Old Chat")
+        XCTAssertEqual(migratedApp.searchConversations("hello legacy"), ["old-chat"])
     }
 }

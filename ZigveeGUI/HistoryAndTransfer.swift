@@ -356,25 +356,49 @@ struct WorkspaceSessionState: Codable, Equatable {
 
 final class WorkspaceStateStore {
     let fileURL: URL
+    let databaseURL: URL
+    private let database: ZigveeDatabase?
 
-    init(directory: URL) {
-        self.fileURL = directory.standardizedFileURL.appendingPathComponent("workspace_state.json")
+    init(directory: URL, databaseURL: URL? = nil) {
+        let std = directory.standardizedFileURL
+        self.fileURL = std.appendingPathComponent("workspace_state.json")
+        let resolvedDB: URL
+        if let databaseURL {
+            resolvedDB = databaseURL.standardizedFileURL
+        } else if std == StorageLocations.directory(for: .chatHistory).standardizedFileURL {
+            resolvedDB = ZigveeDatabase.defaultDatabaseURL
+        } else {
+            resolvedDB = std.appendingPathComponent("zigvee.db")
+        }
+        self.databaseURL = resolvedDB
+        self.database = try? ZigveeDatabase.shared(at: resolvedDB)
     }
 
     func load() -> WorkspaceSessionState? {
+        if let json = database?.getKV(namespace: "macos", key: "workspace_state"),
+           let data = json.data(using: .utf8),
+           let state = try? JSONDecoder().decode(WorkspaceSessionState.self, from: data) {
+            return state
+        }
+        // One-time migration from legacy workspace_state.json
         guard let data = try? Data(contentsOf: fileURL),
               let state = try? JSONDecoder().decode(WorkspaceSessionState.self, from: data) else {
             return nil
         }
+        save(state)
         return state
     }
 
     func save(_ state: WorkspaceSessionState) {
         do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(state)
+            if let db = database, let json = String(data: data, encoding: .utf8) {
+                try db.setKV(namespace: "macos", key: "workspace_state", json: json)
+                return
+            }
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: fileURL, options: .atomic)
         } catch {
             // Non-fatal persistence error
@@ -645,33 +669,102 @@ enum StorageLocations {
 }
 
 /// Manages persistent chat session history, conversation folders, tool execution logs, and Markdown/JSON conversation import & export.
+/// Persists all data inside `zigvee.db` with automatic one-time migration from legacy `history.json`.
 final class ChatHistoryStore {
     static var shared: ChatHistoryStore {
-        ChatHistoryStore(directory: StorageLocations.directory(for: .chatHistory))
+        ChatHistoryStore(
+            directory: StorageLocations.directory(for: .chatHistory),
+            databaseURL: ZigveeDatabase.defaultDatabaseURL
+        )
     }
 
     let directory: URL
+    let databaseURL: URL
     private let archiveURL: URL
+    private let database: ZigveeDatabase?
 
-    init(directory: URL) {
-        self.directory = directory.standardizedFileURL
-        self.archiveURL = self.directory.appendingPathComponent("history.json")
+    init(directory: URL, databaseURL: URL? = nil) {
+        let std = directory.standardizedFileURL
+        self.directory = std
+        self.archiveURL = std.appendingPathComponent("history.json")
+        let resolvedDB: URL
+        if let databaseURL {
+            resolvedDB = databaseURL.standardizedFileURL
+        } else if std == StorageLocations.directory(for: .chatHistory).standardizedFileURL {
+            resolvedDB = ZigveeDatabase.defaultDatabaseURL
+        } else {
+            resolvedDB = std.appendingPathComponent("zigvee.db")
+        }
+        self.databaseURL = resolvedDB
+        self.database = try? ZigveeDatabase.shared(at: resolvedDB)
     }
 
     func loadArchive() -> PersistedHistoryArchive {
-        guard let data = try? Data(contentsOf: archiveURL),
-              let decoded = try? JSONDecoder().decode(PersistedHistoryArchive.self, from: data) else {
-            return PersistedHistoryArchive()
+        if let json = database?.getKV(namespace: "macos", key: "history_archive"),
+           let data = json.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(PersistedHistoryArchive.self, from: data) {
+            return decoded
         }
-        return decoded
+        // Automatic one-time migration from legacy history.json
+        if let data = try? Data(contentsOf: archiveURL),
+           let decoded = try? JSONDecoder().decode(PersistedHistoryArchive.self, from: data) {
+            saveArchive(decoded)
+            return decoded
+        }
+        return PersistedHistoryArchive()
     }
 
     func saveArchive(_ archive: PersistedHistoryArchive) {
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(archive)
+            if let db = database, let json = String(data: data, encoding: .utf8) {
+                try db.setKV(namespace: "macos", key: "history_archive", json: json)
+                // Mirror structured folders & conversations into SQLite relational tables for querying
+                let folderDicts: [[String: Any]] = archive.folders.enumerated().map { idx, f in
+                    var d: [String: Any] = ["id": f.id.uuidString, "name": f.name, "icon": f.icon, "sortOrder": idx]
+                    if let color = f.colorHex { d["colorHex"] = color }
+                    return d
+                }
+                try? db.replaceFolders(folderDicts)
+                let iso = ISO8601DateFormatter()
+                let keepIDs = Set(archive.sessions.map { $0.id.uuidString })
+                for existingPayload in db.listConversationPayloads() {
+                    if let pData = existingPayload.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: pData) as? [String: Any],
+                       let eid = obj["id"] as? String,
+                       obj["macosSession"] as? Bool == true,
+                       !keepIDs.contains(eid) {
+                        try? db.deleteConversation(id: eid)
+                    }
+                }
+                for s in archive.sessions {
+                    if let sData = try? encoder.encode(s),
+                       var sObj = (try? JSONSerialization.jsonObject(with: sData)) as? [String: Any] {
+                        sObj["macosSession"] = true
+                        if let mergedData = try? JSONSerialization.data(withJSONObject: sObj, options: [.sortedKeys]),
+                           let payloadStr = String(data: mergedData, encoding: .utf8) {
+                            let tagsData = (try? JSONSerialization.data(withJSONObject: s.tags)) ?? Data("[]".utf8)
+                            let tagsStr = String(data: tagsData, encoding: .utf8) ?? "[]"
+                            try? db.upsertConversation(
+                                id: s.id.uuidString,
+                                title: s.title,
+                                folderId: s.folderID?.uuidString ?? "",
+                                provider: "macos",
+                                model: s.modelName,
+                                pinned: s.isPinned,
+                                tagsJSON: tagsStr,
+                                payloadJSON: payloadStr,
+                                createdAt: iso.string(from: s.createdAt),
+                                updatedAt: iso.string(from: s.updatedAt)
+                            )
+                        }
+                    }
+                }
+                return
+            }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: archiveURL, options: .atomic)
         } catch {
             // Non-fatal persistence failure
