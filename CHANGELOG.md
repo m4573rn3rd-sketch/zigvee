@@ -23,7 +23,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
-- _Nothing yet._
+- **[All]** Enabled tiled VAE decoding (`--vae-chunk 256 --vae-overlap 32`) in `BuiltInMCPServer` for songs over 60 seconds to prevent peak RAM spikes on 8 GB ARM/Linux hosts, and increased the CLI remote MCP media timeout to 2 hours (`7200s`).
 
 ---
 

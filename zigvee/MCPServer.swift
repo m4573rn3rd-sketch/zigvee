@@ -1942,9 +1942,14 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 }
 
                 tracker.updateStage(id: taskID, stage: "Synthesizing 48 kHz stereo audio (ace-synth)")
+                var synthArgs = ["--models", modelsDir.path, "--request", "request0.json"]
+                if clampedDuration > 60 {
+                    // Tile VAE decoding on long tracks (>60s) to keep peak RAM low on 8 GB ARM/Linux hosts
+                    synthArgs.append(contentsOf: ["--vae-chunk", "256", "--vae-overlap", "32"])
+                }
                 let synthRes = try Self.runSubprocess(
                     executable: synthURL,
-                    arguments: ["--models", modelsDir.path, "--request", "request0.json"],
+                    arguments: synthArgs,
                     workingDirectory: work,
                     extraEnv: env
                 )
