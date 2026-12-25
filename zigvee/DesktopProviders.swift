@@ -600,11 +600,21 @@ extension DesktopApp {
         #endif
     }
 
-    // --- External API keys (same file shape as the macOS app: {"keys": {...}, "models": {...}}) ---
+    // --- External API keys (stored inside zigvee.db `api_keys` table) ---
 
     func loadKeyConfig() -> (keys: [String: String], models: [String: String]) {
         lock.lock()
         defer { lock.unlock() }
+        if let db = database {
+            let rows = db.listAPIKeys()
+            var keys: [String: String] = [:]
+            var models: [String: String] = [:]
+            for (provider, entry) in rows {
+                if !entry.apiKey.isEmpty { keys[provider] = entry.apiKey }
+                if !entry.selectedModel.isEmpty { models[provider] = entry.selectedModel }
+            }
+            return (keys, models)
+        }
         guard let data = try? Data(contentsOf: apiKeysURL), let object = DesktopHTTP.object(data) else { return ([:], [:]) }
         return ((object["keys"] as? [String: String]) ?? [:], (object["models"] as? [String: String]) ?? [:])
     }
@@ -626,14 +636,25 @@ extension DesktopApp {
         }
         lock.lock()
         defer { lock.unlock() }
+        if let db = database {
+            try db.upsertAPIKey(
+                provider: provider.rawValue,
+                apiKey: config.keys[provider.rawValue] ?? "",
+                selectedModel: config.models[provider.rawValue] ?? ""
+            )
+            return
+        }
         try writePrivate(["keys": config.keys, "models": config.models], to: apiKeysURL)
     }
 
-    // --- External MCP servers ---
+    // --- External MCP servers (stored inside zigvee.db `mcp_servers` table) ---
 
     func loadMCPServers() -> [[String: Any]] {
         lock.lock()
         defer { lock.unlock() }
+        if let db = database {
+            return db.listMCPServers().filter { Self.isValidConversationID(($0["id"] as? String) ?? "") }
+        }
         guard let data = try? Data(contentsOf: mcpServersURL), let object = DesktopHTTP.object(data) else { return [] }
         return ((object["servers"] as? [[String: Any]]) ?? []).filter { Self.isValidConversationID(($0["id"] as? String) ?? "") }
     }
@@ -666,14 +687,29 @@ extension DesktopApp {
         if let index { servers[index] = server } else { servers.append(server) }
         lock.lock()
         defer { lock.unlock() }
+        if let db = database {
+            try db.upsertMCPServer(
+                id: (server["id"] as? String) ?? UUID().uuidString,
+                name: (server["name"] as? String) ?? "MCP Server",
+                url: (server["url"] as? String) ?? "",
+                apiKey: (server["apiKey"] as? String) ?? "",
+                modelName: (server["modelName"] as? String) ?? "",
+                enabled: (server["isEnabled"] as? Bool) ?? true
+            )
+            return server
+        }
         try writePrivate(["servers": servers], to: mcpServersURL)
         return server
     }
 
     func deleteMCPServer(id: String) throws {
-        let servers = loadMCPServers().filter { ($0["id"] as? String) != id }
         lock.lock()
         defer { lock.unlock() }
+        if let db = database {
+            try db.deleteMCPServer(id: id)
+            return
+        }
+        let servers = loadMCPServers().filter { ($0["id"] as? String) != id }
         try writePrivate(["servers": servers], to: mcpServersURL)
     }
 

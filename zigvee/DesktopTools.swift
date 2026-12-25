@@ -138,27 +138,36 @@ extension DesktopApp {
         return LocalTools.execute(name: name, args: args, memoryStore: memoryStore)
     }
 
-    // MARK: - Small JSON stores
+    // MARK: - Small stores (persisted in zigvee.db)
 
     private var usageURL: URL { dataDirectory.appendingPathComponent("token_usage.json") }
     private var toolLogURL: URL { dataDirectory.appendingPathComponent("tool_history.json") }
     private var workspaceURL: URL { dataDirectory.appendingPathComponent("workspace_state.json") }
     private var singersURL: URL { dataDirectory.appendingPathComponent("singer_profiles.json") }
 
-    private func readJSON(_ url: URL) -> Any? {
-        (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+    private func readKVJSON(_ key: String, fallbackURL: URL) -> Any? {
+        if let json = database?.getKV(namespace: "desktop", key: key),
+           let data = json.data(using: .utf8) {
+            return try? JSONSerialization.jsonObject(with: data)
+        }
+        return (try? Data(contentsOf: fallbackURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
     }
 
-    private func writeJSON(_ object: Any, to url: URL) throws {
+    private func writeKVJSON(_ object: Any, key: String, fallbackURL: URL) throws {
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        if let db = database, let jsonStr = String(data: data, encoding: .utf8) {
+            try db.setKV(namespace: "desktop", key: key, json: jsonStr)
+            return
+        }
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]).write(to: url, options: .atomic)
+        try data.write(to: fallbackURL, options: .atomic)
     }
 
     // Token ledger: {"local": counters, "cloudTotal": counters, "cloudByProvider": {id: counters}} (Mac TokenUsageLedger shape).
 
     func loadUsage() -> [String: Any] {
         let empty: [String: Any] = ["promptTokens": 0, "completionTokens": 0, "requests": 0]
-        var ledger = (readJSON(usageURL) as? [String: Any]) ?? [:]
+        var ledger = (readKVJSON("token_usage", fallbackURL: usageURL) as? [String: Any]) ?? [:]
         if ledger["local"] == nil { ledger["local"] = empty }
         if ledger["cloudTotal"] == nil { ledger["cloudTotal"] = empty }
         if ledger["cloudByProvider"] == nil { ledger["cloudByProvider"] = [String: Any]() }
@@ -186,7 +195,8 @@ extension DesktopApp {
             ledger["cloudByProvider"] = byProvider
             ledger["cloudTotal"] = adding(ledger["cloudTotal"])
         }
-        try writeJSON(ledger, to: usageURL)
+        try writeKVJSON(ledger, key: "token_usage", fallbackURL: usageURL)
+        try? database?.insertTokenUsage(provider: provider, promptTokens: max(0, prompt), completionTokens: max(0, completion))
         return ledger
     }
 
@@ -194,10 +204,26 @@ extension DesktopApp {
         lock.lock()
         defer { lock.unlock() }
         func text(_ key: String, _ limit: Int) -> String { String(((fields[key] as? String) ?? "").prefix(limit)) }
-        var records = (readJSON(toolLogURL) as? [[String: Any]]) ?? []
-        records.insert(["id": UUID().uuidString, "timestamp": Date().timeIntervalSince1970 * 1000, "toolName": text("toolName", 80),
-                        "preview": text("preview", 2000), "status": text("status", 40), "summary": text("summary", 400)], at: 0)
-        try writeJSON(Array(records.prefix(250)), to: toolLogURL)
+        let record: [String: Any] = [
+            "id": UUID().uuidString,
+            "timestamp": Date().timeIntervalSince1970 * 1000,
+            "toolName": text("toolName", 80),
+            "preview": text("preview", 2000),
+            "status": text("status", 40),
+            "summary": text("summary", 400)
+        ]
+        var records = (readKVJSON("tool_history", fallbackURL: toolLogURL) as? [[String: Any]]) ?? []
+        records.insert(record, at: 0)
+        try writeKVJSON(Array(records.prefix(250)), key: "tool_history", fallbackURL: toolLogURL)
+        if let recData = try? JSONSerialization.data(withJSONObject: record),
+           let recStr = String(data: recData, encoding: .utf8) {
+            try? database?.insertToolLog(
+                toolName: text("toolName", 80),
+                status: text("status", 40),
+                summary: text("summary", 400),
+                payloadJSON: recStr
+            )
+        }
     }
 
     static let defaultSingers: [[String: Any]] = [
@@ -208,7 +234,21 @@ extension DesktopApp {
     ]
 
     func loadSingers() -> [[String: Any]] {
-        (readJSON(singersURL) as? [[String: Any]]) ?? Self.defaultSingers
+        if let db = database {
+            let payloads = db.listSingerProfilePayloads()
+            if !payloads.isEmpty {
+                let parsed: [[String: Any]] = payloads.compactMap {
+                    guard let data = $0.data(using: .utf8) else { return nil }
+                    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                }
+                if !parsed.isEmpty { return parsed }
+            }
+            if db.getKV(namespace: "desktop", key: "singer_profiles_customized") == "true" {
+                return []
+            }
+            return Self.defaultSingers
+        }
+        return (readKVJSON("singer_profiles", fallbackURL: singersURL) as? [[String: Any]]) ?? Self.defaultSingers
     }
 
     func saveSingers(_ raw: [[String: Any]]) throws -> [[String: Any]] {
@@ -223,7 +263,19 @@ extension DesktopApp {
         }
         lock.lock()
         defer { lock.unlock() }
-        try writeJSON(clean, to: singersURL)
+        if let db = database {
+            let rows: [(id: String, name: String, payloadJSON: String)] = clean.compactMap { item in
+                guard let id = item["id"] as? String,
+                      let name = item["name"] as? String,
+                      let data = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys]),
+                      let str = String(data: data, encoding: .utf8) else { return nil }
+                return (id, name, str)
+            }
+            try db.replaceSingerProfiles(rows)
+            try db.setKV(namespace: "desktop", key: "singer_profiles_customized", json: "true")
+            return clean
+        }
+        try writeKVJSON(clean, key: "singer_profiles", fallbackURL: singersURL)
         return clean
     }
 
@@ -235,6 +287,14 @@ extension DesktopApp {
             messages.contains { message in
                 ((message["content"] as? String) ?? "").lowercased().contains(needle)
                     || matches((message["subMessages"] as? [[String: Any]]) ?? [])
+            }
+        }
+        if let db = database {
+            return db.searchConversations(query: needle, limit: 500).compactMap { payload in
+                guard let data = payload.data(using: .utf8),
+                      let convo = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let id = convo["id"] as? String else { return nil }
+                return matches((convo["messages"] as? [[String: Any]]) ?? []) ? id : nil
             }
         }
         return listConversations().compactMap { summary in
@@ -311,11 +371,11 @@ extension DesktopApp {
             }
 
         case ("GET", "tool-log", 1):
-            reply(200, "OK", ["records": (readJSON(toolLogURL) as? [[String: Any]]) ?? []])
+            reply(200, "OK", ["records": (readKVJSON("tool_history", fallbackURL: toolLogURL) as? [[String: Any]]) ?? []])
         case ("POST", "tool-log", 1):
             attempt { try appendToolRecord(body ?? [:]); return ["ok": true] }
         case ("DELETE", "tool-log", 1):
-            attempt { lock.lock(); defer { lock.unlock() }; try writeJSON([Any](), to: toolLogURL); return ["ok": true] }
+            attempt { lock.lock(); defer { lock.unlock() }; try writeKVJSON([Any](), key: "tool_history", fallbackURL: toolLogURL); return ["ok": true] }
 
         case ("GET", "usage", 1):
             reply(200, "OK", ["usage": loadUsage()])
@@ -325,12 +385,12 @@ extension DesktopApp {
                 return ["usage": try recordUsage(provider: (body?["provider"] as? String) ?? "local", prompt: count("prompt"), completion: count("completion"))]
             }
         case ("DELETE", "usage", 1):
-            attempt { lock.lock(); defer { lock.unlock() }; try writeJSON([String: Any](), to: usageURL); return ["usage": loadUsage()] }
+            attempt { lock.lock(); defer { lock.unlock() }; try writeKVJSON([String: Any](), key: "token_usage", fallbackURL: usageURL); return ["usage": loadUsage()] }
 
         case ("GET", "workspace", 1):
-            reply(200, "OK", ["workspace": (readJSON(workspaceURL) as? [String: Any]) ?? [:]])
+            reply(200, "OK", ["workspace": (readKVJSON("workspace_state", fallbackURL: workspaceURL) as? [String: Any]) ?? [:]])
         case ("PUT", "workspace", 1):
-            attempt { lock.lock(); defer { lock.unlock() }; try writeJSON(body ?? [:], to: workspaceURL); return ["ok": true] }
+            attempt { lock.lock(); defer { lock.unlock() }; try writeKVJSON(body ?? [:], key: "workspace_state", fallbackURL: workspaceURL); return ["ok": true] }
 
         case ("GET", "singers", 1):
             reply(200, "OK", ["singers": loadSingers()])
@@ -390,7 +450,7 @@ extension DesktopApp {
             // Read and write under one lock, so a studio job finishing right now cannot lose its new item.
             lock.lock()
             defer { lock.unlock() }
-            var items = ((try? Data(contentsOf: libraryURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]]) ?? []
+            var items = loadLibrary()
             guard let body, let index = items.firstIndex(where: { ($0["id"] as? String) == segments[2] }) else {
                 reply(404, "Not Found", ["error": "That item is no longer in the library."])
                 return true
