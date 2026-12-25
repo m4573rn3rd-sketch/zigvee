@@ -60,6 +60,8 @@ struct GGUFTrainingConfig: Equatable {
     var steps: Int = 120
     var learningRate: Float = 0.003
     var weightDecay: Float = 0.01
+    var pruneRatio: Float = 0.0
+    var exportQuantization: ModelQuantizationFormat = .f32
     var outputDirectory: URL = expandPath("~/Downloads/source/llm_modles")
     var resumeFromGGUF: URL? = nil
 
@@ -85,10 +87,13 @@ struct TrainingProgressPoint: Identifiable, Equatable {
 struct GGUFTrainingResult: Equatable {
     let outputURL: URL
     let finalLoss: Float
+    let validationLoss: Float?
     let stepsCompleted: Int
     let parameterCount: Int
     let fileSizeBytes: Int64
     let sampleOutput: String
+    let exportQuantization: String
+    let weightsPruned: Int64
 }
 
 /// Byte-level SentencePiece-compatible tokenizer (`<unk>=0`, `<s>=1`, `</s>=2`, `<0x00>..<0xFF>=3..258`).
@@ -1146,16 +1151,48 @@ final class GGUFTrainerViewModel: ObservableObject {
         }
 
         let outURL = config.outputURL
-        let fileSize = try model.exportGGUF(to: outURL, modelName: config.modelName, author: config.author)
+        var fileSize = try model.exportGGUF(to: outURL, modelName: config.modelName, author: config.author)
+        var prunedCount: Int64 = 0
+        var exportFormatLabel = "F32"
+
+        // Optional post-training optimization: magnitude pruning and/or pure-Swift F16/Q8_0 quantization
+        if config.pruneRatio > 0 || config.exportQuantization != .f32 {
+            let optFormat = config.exportQuantization.isPureSwiftSupported ? config.exportQuantization : .q8_0
+            let tempRaw = outURL.deletingLastPathComponent().appendingPathComponent(".\(outURL.lastPathComponent).raw.gguf")
+            try? FileManager.default.removeItem(at: tempRaw)
+            try FileManager.default.moveItem(at: outURL, to: tempRaw)
+            defer { try? FileManager.default.removeItem(at: tempRaw) }
+            let opt = try GGUFOptimizer.optimize(
+                inputURL: tempRaw,
+                outputURL: outURL,
+                format: optFormat,
+                pruneRatio: config.pruneRatio
+            )
+            fileSize = opt.optimizedBytes
+            prunedCount = opt.weightsPruned
+            exportFormatLabel = opt.targetFormat
+        }
+
+        // Compute quick held-out validation loss on the final slice of the corpus
+        let valStart = max(0, corpus.count - seqLen - 1)
+        let valInputs = Array(corpus[valStart..<min(corpus.count - 1, valStart + seqLen)])
+        let valTargets = Array(corpus[(valStart + 1)..<min(corpus.count, valStart + seqLen + 1)])
+        let valLoss: Float? = valInputs.count >= 4 && valInputs.count == valTargets.count
+            ? model.trainStep(inputs: valInputs, targets: valTargets, learningRate: 0.0, weightDecay: 0.0)
+            : nil
+
         let finalSample = model.generatePreview(prompt: samplePrompt, maxNewTokens: 80, temperature: 0.4)
 
         return GGUFTrainingResult(
             outputURL: outURL,
             finalLoss: lastLoss,
+            validationLoss: valLoss,
             stepsCompleted: completed,
             parameterCount: model.parameterCount,
             fileSizeBytes: fileSize,
-            sampleOutput: finalSample
+            sampleOutput: finalSample,
+            exportQuantization: exportFormatLabel,
+            weightsPruned: prunedCount
         )
     }
 

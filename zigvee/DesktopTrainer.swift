@@ -13,6 +13,8 @@ struct DesktopTrainingConfig {
     var steps = 120
     var learningRate: Float = 0.003
     var weightDecay: Float = 0.01
+    var pruneRatio: Float = 0.0
+    var exportQuantization: ModelQuantizationFormat = .f32
     var samplePrompt = "User: Hello!"
 
     static let presets: [String: (embd: Int, heads: Int, layers: Int, ff: Int)] = [
@@ -628,11 +630,28 @@ final class DesktopTrainingRun: @unchecked Sendable {
             try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = model.ggufData(name: config.modelName, author: AppMetadata.developerName)
             try data.write(to: output, options: .atomic)
+            var finalBytes = data.count
+            var prunedWeights: Int64 = 0
+            var quantLabel = "F32"
+            if config.pruneRatio > 0 || config.exportQuantization != .f32 {
+                update { $0["status"] = "Optimizing (\(config.exportQuantization.llamaQuantizeArg))…" }
+                let optFormat = config.exportQuantization.isPureSwiftSupported ? config.exportQuantization : .q8_0
+                let tmpRaw = output.deletingLastPathComponent().appendingPathComponent(".\(output.lastPathComponent).raw.gguf")
+                try? FileManager.default.removeItem(at: tmpRaw)
+                try FileManager.default.moveItem(at: output, to: tmpRaw)
+                defer { try? FileManager.default.removeItem(at: tmpRaw) }
+                let opt = try GGUFOptimizer.optimize(inputURL: tmpRaw, outputURL: output, format: optFormat, pruneRatio: config.pruneRatio)
+                finalBytes = Int(opt.optimizedBytes)
+                prunedWeights = opt.weightsPruned
+                quantLabel = opt.targetFormat
+            }
             let sample = model.sample(prompt: config.samplePrompt, maxTokens: 80, temperature: 0.4)
             update {
                 $0["sample"] = sample
                 $0["file"] = output.lastPathComponent
-                $0["bytes"] = data.count
+                $0["bytes"] = finalBytes
+                $0["quantization"] = quantLabel
+                $0["weightsPruned"] = prunedWeights
                 $0["status"] = "Saved"
                 $0["running"] = false
             }
@@ -685,6 +704,11 @@ extension DesktopApp {
         config.seqLen = Int(number("seqLen", 64, 16, 256))
         config.steps = Int(number("steps", 120, 1, 5000))
         config.learningRate = Float(number("learningRate", 0.003, 0.00001, 0.05))
+        config.pruneRatio = Float(number("pruneRatio", 0.0, 0.0, 0.5))
+        if let qStr = (body["quantization"] as? String)?.lowercased(),
+           let fmt = ModelQuantizationFormat(rawValue: qStr) {
+            config.exportQuantization = fmt
+        }
         if let prompt = body["samplePrompt"] as? String, !prompt.isEmpty { config.samplePrompt = String(prompt.prefix(200)) }
 
         let output = modelsDirectory.appendingPathComponent(name + ".gguf")
@@ -732,5 +756,113 @@ extension DesktopApp {
             return false
         }
         return true
+    }
+
+    // MARK: - Model Optimizer & SQLite FTS5 Local RAG Routes
+
+    func handleOptimizerAndRAG(method: String, segments: [String], query: [String: String], body: [String: Any]?,
+                               reply: (Int, String, [String: Any]) -> Void) -> Bool {
+        guard segments.count >= 2 else { return false }
+        let root = segments[0]
+        let sub = segments[1]
+
+        if root == "optimizer" {
+            switch (method, sub) {
+            case ("GET", "models"):
+                let files = modelFiles(in: modelsDirectory, extensions: Self.llmExtensions)
+                let formats = ModelQuantizationFormat.allCases.map { f -> [String: Any] in
+                    ["id": f.rawValue, "name": f.displayName, "pureSwift": f.isPureSwiftSupported]
+                }
+                reply(200, "OK", [
+                    "models": files,
+                    "formats": formats,
+                    "hasLlamaQuantize": GGUFOptimizer.findLlamaQuantizeBinary() != nil
+                ])
+
+            case ("POST", "inspect"):
+                let rawPath = ((body?["path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawPath.isEmpty else { reply(400, "Bad Request", ["error": "Missing model path."]); return true }
+                let targetURL = rawPath.contains("/") || rawPath.contains("\\")
+                    ? expandPath(rawPath)
+                    : modelsDirectory.appendingPathComponent(rawPath)
+                do {
+                    let report = try GGUFInspector.inspect(url: targetURL)
+                    reply(200, "OK", ["report": report.toJSON()])
+                } catch {
+                    reply(400, "Bad Request", ["error": error.localizedDescription])
+                }
+
+            case ("POST", "optimize"):
+                let rawPath = ((body?["path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let fmtStr = ((body?["format"] as? String) ?? "q8_0").lowercased()
+                let prune = Float(max(0.0, min(0.5, Self.double(body?["pruneRatio"] ?? 0) ?? 0)))
+                guard !rawPath.isEmpty, let format = ModelQuantizationFormat(rawValue: fmtStr) else {
+                    reply(400, "Bad Request", ["error": "Provide valid model path and format (f16, q8_0, q4_k_m, q5_k_m, q3_k_m)."])
+                    return true
+                }
+                let inputURL = rawPath.contains("/") || rawPath.contains("\\")
+                    ? expandPath(rawPath)
+                    : modelsDirectory.appendingPathComponent(rawPath)
+                let outURL: URL? = ((body?["outputPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+                    $0.isEmpty ? nil : expandPath($0)
+                }
+                do {
+                    let result = try GGUFOptimizer.optimize(inputURL: inputURL, outputURL: outURL, format: format, pruneRatio: prune)
+                    reply(200, "OK", ["result": result.toJSON()])
+                } catch {
+                    reply(400, "Bad Request", ["error": error.localizedDescription])
+                }
+
+            case ("GET", "benchmarks"):
+                let items = (database?.listModelBenchmarks(limit: 50) ?? []).map { $0.toJSON() }
+                reply(200, "OK", ["benchmarks": items])
+
+            default:
+                return false
+            }
+            return true
+        }
+
+        if root == "rag" {
+            guard let db = database else {
+                reply(500, "Internal Server Error", ["error": "zigvee.db is not available."])
+                return true
+            }
+            switch (method, sub) {
+            case ("GET", "stats"):
+                let s = db.ragStats()
+                reply(200, "OK", ["documents": s.documents, "chunks": s.chunks, "fts5Available": s.fts5Available])
+
+            case ("POST", "index"):
+                var folders: [URL] = []
+                if let p = (body?["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+                    folders.append(expandPath(p))
+                }
+                do {
+                    let summary = try LocalRAG.rebuildIndex(database: db, folders: folders)
+                    reply(200, "OK", ["summary": summary.toJSON()])
+                } catch {
+                    reply(400, "Bad Request", ["error": error.localizedDescription])
+                }
+
+            case ("GET", "search"):
+                let q = (query["q"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let src = (query["source"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let limit = max(1, min(25, Int(query["limit"] ?? "10") ?? 10))
+                let hits = LocalRAG.search(
+                    query: q,
+                    database: db,
+                    sourceType: (src.isEmpty || src == "all") ? nil : src,
+                    limit: limit
+                )
+                reply(200, "OK", ["query": q, "count": hits.count, "hits": hits.map { $0.toJSON() }])
+
+            default:
+                return false
+            }
+            return true
+        }
+
+        return false
     }
 }

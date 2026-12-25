@@ -765,6 +765,7 @@ final class DesktopApp: @unchecked Sendable {
             if handleTools(method: method, segments: segments, query: query, body: body, headers: request.headers, reply: reply) { return true }
             if handleModelManager(method: method, segments: segments, query: query, body: body, reply: reply) { return true }
             if handleTrainer(method: method, segments: segments, query: query, body: body, reply: reply) { return true }
+            if handleOptimizerAndRAG(method: method, segments: segments, query: query, body: body, reply: reply) { return true }
             reply(404, "Not Found", ["error": "Unknown desktop API route: \(method) \(path)"])
         }
         return true
