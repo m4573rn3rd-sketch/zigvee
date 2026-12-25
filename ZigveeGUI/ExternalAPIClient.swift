@@ -518,6 +518,8 @@ final class ExternalAPISettingsStore: ObservableObject {
     @Published var claudeModel: String = ExternalAPIProvider.claude.defaultModel
 
     let storageURL: URL
+    let databaseURL: URL
+    private let database: ZigveeDatabase?
 
     nonisolated static var defaultStorageURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -525,8 +527,19 @@ final class ExternalAPISettingsStore: ObservableObject {
         return base.appendingPathComponent("LocalAI/api_keys.json")
     }
 
-    init(storageURL: URL = ExternalAPISettingsStore.defaultStorageURL) {
-        self.storageURL = storageURL
+    init(storageURL: URL = ExternalAPISettingsStore.defaultStorageURL, databaseURL: URL? = nil) {
+        let std = storageURL.standardizedFileURL
+        self.storageURL = std
+        let resolvedDB: URL
+        if let databaseURL {
+            resolvedDB = databaseURL.standardizedFileURL
+        } else if std == Self.defaultStorageURL.standardizedFileURL {
+            resolvedDB = ZigveeDatabase.defaultDatabaseURL
+        } else {
+            resolvedDB = std.deletingLastPathComponent().appendingPathComponent("zigvee.db")
+        }
+        self.databaseURL = resolvedDB
+        self.database = try? ZigveeDatabase.shared(at: resolvedDB)
         load()
     }
 
@@ -565,6 +578,24 @@ final class ExternalAPISettingsStore: ObservableObject {
     }
 
     func save() {
+        if let db = database {
+            try? db.upsertAPIKey(
+                provider: ExternalAPIProvider.gemini.rawValue,
+                apiKey: apiKey(for: .gemini),
+                selectedModel: modelName(for: .gemini)
+            )
+            try? db.upsertAPIKey(
+                provider: ExternalAPIProvider.openai.rawValue,
+                apiKey: apiKey(for: .openai),
+                selectedModel: modelName(for: .openai)
+            )
+            try? db.upsertAPIKey(
+                provider: ExternalAPIProvider.claude.rawValue,
+                apiKey: apiKey(for: .claude),
+                selectedModel: modelName(for: .claude)
+            )
+            return
+        }
         let config = ExternalAPIConfigDisk(
             keys: [
                 ExternalAPIProvider.gemini.rawValue: apiKey(for: .gemini),
@@ -600,6 +631,19 @@ final class ExternalAPISettingsStore: ObservableObject {
     }
 
     private func load() {
+        if let db = database {
+            let rows = db.listAPIKeys()
+            if !rows.isEmpty {
+                geminiKey = rows[ExternalAPIProvider.gemini.rawValue]?.apiKey ?? ""
+                openaiKey = rows[ExternalAPIProvider.openai.rawValue]?.apiKey ?? ""
+                claudeKey = rows[ExternalAPIProvider.claude.rawValue]?.apiKey ?? ""
+                if let m = rows[ExternalAPIProvider.gemini.rawValue]?.selectedModel, !m.isEmpty { geminiModel = m }
+                if let m = rows[ExternalAPIProvider.openai.rawValue]?.selectedModel, !m.isEmpty { openaiModel = m }
+                if let m = rows[ExternalAPIProvider.claude.rawValue]?.selectedModel, !m.isEmpty { claudeModel = m }
+                return
+            }
+        }
+        // One-time migration from legacy api_keys.json
         guard let data = try? Data(contentsOf: storageURL),
               let cfg = try? JSONDecoder().decode(ExternalAPIConfigDisk.self, from: data) else {
             return
@@ -611,6 +655,7 @@ final class ExternalAPISettingsStore: ObservableObject {
         if let m = cfg.models[ExternalAPIProvider.gemini.rawValue], !m.isEmpty { geminiModel = m }
         if let m = cfg.models[ExternalAPIProvider.openai.rawValue], !m.isEmpty { openaiModel = m }
         if let m = cfg.models[ExternalAPIProvider.claude.rawValue], !m.isEmpty { claudeModel = m }
+        save()
     }
 }
 

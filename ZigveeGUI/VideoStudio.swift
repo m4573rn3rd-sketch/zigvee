@@ -214,13 +214,26 @@ struct VideoGenerationResult: Sendable {
 
 final class VideoLibraryStore {
     let directory: URL
+    let databaseURL: URL
     private let indexURL: URL
+    private let database: ZigveeDatabase?
 
-    init(directory: URL? = nil) {
-        let base = directory ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/Zigvee/videos")
+    init(directory: URL? = nil, databaseURL: URL? = nil) {
+        let defaultBase = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents/Zigvee/videos").standardizedFileURL
+        let base = (directory ?? defaultBase).standardizedFileURL
         self.directory = base
         self.indexURL = base.appendingPathComponent("video_library.json")
+        let resolvedDB: URL
+        if let databaseURL {
+            resolvedDB = databaseURL.standardizedFileURL
+        } else if base == defaultBase {
+            resolvedDB = ZigveeDatabase.defaultDatabaseURL
+        } else {
+            resolvedDB = base.appendingPathComponent("zigvee.db")
+        }
+        self.databaseURL = resolvedDB
+        self.database = try? ZigveeDatabase.shared(at: resolvedDB)
     }
 
     func ensureDirectory() {
@@ -232,16 +245,55 @@ final class VideoLibraryStore {
     }
 
     func loadVideos() -> [VideoItem] {
+        if let db = database {
+            let rows = db.listMediaItems(kind: "macos_video")
+            if !rows.isEmpty || db.getKV(namespace: "macos", key: "video_library_migrated") == "true" {
+                let decoder = JSONDecoder()
+                let items: [VideoItem] = rows.compactMap { row in
+                    guard let meta = row["metadataJSON"] as? String,
+                          let data = meta.data(using: .utf8) else { return nil }
+                    return try? decoder.decode(VideoItem.self, from: data)
+                }
+                return items
+                    .filter { FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
+                    .sorted { $0.createdAt > $1.createdAt }
+            }
+        }
+        // One-time migration from legacy video_library.json
         guard let data = try? Data(contentsOf: indexURL),
               let decoded = try? JSONDecoder().decode([VideoItem].self, from: data) else {
             return []
         }
-        return decoded
+        let filtered = decoded
             .filter { FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
             .sorted { $0.createdAt > $1.createdAt }
+        saveVideos(filtered)
+        return filtered
     }
 
     func saveVideos(_ items: [VideoItem]) {
+        if let db = database {
+            let enc = JSONEncoder()
+            let iso = ISO8601DateFormatter()
+            let rows: [(id: String, kind: String, title: String, prompt: String, model: String, filePath: String, metadataJSON: String, favorite: Bool, createdAt: String)] = items.compactMap { v in
+                guard let data = try? enc.encode(v),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return (
+                    id: v.id.uuidString,
+                    kind: "macos_video",
+                    title: v.title,
+                    prompt: v.prompt,
+                    model: v.modelName,
+                    filePath: v.fileName,
+                    metadataJSON: json,
+                    favorite: false,
+                    createdAt: iso.string(from: v.createdAt)
+                )
+            }
+            try? db.replaceMediaItems(rows, forKind: "macos_video")
+            try? db.setKV(namespace: "macos", key: "video_library_migrated", json: "true")
+            return
+        }
         ensureDirectory()
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -1,0 +1,1038 @@
+#if canImport(SQLite3)
+import SQLite3
+#elseif canImport(CSQLite)
+import CSQLite
+#endif
+import Foundation
+
+private let ZIGVEE_SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+enum ZigveeDatabaseError: LocalizedError {
+    case openFailed(String)
+    case execFailed(String)
+    case prepareFailed(String)
+    case stepFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .openFailed(let msg): return "SQLite open failed: \(msg)"
+        case .execFailed(let msg): return "SQLite exec failed: \(msg)"
+        case .prepareFailed(let msg): return "SQLite prepare failed: \(msg)"
+        case .stepFailed(let msg): return "SQLite step failed: \(msg)"
+        }
+    }
+}
+
+/// Thread-safe, cross-platform (macOS, Windows, Linux) SQLite WAL database for `zigvee.db`.
+/// Stores settings, API keys, MCP servers, Markdown memory notes, folders, conversations,
+/// studio media metadata, singer profiles, token usage, tool logs, and MCP task history.
+final class ZigveeDatabase: @unchecked Sendable {
+    let databaseURL: URL
+    private let lock = NSRecursiveLock()
+    private var db: OpaquePointer?
+
+    private static let sharedLock = NSLock()
+    private static var sharedCache: [String: ZigveeDatabase] = [:]
+
+    static var defaultDatabaseURL: URL {
+        if let env = ProcessInfo.processInfo.environment["ZIGVEE_DB_PATH"],
+           !env.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return expandPath(env)
+        }
+        return expandPath("~/Documents/Zigvee/zigvee.db")
+    }
+
+    static func shared(at url: URL = defaultDatabaseURL) throws -> ZigveeDatabase {
+        let std = url.standardizedFileURL
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        if let existing = sharedCache[std.path] {
+            return existing
+        }
+        let created = try ZigveeDatabase(url: std)
+        sharedCache[std.path] = created
+        return created
+    }
+
+    init(url: URL) throws {
+        self.databaseURL = url.standardizedFileURL
+        try createParentDirectory()
+        try openDatabase()
+        applyPosixPermissions()
+        try setPRAGMAs()
+        try createSchemaTables()
+        try execRaw("PRAGMA user_version = 1;")
+        // Forward-compatible column addition if opening an existing v1 db without folders.icon
+        try? execRaw("ALTER TABLE folders ADD COLUMN icon TEXT NOT NULL DEFAULT '';")
+    }
+
+    deinit {
+        close()
+    }
+
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let handle = db {
+            _ = sqlite3_wal_checkpoint_v2(handle, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+            sqlite3_close(handle)
+            db = nil
+        }
+    }
+
+    private func createParentDirectory() throws {
+        try FileManager.default.createDirectory(
+            at: databaseURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+    }
+
+    private func openDatabase() throws {
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(databaseURL.path, &handle, flags, nil)
+        guard rc == SQLITE_OK, let opened = handle else {
+            let msg = handle.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "code \(rc)"
+            if let handle { sqlite3_close(handle) }
+            throw ZigveeDatabaseError.openFailed("\(databaseURL.path): \(msg)")
+        }
+        self.db = opened
+    }
+
+    private func applyPosixPermissions() {
+        #if !os(Windows)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: databaseURL.path)
+        #endif
+    }
+
+    private func setPRAGMAs() throws {
+        try execRaw("""
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
+        """)
+    }
+
+    private func createSchemaTables() throws {
+        try execRaw("""
+        CREATE TABLE IF NOT EXISTS kv_store (
+            namespace TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(namespace, key)
+        );
+
+        CREATE TABLE IF NOT EXISTS api_keys (
+            provider TEXT PRIMARY KEY,
+            api_key TEXT NOT NULL,
+            selected_model TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS mcp_servers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            url TEXT NOT NULL,
+            api_key TEXT NOT NULL DEFAULT '',
+            model_name TEXT NOT NULL DEFAULT '',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS memory_notes (
+            topic TEXT PRIMARY KEY,
+            content TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS folders (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '',
+            icon TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            folder_id TEXT NOT NULL DEFAULT '',
+            provider TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            pinned INTEGER NOT NULL DEFAULT 0,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS media_items (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL DEFAULT '',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            favorite INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_media_kind_created ON media_items(kind, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS singer_profiles (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS token_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            prompt_tokens INTEGER NOT NULL,
+            completion_tokens INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS tool_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tool_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS mcp_tasks (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            label TEXT NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            stage TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            started_at TEXT NOT NULL DEFAULT '',
+            finished_at TEXT NOT NULL DEFAULT ''
+        );
+        """)
+    }
+
+    private func execRaw(_ sql: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(handle, sql, nil, nil, &errMsg)
+        if rc != SQLITE_OK {
+            let text = errMsg.map { String(cString: $0) } ?? "code \(rc)"
+            if let errMsg { sqlite3_free(errMsg) }
+            throw ZigveeDatabaseError.execFailed(text)
+        }
+    }
+
+    private func lastError(_ handle: OpaquePointer?) -> String {
+        handle.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "unknown sqlite error"
+    }
+
+    private func colString(_ stmt: OpaquePointer?, _ index: Int32) -> String {
+        guard let ptr = sqlite3_column_text(stmt, index) else { return "" }
+        return String(cString: ptr)
+    }
+
+    private func isoNow(_ date: Date = Date()) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+
+    // MARK: - Key-Value Store (settings, workspace, storage paths, JSON blobs)
+
+    func setKV(namespace: String, key: String, json: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "INSERT OR REPLACE INTO kv_store (namespace, key, value_json, updated_at) VALUES (?, ?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, namespace, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, key, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, json, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func getKV(namespace: String, key: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        let sql = "SELECT value_json FROM kv_store WHERE namespace = ? AND key = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, namespace, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, key, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return colString(stmt, 0)
+    }
+
+    func deleteKV(namespace: String, key: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "DELETE FROM kv_store WHERE namespace = ? AND key = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, namespace, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, key, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listKV(namespace: String) -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [:] }
+        let sql = "SELECT key, value_json FROM kv_store WHERE namespace = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, namespace, -1, ZIGVEE_SQLITE_TRANSIENT)
+        var out: [String: String] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out[colString(stmt, 0)] = colString(stmt, 1)
+        }
+        return out
+    }
+
+    // MARK: - API Keys
+
+    func upsertAPIKey(provider: String, apiKey: String, selectedModel: String = "") throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "INSERT OR REPLACE INTO api_keys (provider, api_key, selected_model, updated_at) VALUES (?, ?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, provider, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, apiKey, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, selectedModel, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func getAPIKey(provider: String) -> (apiKey: String, selectedModel: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        let sql = "SELECT api_key, selected_model FROM api_keys WHERE provider = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, provider, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return (colString(stmt, 0), colString(stmt, 1))
+    }
+
+    func listAPIKeys() -> [String: (apiKey: String, selectedModel: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [:] }
+        let sql = "SELECT provider, api_key, selected_model FROM api_keys"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String: (apiKey: String, selectedModel: String)] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out[colString(stmt, 0)] = (colString(stmt, 1), colString(stmt, 2))
+        }
+        return out
+    }
+
+    func deleteAPIKey(provider: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "DELETE FROM api_keys WHERE provider = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, provider, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    // MARK: - MCP Servers
+
+    func upsertMCPServer(id: String, name: String, url: String, apiKey: String, modelName: String, enabled: Bool) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "INSERT OR REPLACE INTO mcp_servers (id, name, url, api_key, model_name, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, name, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, url, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, apiKey, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, modelName, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int(stmt, 6, enabled ? 1 : 0)
+        sqlite3_bind_text(stmt, 7, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listMCPServers() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT id, name, url, api_key, model_name, enabled, updated_at FROM mcp_servers ORDER BY name ASC"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "id": colString(stmt, 0),
+                "name": colString(stmt, 1),
+                "url": colString(stmt, 2),
+                "apiKey": colString(stmt, 3),
+                "modelName": colString(stmt, 4),
+                "isEnabled": sqlite3_column_int(stmt, 5) != 0,
+                "updatedAt": colString(stmt, 6)
+            ])
+        }
+        return out
+    }
+
+    func deleteMCPServer(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "DELETE FROM mcp_servers WHERE id = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func replaceMCPServers(_ servers: [[String: Any]]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        try execRaw("BEGIN IMMEDIATE;")
+        do {
+            try execRaw("DELETE FROM mcp_servers;")
+            let sql = "INSERT INTO mcp_servers (id, name, url, api_key, model_name, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+            }
+            defer { sqlite3_finalize(stmt) }
+            let now = isoNow()
+            for s in servers {
+                let id = (s["id"] as? String) ?? UUID().uuidString
+                let name = (s["name"] as? String) ?? "MCP Server"
+                let url = (s["url"] as? String) ?? ""
+                let apiKey = (s["apiKey"] as? String) ?? ""
+                let modelName = (s["modelName"] as? String) ?? ""
+                let enabled = (s["isEnabled"] as? Bool) ?? true
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 2, name, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 3, url, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 4, apiKey, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 5, modelName, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_int(stmt, 6, enabled ? 1 : 0)
+                sqlite3_bind_text(stmt, 7, now, -1, ZIGVEE_SQLITE_TRANSIENT)
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw ZigveeDatabaseError.stepFailed(lastError(handle))
+                }
+            }
+            try execRaw("COMMIT;")
+        } catch {
+            try? execRaw("ROLLBACK;")
+            throw error
+        }
+    }
+
+    // MARK: - Markdown Memory Notes (inside zigvee.db)
+
+    func upsertMemoryNote(topic: String, content: String, updatedAt: Date = Date()) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "INSERT OR REPLACE INTO memory_notes (topic, content, updated_at) VALUES (?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, topic, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, content, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, isoNow(updatedAt), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func getMemoryNote(topic: String) -> (content: String, updatedAt: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        let sql = "SELECT content, updated_at FROM memory_notes WHERE topic = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, topic, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return (colString(stmt, 0), colString(stmt, 1))
+    }
+
+    func listMemoryNotes() -> [(topic: String, content: String, updatedAt: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT topic, content, updated_at FROM memory_notes ORDER BY CASE WHEN topic = 'MEMORY.md' THEN 0 ELSE 1 END, lower(topic) ASC"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [(String, String, String)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append((colString(stmt, 0), colString(stmt, 1), colString(stmt, 2)))
+        }
+        return out
+    }
+
+    func deleteMemoryNote(topic: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "DELETE FROM memory_notes WHERE topic = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, topic, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    // MARK: - Folders
+
+    func replaceFolders(_ folders: [[String: Any]]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        try execRaw("BEGIN IMMEDIATE;")
+        do {
+            try execRaw("DELETE FROM folders;")
+            let sql = "INSERT INTO folders (id, name, color, icon, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+            }
+            defer { sqlite3_finalize(stmt) }
+            let now = isoNow()
+            for (idx, f) in folders.enumerated() {
+                let id = (f["id"] as? String) ?? UUID().uuidString
+                let name = (f["name"] as? String) ?? "Folder"
+                let color = (f["colorHex"] as? String) ?? (f["color"] as? String) ?? ""
+                let icon = (f["icon"] as? String) ?? ""
+                let order = (f["sortOrder"] as? Int) ?? idx
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 2, name, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 3, color, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 4, icon, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_int(stmt, 5, Int32(order))
+                sqlite3_bind_text(stmt, 6, now, -1, ZIGVEE_SQLITE_TRANSIENT)
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw ZigveeDatabaseError.stepFailed(lastError(handle))
+                }
+            }
+            try execRaw("COMMIT;")
+        } catch {
+            try? execRaw("ROLLBACK;")
+            throw error
+        }
+    }
+
+    func listFolders() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT id, name, color, icon, sort_order FROM folders ORDER BY sort_order ASC, lower(name) ASC"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            var row: [String: Any] = [
+                "id": colString(stmt, 0),
+                "name": colString(stmt, 1),
+                "sortOrder": Int(sqlite3_column_int(stmt, 4))
+            ]
+            let color = colString(stmt, 2)
+            if !color.isEmpty {
+                row["color"] = color
+                row["colorHex"] = color
+            }
+            let icon = colString(stmt, 3)
+            if !icon.isEmpty {
+                row["icon"] = icon
+            }
+            out.append(row)
+        }
+        return out
+    }
+
+    // MARK: - Conversations
+
+    func upsertConversation(
+        id: String,
+        title: String,
+        folderId: String = "",
+        provider: String = "",
+        model: String = "",
+        pinned: Bool = false,
+        tagsJSON: String = "[]",
+        payloadJSON: String,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT OR REPLACE INTO conversations
+        (id, title, folder_id, provider, model, pinned, tags_json, payload_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        let now = isoNow()
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, title, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, folderId, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, provider, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, model, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int(stmt, 6, pinned ? 1 : 0)
+        sqlite3_bind_text(stmt, 7, tagsJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 8, payloadJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 9, createdAt ?? now, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 10, updatedAt ?? now, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func getConversationPayload(id: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        let sql = "SELECT payload_json FROM conversations WHERE id = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return colString(stmt, 0)
+    }
+
+    func listConversationPayloads() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT payload_json FROM conversations ORDER BY pinned DESC, updated_at DESC"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(colString(stmt, 0))
+        }
+        return out
+    }
+
+    func deleteConversation(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "DELETE FROM conversations WHERE id = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func searchConversations(query: String, limit: Int = 50) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let q = "%\(query.trimmingCharacters(in: .whitespacesAndNewlines))%"
+        let sql = """
+        SELECT payload_json FROM conversations
+        WHERE title LIKE ? COLLATE NOCASE
+           OR tags_json LIKE ? COLLATE NOCASE
+           OR payload_json LIKE ? COLLATE NOCASE
+        ORDER BY updated_at DESC
+        LIMIT ?
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, q, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, q, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, q, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int(stmt, 4, Int32(max(1, limit)))
+        var out: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(colString(stmt, 0))
+        }
+        return out
+    }
+
+    // MARK: - Media Library Items (Picture, Video, Music Studios)
+
+    func upsertMediaItem(
+        id: String,
+        kind: String,
+        title: String,
+        prompt: String = "",
+        model: String = "",
+        filePath: String = "",
+        metadataJSON: String = "{}",
+        favorite: Bool = false,
+        createdAt: String? = nil
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT OR REPLACE INTO media_items
+        (id, kind, title, prompt, model, file_path, metadata_json, favorite, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, kind, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, title, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, prompt, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, model, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 6, filePath, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, metadataJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int(stmt, 8, favorite ? 1 : 0)
+        sqlite3_bind_text(stmt, 9, createdAt ?? isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listMediaItems(kind: String? = nil) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = kind != nil
+            ? "SELECT id, kind, title, prompt, model, file_path, metadata_json, favorite, created_at FROM media_items WHERE kind = ? ORDER BY created_at DESC"
+            : "SELECT id, kind, title, prompt, model, file_path, metadata_json, favorite, created_at FROM media_items ORDER BY created_at DESC"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        if let kind {
+            sqlite3_bind_text(stmt, 1, kind, -1, ZIGVEE_SQLITE_TRANSIENT)
+        }
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "id": colString(stmt, 0),
+                "kind": colString(stmt, 1),
+                "title": colString(stmt, 2),
+                "prompt": colString(stmt, 3),
+                "model": colString(stmt, 4),
+                "filePath": colString(stmt, 5),
+                "metadataJSON": colString(stmt, 6),
+                "favorite": sqlite3_column_int(stmt, 7) != 0,
+                "createdAt": colString(stmt, 8)
+            ])
+        }
+        return out
+    }
+
+    func deleteMediaItem(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "DELETE FROM media_items WHERE id = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func replaceMediaItems(_ items: [(id: String, kind: String, title: String, prompt: String, model: String, filePath: String, metadataJSON: String, favorite: Bool, createdAt: String)], forKind: String? = nil) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        try execRaw("BEGIN IMMEDIATE;")
+        do {
+            if let forKind {
+                var delStmt: OpaquePointer?
+                guard sqlite3_prepare_v2(handle, "DELETE FROM media_items WHERE kind = ?", -1, &delStmt, nil) == SQLITE_OK else {
+                    throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+                }
+                defer { sqlite3_finalize(delStmt) }
+                sqlite3_bind_text(delStmt, 1, forKind, -1, ZIGVEE_SQLITE_TRANSIENT)
+                guard sqlite3_step(delStmt) == SQLITE_DONE else {
+                    throw ZigveeDatabaseError.stepFailed(lastError(handle))
+                }
+            } else {
+                try execRaw("DELETE FROM media_items;")
+            }
+            let sql = """
+            INSERT OR REPLACE INTO media_items
+            (id, kind, title, prompt, model, file_path, metadata_json, favorite, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+            }
+            defer { sqlite3_finalize(stmt) }
+            for item in items {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                sqlite3_bind_text(stmt, 1, item.id, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 2, item.kind, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 3, item.title, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 4, item.prompt, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 5, item.model, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 6, item.filePath, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 7, item.metadataJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_int(stmt, 8, item.favorite ? 1 : 0)
+                sqlite3_bind_text(stmt, 9, item.createdAt, -1, ZIGVEE_SQLITE_TRANSIENT)
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw ZigveeDatabaseError.stepFailed(lastError(handle))
+                }
+            }
+            try execRaw("COMMIT;")
+        } catch {
+            try? execRaw("ROLLBACK;")
+            throw error
+        }
+    }
+
+    // MARK: - Singer Profiles, Token Usage & Tool Logs
+
+    func replaceSingerProfiles(_ profiles: [(id: String, name: String, payloadJSON: String)]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        try execRaw("BEGIN IMMEDIATE;")
+        do {
+            try execRaw("DELETE FROM singer_profiles;")
+            let sql = "INSERT INTO singer_profiles (id, name, payload_json, updated_at) VALUES (?, ?, ?, ?)"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+            }
+            defer { sqlite3_finalize(stmt) }
+            let now = isoNow()
+            for p in profiles {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                sqlite3_bind_text(stmt, 1, p.id, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 2, p.name, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 3, p.payloadJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 4, now, -1, ZIGVEE_SQLITE_TRANSIENT)
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw ZigveeDatabaseError.stepFailed(lastError(handle))
+                }
+            }
+            try execRaw("COMMIT;")
+        } catch {
+            try? execRaw("ROLLBACK;")
+            throw error
+        }
+    }
+
+    func listSingerProfilePayloads() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT payload_json FROM singer_profiles ORDER BY rowid ASC"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(colString(stmt, 0))
+        }
+        return out
+    }
+
+    func insertTokenUsage(provider: String, model: String = "", promptTokens: Int, completionTokens: Int) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "INSERT INTO token_usage (provider, model, prompt_tokens, completion_tokens, created_at) VALUES (?, ?, ?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, provider, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, model, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int64(stmt, 3, Int64(promptTokens))
+        sqlite3_bind_int64(stmt, 4, Int64(completionTokens))
+        sqlite3_bind_text(stmt, 5, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func insertToolLog(toolName: String, status: String, summary: String, payloadJSON: String = "{}") throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "INSERT INTO tool_log (tool_name, status, summary, payload_json, created_at) VALUES (?, ?, ?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, toolName, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, status, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, summary, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, payloadJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    // MARK: - MCP Task Queue Persistence
+
+    func upsertMCPTask(
+        id: String,
+        kind: String,
+        label: String,
+        prompt: String,
+        status: String,
+        stage: String,
+        error: String = "",
+        createdAt: String,
+        startedAt: String = "",
+        finishedAt: String = ""
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT OR REPLACE INTO mcp_tasks
+        (id, kind, label, prompt, status, stage, error, created_at, started_at, finished_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, kind, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, label, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, prompt, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, status, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 6, stage, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, error, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 8, createdAt, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 9, startedAt, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 10, finishedAt, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listRecentMCPTasks(limit: Int = 30) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT id, kind, label, prompt, status, stage, error, created_at, started_at, finished_at FROM mcp_tasks ORDER BY created_at DESC LIMIT ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            var row: [String: Any] = [
+                "id": colString(stmt, 0),
+                "kind": colString(stmt, 1),
+                "label": colString(stmt, 2),
+                "prompt": colString(stmt, 3),
+                "status": colString(stmt, 4),
+                "stage": colString(stmt, 5),
+                "created_at": colString(stmt, 7)
+            ]
+            let err = colString(stmt, 6)
+            if !err.isEmpty { row["error"] = err }
+            let st = colString(stmt, 8)
+            if !st.isEmpty { row["started_at"] = st }
+            let fin = colString(stmt, 9)
+            if !fin.isEmpty { row["finished_at"] = fin }
+            out.append(row)
+        }
+        return out
+    }
+}

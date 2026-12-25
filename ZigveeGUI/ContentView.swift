@@ -1519,7 +1519,7 @@ struct SettingsSheetView: View {
                     // 3. External APIs (Gemini, ChatGPT, Claude)
                     GroupBox("External APIs (Google Gemini, OpenAI ChatGPT, Anthropic Claude)") {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Keys are saved privately on your Mac (0600 in ~/Library/Application Support/Zigvee/api_keys.json) and never uploaded to Git. Select any provider from the top Model dropdown to chat using its API.")
+                            Text("Keys are saved privately on your Mac (0600 in ~/Documents/Zigvee/zigvee.db) and never uploaded to Git. Select any provider from the top Model dropdown to chat using its API.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
 

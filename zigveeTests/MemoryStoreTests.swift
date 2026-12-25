@@ -235,8 +235,8 @@ final class MemoryStoreTests: XCTestCase {
         apiStore.geminiModel = "gemini-2.5-pro"
         apiStore.save()
 
-        // Verify persistence & 0600 owner-only permissions
-        let attrs = try FileManager.default.attributesOfItem(atPath: keyURL.path)
+        // Verify persistence & 0600 owner-only permissions on zigvee.db
+        let attrs = try FileManager.default.attributesOfItem(atPath: apiStore.databaseURL.path)
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
 
         let reloaded = ExternalAPISettingsStore(storageURL: keyURL)
@@ -527,7 +527,7 @@ final class MemoryStoreTests: XCTestCase {
         let store = MCPSettingsStore(storageURL: storeURL)
         let added = store.addServer(name: "MCP Server", url: "http://192.168.1.50:8090/mcp", modelName: "qwen2.5:0.5b")
 
-        let attrs = try FileManager.default.attributesOfItem(atPath: storeURL.path)
+        let attrs = try FileManager.default.attributesOfItem(atPath: store.databaseURL.path)
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
 
         let reloaded = MCPSettingsStore(storageURL: storeURL)
@@ -628,8 +628,11 @@ final class MemoryStoreTests: XCTestCase {
         let status = await MCPClient.inspectServer(clientCfg)
         XCTAssertTrue(status.isOnline)
         XCTAssertTrue(status.serverInfo.contains("zigvee-mcp"))
-        XCTAssertEqual(status.discoveredTools.count, 5)
+        XCTAssertEqual(status.discoveredTools.count, 8)
         XCTAssertTrue(status.discoveredTools.contains(where: { $0.name == "generate_image" }))
+        XCTAssertTrue(status.discoveredTools.contains(where: { $0.name == "generate_music" }))
+        XCTAssertTrue(status.discoveredTools.contains(where: { $0.name == "generate_video" }))
+        XCTAssertTrue(status.discoveredTools.contains(where: { $0.name == "memory_write" }))
         XCTAssertEqual(ImageGenerationBackend.fromAgentHint("mcp"), .mcpServer)
 
         let out = try await MCPClient.callTool(server: clientCfg, name: "memory_read", arguments: [:])

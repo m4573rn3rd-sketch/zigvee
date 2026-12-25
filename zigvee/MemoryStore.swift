@@ -26,38 +26,95 @@ enum MemoryStoreError: LocalizedError {
     }
 }
 
-/// Manages persistent Markdown (`.md`) memory files for both the CLI (`local-ai`) and macOS app (`Zigvee.app`).
+/// Manages persistent Markdown memory notes stored inside `zigvee.db` (`memory_notes` table),
+/// automatically migrating any legacy `.md` files from disk on first open.
 final class MemoryStore {
     static let defaultMainFileName = "MEMORY.md"
     static let defaultMaxPromptChars = 2600
 
-    /// Shared store defaulting to `~/Documents/Zigvee/memory` (or `LOCAL_AI_MEMORY_DIR` env / Settings override).
+    /// Shared store backed by `zigvee.db` (`ZigveeDatabase.defaultDatabaseURL`),
+    /// auto-migrating legacy Markdown files from `~/Documents/Zigvee/memory` (or override dir).
     static var shared: MemoryStore {
         if let env = ProcessInfo.processInfo.environment["LOCAL_AI_MEMORY_DIR"],
            !env.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return MemoryStore(directory: expandPath(env))
+            let dir = expandPath(env)
+            return MemoryStore(directory: dir, databaseURL: dir.appendingPathComponent("zigvee.db"))
         }
         #if os(macOS)
         if let saved = UserDefaults.standard.string(forKey: "zigvee_storage_memoryFiles"),
            !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return MemoryStore(directory: expandPath(saved))
+            let dir = expandPath(saved)
+            return MemoryStore(directory: dir, databaseURL: ZigveeDatabase.defaultDatabaseURL)
         }
         #endif
-        return MemoryStore(directory: expandPath("~/Documents/Zigvee/memory"))
+        return MemoryStore(
+            directory: expandPath("~/Documents/Zigvee/memory"),
+            databaseURL: ZigveeDatabase.defaultDatabaseURL
+        )
     }
 
     let directory: URL
+    let databaseURL: URL
+    private let databaseLock = NSLock()
+    private var cachedDatabase: ZigveeDatabase?
+    private var didMigrateLegacy = false
 
-    init(directory: URL) {
+    init(directory: URL, databaseURL: URL? = nil) {
         self.directory = directory.standardizedFileURL
+        self.databaseURL = (databaseURL ?? directory.appendingPathComponent("zigvee.db")).standardizedFileURL
     }
 
-    /// Ensures the memory folder exists on disk.
+    /// Lazily opens `zigvee.db` and performs one-time import of any legacy `.md` files in `directory`.
+    private func openDatabase() throws -> ZigveeDatabase {
+        databaseLock.lock()
+        defer { databaseLock.unlock() }
+        let db: ZigveeDatabase
+        if let existing = cachedDatabase {
+            db = existing
+        } else {
+            db = try ZigveeDatabase.shared(at: databaseURL)
+            cachedDatabase = db
+        }
+        if !didMigrateLegacy {
+            didMigrateLegacy = true
+            migrateLegacyMarkdownFilesIfNeeded(db: db)
+        }
+        return db
+    }
+
+    private func migrateLegacyMarkdownFilesIfNeeded(db: ZigveeDatabase) {
+        let markerKey = "memory_md_\(directory.path)"
+        if db.getKV(namespace: "migration", key: markerKey) != nil {
+            return
+        }
+        if let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in urls where url.pathExtension.lowercased() == "md" {
+                let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
+                guard vals?.isRegularFile != false else { continue }
+                let filename = url.lastPathComponent
+                if db.getMemoryNote(topic: filename) == nil,
+                   let text = try? String(contentsOf: url, encoding: .utf8) {
+                    try? db.upsertMemoryNote(
+                        topic: filename,
+                        content: text,
+                        updatedAt: vals?.contentModificationDate ?? Date()
+                    )
+                }
+            }
+        }
+        try? db.setKV(namespace: "migration", key: markerKey, json: "true")
+    }
+
+    /// Ensures the database parent folder (and memory directory if needed) exists on disk.
     func ensureDirectory() throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     }
 
-    /// Resolves a topic name to a safe `.md` file URL strictly inside `directory`.
+    /// Resolves a topic name to a safe `.md` note key strictly inside `directory`.
     /// Empty/`nil`/`"memory"` maps to `MEMORY.md`. Rejects path traversal (`..`, `/`, `\`).
     func resolveFileURL(topic: String?) throws -> URL {
         let raw = (topic ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -109,21 +166,13 @@ final class MemoryStore {
         return candidate
     }
 
-    /// Lists all `.md` memory files (`MEMORY.md` first, then alphabetical).
+    /// Lists all Markdown memory notes in `zigvee.db` (`MEMORY.md` first, then alphabetical).
     func listFiles() -> [MemoryFileInfo] {
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        let items: [MemoryFileInfo] = urls.compactMap { url in
-            guard url.pathExtension.lowercased() == "md" else { return nil }
-            let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
-            guard vals?.isRegularFile != false else { return nil }
-            let name = url.lastPathComponent
+        guard let db = try? openDatabase() else { return [] }
+        let iso = ISO8601DateFormatter()
+        return db.listMemoryNotes().map { row in
+            let name = row.topic
+            let url = directory.appendingPathComponent(name)
             let topic = name == Self.defaultMainFileName
                 ? "memory"
                 : url.deletingPathExtension().lastPathComponent
@@ -131,28 +180,23 @@ final class MemoryStore {
                 name: name,
                 topic: topic,
                 url: url,
-                bytes: vals?.fileSize ?? 0,
-                modifiedDate: vals?.contentModificationDate ?? .distantPast
+                bytes: row.content.utf8.count,
+                modifiedDate: iso.date(from: row.updatedAt) ?? .distantPast
             )
         }
-
-        return items.sorted { a, b in
-            if a.name == Self.defaultMainFileName { return true }
-            if b.name == Self.defaultMainFileName { return false }
-            return a.name.lowercased() < b.name.lowercased()
-        }
     }
 
-    /// Reads the full Markdown contents of `MEMORY.md` or `<topic>.md`.
+    /// Reads the full Markdown contents of `MEMORY.md` or `<topic>.md` from `zigvee.db`.
     func read(topic: String? = nil) throws -> String {
         let url = try resolveFileURL(topic: topic)
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        let db = try openDatabase()
+        guard let note = db.getMemoryNote(topic: url.lastPathComponent) else {
             throw MemoryStoreError.fileNotFound(url.lastPathComponent)
         }
-        return try String(contentsOf: url, encoding: .utf8)
+        return note.content
     }
 
-    /// Appends a dated Markdown bullet entry to `MEMORY.md` (or `<topic>.md`), creating the file if needed.
+    /// Appends a dated Markdown bullet entry to `MEMORY.md` (or `<topic>.md`) in `zigvee.db`.
     @discardableResult
     func appendEntry(topic: String? = nil, entry: String, date: Date = Date()) throws -> URL {
         let cleaned = entry.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -160,9 +204,8 @@ final class MemoryStore {
             throw MemoryStoreError.emptyEntry
         }
 
-        try ensureDirectory()
         let url = try resolveFileURL(topic: topic)
-        let fm = FileManager.default
+        let db = try openDatabase()
 
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
@@ -173,48 +216,48 @@ final class MemoryStore {
         let body = cleaned.hasPrefix("- ") ? String(cleaned.dropFirst(2)) : cleaned
         let bullet = "- [\(dateStamp)] \(body)\n"
 
-        if fm.fileExists(atPath: url.path) {
-            var existing = try String(contentsOf: url, encoding: .utf8)
+        let updated: String
+        if var existing = db.getMemoryNote(topic: url.lastPathComponent)?.content {
             if !existing.isEmpty && !existing.hasSuffix("\n") {
                 existing.append("\n")
             }
             existing.append(bullet)
-            try existing.write(to: url, atomically: true, encoding: .utf8)
+            updated = existing
         } else {
             let heading = titleForFile(url.lastPathComponent)
-            let initial = "# \(heading)\n\n\(bullet)"
-            try initial.write(to: url, atomically: true, encoding: .utf8)
+            updated = "# \(heading)\n\n\(bullet)"
         }
 
+        try db.upsertMemoryNote(topic: url.lastPathComponent, content: updated, updatedAt: date)
         return url
     }
 
-    /// Overwrites a `.md` memory file with full edited Markdown content.
+    /// Overwrites a Markdown memory note with full edited content in `zigvee.db`.
     @discardableResult
     func writeFull(topic: String? = nil, content: String) throws -> URL {
-        try ensureDirectory()
         let url = try resolveFileURL(topic: topic)
+        let db = try openDatabase()
         var text = content
         if !text.isEmpty && !text.hasSuffix("\n") {
             text.append("\n")
         }
-        try text.write(to: url, atomically: true, encoding: .utf8)
+        try db.upsertMemoryNote(topic: url.lastPathComponent, content: text)
         return url
     }
 
-    /// Removes lines containing `query` (case-insensitive) from the memory file and returns how many lines were removed.
+    /// Removes lines containing `query` (case-insensitive) from the memory note and returns how many lines were removed.
     @discardableResult
     func forget(topic: String? = nil, matching query: String) throws -> Int {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return 0 }
 
         let url = try resolveFileURL(topic: topic)
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        let db = try openDatabase()
+        guard let existing = db.getMemoryNote(topic: url.lastPathComponent)?.content else {
             throw MemoryStoreError.fileNotFound(url.lastPathComponent)
         }
 
-        let content = try String(contentsOf: url, encoding: .utf8)
-        let lines = content.components(separatedBy: .newlines)
+        let lines = existing.components(separatedBy: .newlines)
         var kept: [String] = []
         var removed = 0
 
@@ -231,17 +274,16 @@ final class MemoryStore {
 
         if removed > 0 {
             let updated = kept.joined(separator: "\n")
-            try updated.write(to: url, atomically: true, encoding: .utf8)
+            try db.upsertMemoryNote(topic: url.lastPathComponent, content: updated)
         }
         return removed
     }
 
-    /// Deletes a memory file by topic (or filename).
+    /// Deletes a memory note by topic (or filename) from `zigvee.db`.
     func deleteFile(topic: String?) throws {
         let url = try resolveFileURL(topic: topic)
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
-        }
+        let db = try openDatabase()
+        try db.deleteMemoryNote(topic: url.lastPathComponent)
     }
 
     /// Builds a compact Markdown memory block to inject into the system prompt so the model recalls saved notes.
@@ -250,8 +292,7 @@ final class MemoryStore {
         guard !files.isEmpty else { return nil }
 
         var parts: [String] = []
-        let mainURL = directory.appendingPathComponent(Self.defaultMainFileName)
-        if let mainText = try? String(contentsOf: mainURL, encoding: .utf8) {
+        if let mainText = try? read(topic: nil) {
             let trimmed = mainText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 let capped: String
@@ -271,7 +312,7 @@ final class MemoryStore {
 
         guard !parts.isEmpty else { return nil }
         return """
-        \n\n## Persistent User Memory (\(directory.path))
+        \n\n## Persistent User Memory (\(databaseURL.path))
         \(parts.joined(separator: "\n\n"))
         """
     }
