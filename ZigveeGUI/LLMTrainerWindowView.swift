@@ -141,6 +141,39 @@ struct LLMTrainerWindowView: View {
                                 }
 
                                 HStack(spacing: 8) {
+                                    Text("Export Quant")
+                                        .font(.caption)
+                                        .frame(width: 92, alignment: .leading)
+                                    Picker("Export Quant", selection: $trainer.config.exportQuantization) {
+                                        Text("F32 (Full)").tag(ModelQuantizationFormat.f32)
+                                        Text("F16 (2× smaller)").tag(ModelQuantizationFormat.f16)
+                                        Text("Q8_0 (3.8× smaller)").tag(ModelQuantizationFormat.q8_0)
+                                    }
+                                    .labelsHidden()
+                                    .disabled(trainer.isTraining)
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text("Weight Pruning")
+                                            .font(.caption)
+                                        Spacer()
+                                        Text(String(format: "%.0f%%", trainer.config.pruneRatio * 100))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Slider(
+                                        value: Binding(
+                                            get: { Double(trainer.config.pruneRatio) },
+                                            set: { trainer.config.pruneRatio = Float($0) }
+                                        ),
+                                        in: 0.0...0.4,
+                                        step: 0.05
+                                    )
+                                    .disabled(trainer.isTraining)
+                                }
+
+                                HStack(spacing: 8) {
                                     Text("Resume GGUF")
                                         .font(.caption)
                                         .frame(width: 92, alignment: .leading)

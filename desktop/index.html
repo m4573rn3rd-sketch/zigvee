@@ -30,6 +30,7 @@
       <div class="studio-nav" aria-label="Tools">
         <button class="studio-btn" id="modelsBtn" title="Download and manage models (Ctrl+Shift+G)">Get models</button>
         <button class="studio-btn" id="trainerBtn" title="Train a small GGUF model (Ctrl+Shift+T)">Train</button>
+        <button class="studio-btn" id="optimizerBtn" title="AI Model Optimizer & SQLite FTS5 RAG Search (Ctrl+Shift+O)">Optimize &amp; RAG</button>
         <button class="studio-btn" id="historyBtn" title="History, import and export (Ctrl+Shift+H)">History</button>
       </div>
       <div class="search">
@@ -318,6 +319,57 @@
         <button class="btn btn-strong" id="folderAdd">Add Folder</button>
       </div>
       <div class="dim small">Deleting a folder keeps its chats; they move back to Unfiled.</div>
+    </div>
+  </dialog>
+
+  <!-- AI Model Optimizer & SQLite FTS5 Local RAG -->
+  <dialog class="modal" id="optimizerModal">
+    <header class="modal-head">
+      <h1>Model Optimizer &amp; Local RAG</h1>
+      <span class="spacer"></span>
+      <button class="btn btn-strong" id="optimizerDone">Done</button>
+    </header>
+    <div class="settings-body stack">
+      <section class="stack">
+        <h2>GGUF Inspector, Quantizer &amp; Pruner</h2>
+        <div class="row">
+          <select id="optModelSelect" aria-label="GGUF model"></select>
+          <button class="btn" id="optInspectBtn" type="button">Inspect Fit</button>
+        </div>
+        <div id="optInspectBox" class="dim small">Select a local .gguf model to inspect architecture, RAM fit, and auto-tuned settings.</div>
+        <div class="row">
+          <select id="optFormatSelect" aria-label="Target quantization format">
+            <option value="q8_0">Q8_0 (8-bit GGML, ~3.8x smaller, Pure Swift)</option>
+            <option value="f16">F16 (Half precision, ~2.0x smaller, Pure Swift)</option>
+            <option value="q4_k_m">Q4_K_M (4-bit K-Quant, llama-quantize)</option>
+            <option value="q5_k_m">Q5_K_M (5-bit K-Quant, llama-quantize)</option>
+            <option value="q3_k_m">Q3_K_M (3-bit K-Quant, llama-quantize)</option>
+          </select>
+          <label class="small">Prune % <input id="optPruneInput" type="number" min="0" max="40" step="5" value="0" style="width:64px"></label>
+          <button class="btn btn-strong" id="optRunBtn" type="button">Optimize .gguf</button>
+        </div>
+        <div id="optResultBox" class="small"></div>
+      </section>
+      <hr>
+      <section class="stack">
+        <h2>Local RAG Search (zigvee.db SQLite FTS5)</h2>
+        <div class="row">
+          <input id="ragQueryInput" type="search" placeholder="Search memory notes, chats, and indexed files…">
+          <select id="ragSourceSelect" aria-label="RAG source filter" style="max-width:110px">
+            <option value="all">All</option>
+            <option value="memory">Memory</option>
+            <option value="chat">Chats</option>
+            <option value="file">Files</option>
+          </select>
+          <button class="btn btn-strong" id="ragSearchBtn" type="button">Search</button>
+        </div>
+        <div class="row">
+          <input id="ragFolderInput" type="text" placeholder="Optional folder/file path to index…">
+          <button class="btn" id="ragSyncBtn" type="button">Sync &amp; Index</button>
+          <span id="ragStatsBox" class="dim small"></span>
+        </div>
+        <div id="ragResultsBox" class="stack"></div>
+      </section>
     </div>
   </dialog>
 
