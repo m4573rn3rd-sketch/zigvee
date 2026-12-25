@@ -39,6 +39,8 @@ final class MCPSettingsStore: ObservableObject {
     @Published var testingServerID: UUID? = nil
 
     let storageURL: URL
+    let databaseURL: URL
+    private let database: ZigveeDatabase?
 
     nonisolated static var defaultStorageURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -46,8 +48,19 @@ final class MCPSettingsStore: ObservableObject {
         return base.appendingPathComponent("LocalAI/mcp_servers.json")
     }
 
-    init(storageURL: URL = MCPSettingsStore.defaultStorageURL) {
-        self.storageURL = storageURL
+    init(storageURL: URL = MCPSettingsStore.defaultStorageURL, databaseURL: URL? = nil) {
+        let std = storageURL.standardizedFileURL
+        self.storageURL = std
+        let resolvedDB: URL
+        if let databaseURL {
+            resolvedDB = databaseURL.standardizedFileURL
+        } else if std == Self.defaultStorageURL.standardizedFileURL {
+            resolvedDB = ZigveeDatabase.defaultDatabaseURL
+        } else {
+            resolvedDB = std.deletingLastPathComponent().appendingPathComponent("zigvee.db")
+        }
+        self.databaseURL = resolvedDB
+        self.database = try? ZigveeDatabase.shared(at: resolvedDB)
         load()
     }
 
@@ -107,6 +120,21 @@ final class MCPSettingsStore: ObservableObject {
     }
 
     func save() {
+        if let db = database {
+            let dicts: [[String: Any]] = servers.map { s in
+                [
+                    "id": s.id.uuidString,
+                    "name": s.name,
+                    "url": s.url,
+                    "apiKey": s.apiKey,
+                    "modelName": s.modelName,
+                    "isEnabled": s.isEnabled
+                ]
+            }
+            try? db.replaceMCPServers(dicts)
+            try? db.setKV(namespace: "macos", key: "mcp_servers_initialized", json: "true")
+            return
+        }
         let disk = MCPConfigDisk(servers: servers)
         do {
             try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -121,11 +149,33 @@ final class MCPSettingsStore: ObservableObject {
     }
 
     private func load() {
+        if let db = database {
+            let rows = db.listMCPServers()
+            if !rows.isEmpty || db.getKV(namespace: "macos", key: "mcp_servers_initialized") == "true" {
+                servers = rows.compactMap { row in
+                    guard let idStr = row["id"] as? String,
+                          let uuid = UUID(uuidString: idStr),
+                          let name = row["name"] as? String,
+                          let url = row["url"] as? String else { return nil }
+                    return MCPServerConfig(
+                        id: uuid,
+                        name: name,
+                        url: url,
+                        apiKey: (row["apiKey"] as? String) ?? "",
+                        modelName: (row["modelName"] as? String) ?? "",
+                        isEnabled: (row["isEnabled"] as? Bool) ?? true
+                    )
+                }
+                return
+            }
+        }
+        // One-time migration from legacy mcp_servers.json
         guard let data = try? Data(contentsOf: storageURL),
               let disk = try? JSONDecoder().decode(MCPConfigDisk.self, from: data) else {
             return
         }
         servers = disk.servers
+        save()
     }
 }
 

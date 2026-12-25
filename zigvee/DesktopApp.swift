@@ -71,15 +71,20 @@ final class DesktopApp: @unchecked Sendable {
     static let sortOrders = ["newest", "oldest", "titleAZ", "titleZA", "mostMessages"]
 
     let dataDirectory: URL
-    /// Where api_keys.json / mcp_servers.json live (kept out of Documents, which is often cloud-synced).
+    /// Legacy secrets directory (migrated once into `zigvee.db`).
     let secretsDirectory: URL
+    /// Unified SQLite database (`zigvee.db`) storing settings, chats, folders, keys, MCP servers, media index, and logs.
+    let databaseURL: URL
+    let database: ZigveeDatabase?
     private let defaultMemoryStore: MemoryStore
-    /// Markdown memory, honouring the folder chosen in Settings → Storage.
-    var memoryStore: MemoryStore { customDirectory("memoryDirectory").map { MemoryStore(directory: $0) } ?? defaultMemoryStore }
+    /// Markdown memory stored in `zigvee.db`, honouring any custom folder for legacy imports.
+    var memoryStore: MemoryStore {
+        customDirectory("memoryDirectory").map { MemoryStore(directory: $0, databaseURL: databaseURL) } ?? defaultMemoryStore
+    }
     /// Random per launch and only present in the address the app window is opened with. Required to run local tools,
     /// so another program or user on this PC cannot use the loopback port to run commands.
     let sessionKey = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
-    let lock = NSLock()
+    let lock = NSRecursiveLock()
     private let directoryLock = NSLock()
     private var customDirectories: [String: URL] = [:]
     let services = DesktopServices()
@@ -90,11 +95,122 @@ final class DesktopApp: @unchecked Sendable {
     var conversationsDirectory: URL { customDirectory("chatsDirectory") ?? dataDirectory.appendingPathComponent("conversations") }
     private var foldersURL: URL { dataDirectory.appendingPathComponent("folders.json") }
 
-    init(dataDirectory: URL = DesktopApp.defaultDataDirectory, memoryStore: MemoryStore = .shared, secretsDirectory: URL? = nil) {
-        self.dataDirectory = dataDirectory.standardizedFileURL
-        self.secretsDirectory = (secretsDirectory ?? dataDirectory).standardizedFileURL
+    init(dataDirectory: URL = DesktopApp.defaultDataDirectory, memoryStore: MemoryStore = .shared, secretsDirectory: URL? = nil, databaseURL: URL? = nil) {
+        let stdData = dataDirectory.standardizedFileURL
+        self.dataDirectory = stdData
+        self.secretsDirectory = (secretsDirectory ?? stdData).standardizedFileURL
+        let resolvedDB: URL
+        if let databaseURL {
+            resolvedDB = databaseURL.standardizedFileURL
+        } else if stdData == Self.defaultDataDirectory.standardizedFileURL {
+            resolvedDB = ZigveeDatabase.defaultDatabaseURL
+        } else {
+            resolvedDB = stdData.appendingPathComponent("zigvee.db")
+        }
+        self.databaseURL = resolvedDB
+        self.database = try? ZigveeDatabase.shared(at: resolvedDB)
         self.defaultMemoryStore = memoryStore
+        migrateLegacyDesktopFilesIfNeeded()
         reloadCustomDirectories(from: loadSettings())
+    }
+
+    /// One-time automatic migration of any pre-existing desktop JSON files into `zigvee.db`.
+    /// Legacy files are left untouched on disk as a safe backup.
+    private func migrateLegacyDesktopFilesIfNeeded() {
+        guard let db = database else { return }
+        let markerKey = "desktop_v1_\(dataDirectory.path)"
+        if db.getKV(namespace: "migration", key: markerKey) != nil { return }
+
+        // 1. settings.json
+        if db.getKV(namespace: "desktop", key: "settings") == nil,
+           let data = try? Data(contentsOf: settingsURL),
+           let text = String(data: data, encoding: .utf8) {
+            try? db.setKV(namespace: "desktop", key: "settings", json: text)
+        }
+        // 2. folders.json
+        if db.listFolders().isEmpty,
+           let data = try? Data(contentsOf: foldersURL),
+           let folders = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], !folders.isEmpty {
+            try? db.replaceFolders(folders)
+        }
+        // 3. conversations/*.json
+        if db.listConversationPayloads().isEmpty,
+           let urls = try? FileManager.default.contentsOfDirectory(at: conversationsDirectory, includingPropertiesForKeys: nil) {
+            for url in urls where url.pathExtension.lowercased() == "json" {
+                let id = url.deletingPathExtension().lastPathComponent
+                guard Self.isValidConversationID(id),
+                      let data = try? Data(contentsOf: url),
+                      let convo = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let jsonStr = String(data: data, encoding: .utf8) else { continue }
+                let tagsData = (try? JSONSerialization.data(withJSONObject: (convo["tags"] as? [String]) ?? [])) ?? Data("[]".utf8)
+                let tagsStr = String(data: tagsData, encoding: .utf8) ?? "[]"
+                let updatedStr = Self.isoString(fromMillis: Self.double(convo["updatedAt"] ?? 0))
+                try? db.upsertConversation(
+                    id: id,
+                    title: (convo["title"] as? String) ?? "New chat",
+                    folderId: (convo["folderId"] as? String) ?? "",
+                    provider: (convo["provider"] as? String) ?? "local",
+                    model: (convo["model"] as? String) ?? "",
+                    pinned: (convo["pinned"] as? Bool) ?? false,
+                    tagsJSON: tagsStr,
+                    payloadJSON: jsonStr,
+                    createdAt: updatedStr,
+                    updatedAt: updatedStr
+                )
+            }
+        }
+        // 4. secrets/api_keys.json
+        let legacyKeysURL = secretsDirectory.appendingPathComponent("api_keys.json")
+        if db.listAPIKeys().isEmpty,
+           let data = try? Data(contentsOf: legacyKeysURL),
+           let obj = DesktopHTTP.object(data) {
+            let keys = (obj["keys"] as? [String: String]) ?? [:]
+            let models = (obj["models"] as? [String: String]) ?? [:]
+            for provider in Set(keys.keys).union(models.keys) {
+                try? db.upsertAPIKey(provider: provider, apiKey: keys[provider] ?? "", selectedModel: models[provider] ?? "")
+            }
+        }
+        // 5. secrets/mcp_servers.json
+        let legacyMCPURL = secretsDirectory.appendingPathComponent("mcp_servers.json")
+        if db.listMCPServers().isEmpty,
+           let data = try? Data(contentsOf: legacyMCPURL),
+           let obj = DesktopHTTP.object(data),
+           let servers = obj["servers"] as? [[String: Any]], !servers.isEmpty {
+            try? db.replaceMCPServers(servers)
+        }
+        // 6. media/library.json
+        let legacyLibURL = dataDirectory.appendingPathComponent("media/library.json")
+        if db.listMediaItems().isEmpty,
+           let data = try? Data(contentsOf: legacyLibURL),
+           let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]], !items.isEmpty {
+            try? writeLibrary(items)
+        }
+        // 7. small JSON stores (token_usage, tool_history, workspace_state, singer_profiles)
+        let smallFiles: [(String, String)] = [
+            ("token_usage.json", "token_usage"),
+            ("tool_history.json", "tool_history"),
+            ("workspace_state.json", "workspace_state")
+        ]
+        for (file, kvKey) in smallFiles {
+            if db.getKV(namespace: "desktop", key: kvKey) == nil,
+               let data = try? Data(contentsOf: dataDirectory.appendingPathComponent(file)),
+               let text = String(data: data, encoding: .utf8) {
+                try? db.setKV(namespace: "desktop", key: kvKey, json: text)
+            }
+        }
+        let legacySingersURL = dataDirectory.appendingPathComponent("singer_profiles.json")
+        if db.listSingerProfilePayloads().isEmpty,
+           let data = try? Data(contentsOf: legacySingersURL),
+           let singers = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]], !singers.isEmpty {
+            _ = try? saveSingers(singers)
+        }
+
+        try? db.setKV(namespace: "migration", key: markerKey, json: "true")
+    }
+
+    static func isoString(fromMillis ms: Double?) -> String? {
+        guard let ms, ms > 0 else { return nil }
+        return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: ms / 1000.0))
     }
 
     /// Cached separately from settings.json so it can be read while `lock` is held.
@@ -119,7 +235,13 @@ final class DesktopApp: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var merged = Self.defaultSettings
-        if let data = try? Data(contentsOf: settingsURL),
+        let rawData: Data?
+        if let json = database?.getKV(namespace: "desktop", key: "settings") {
+            rawData = Data(json.utf8)
+        } else {
+            rawData = try? Data(contentsOf: settingsURL)
+        }
+        if let data = rawData,
            let saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             for (key, value) in saved where Self.defaultSettings[key] != nil {
                 merged[key] = value
@@ -182,9 +304,13 @@ final class DesktopApp: @unchecked Sendable {
         }
         lock.lock()
         defer { lock.unlock() }
-        try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-        let data = try JSONSerialization.data(withJSONObject: current, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: settingsURL, options: .atomic)
+        let data = try JSONSerialization.data(withJSONObject: current, options: [.sortedKeys])
+        if let db = database, let jsonStr = String(data: data, encoding: .utf8) {
+            try db.setKV(namespace: "desktop", key: "settings", json: jsonStr)
+        } else {
+            try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+            try data.write(to: settingsURL, options: .atomic)
+        }
         reloadCustomDirectories(from: current)
         return current
     }
@@ -221,25 +347,42 @@ final class DesktopApp: @unchecked Sendable {
     func listConversations() -> [[String: Any]] {
         lock.lock()
         defer { lock.unlock() }
-        guard let urls = try? FileManager.default.contentsOfDirectory(at: conversationsDirectory, includingPropertiesForKeys: nil) else {
-            return []
-        }
         var summaries: [[String: Any]] = []
-        for url in urls where url.pathExtension.lowercased() == "json" {
-            guard let data = try? Data(contentsOf: url),
-                  let convo = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            let messages = (convo["messages"] as? [[String: Any]]) ?? []
-            summaries.append([
-                "id": url.deletingPathExtension().lastPathComponent,
-                "title": (convo["title"] as? String) ?? "New chat",
-                "model": (convo["model"] as? String) ?? "",
-                "updatedAt": Self.double(convo["updatedAt"] ?? 0) ?? 0,
-                "provider": (convo["provider"] as? String) ?? "local",
-                "pinned": (convo["pinned"] as? Bool) ?? false,
-                "tags": (convo["tags"] as? [String]) ?? [],
-                "folderId": (convo["folderId"] as? String) ?? "",
-                "messageCount": messages.count
-            ])
+        if let db = database {
+            for payload in db.listConversationPayloads() {
+                guard let data = payload.data(using: .utf8),
+                      let convo = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let id = convo["id"] as? String else { continue }
+                let messages = (convo["messages"] as? [[String: Any]]) ?? []
+                summaries.append([
+                    "id": id,
+                    "title": (convo["title"] as? String) ?? "New chat",
+                    "model": (convo["model"] as? String) ?? "",
+                    "updatedAt": Self.double(convo["updatedAt"] ?? 0) ?? 0,
+                    "provider": (convo["provider"] as? String) ?? "local",
+                    "pinned": (convo["pinned"] as? Bool) ?? false,
+                    "tags": (convo["tags"] as? [String]) ?? [],
+                    "folderId": (convo["folderId"] as? String) ?? "",
+                    "messageCount": messages.count
+                ])
+            }
+        } else if let urls = try? FileManager.default.contentsOfDirectory(at: conversationsDirectory, includingPropertiesForKeys: nil) {
+            for url in urls where url.pathExtension.lowercased() == "json" {
+                guard let data = try? Data(contentsOf: url),
+                      let convo = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                let messages = (convo["messages"] as? [[String: Any]]) ?? []
+                summaries.append([
+                    "id": url.deletingPathExtension().lastPathComponent,
+                    "title": (convo["title"] as? String) ?? "New chat",
+                    "model": (convo["model"] as? String) ?? "",
+                    "updatedAt": Self.double(convo["updatedAt"] ?? 0) ?? 0,
+                    "provider": (convo["provider"] as? String) ?? "local",
+                    "pinned": (convo["pinned"] as? Bool) ?? false,
+                    "tags": (convo["tags"] as? [String]) ?? [],
+                    "folderId": (convo["folderId"] as? String) ?? "",
+                    "messageCount": messages.count
+                ])
+            }
         }
         return summaries.sorted {
             (Self.double($0["updatedAt"] ?? 0) ?? 0) > (Self.double($1["updatedAt"] ?? 0) ?? 0)
@@ -247,36 +390,69 @@ final class DesktopApp: @unchecked Sendable {
     }
 
     func loadConversation(id: String) -> [String: Any]? {
-        guard let url = conversationURL(id) else { return nil }
+        guard Self.isValidConversationID(id) else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        if let db = database {
+            guard let payload = db.getConversationPayload(id: id),
+                  let data = payload.data(using: .utf8) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+        guard let url = conversationURL(id), let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
     func saveConversation(id: String, body: [String: Any]) throws {
-        guard let url = conversationURL(id) else {
+        guard Self.isValidConversationID(id) else {
             throw NSError(domain: "DesktopApp", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid conversation id."])
         }
         var convo = body
         convo["id"] = id
-        convo["tags"] = Self.normalizeTags((body["tags"] as? [String]) ?? [])
+        let tags = Self.normalizeTags((body["tags"] as? [String]) ?? [])
+        convo["tags"] = tags
+        let folderId: String
         if let folder = body["folderId"] as? String, Self.isValidConversationID(folder) {
             convo["folderId"] = folder
+            folderId = folder
         } else {
             convo["folderId"] = nil
+            folderId = ""
         }
         lock.lock()
         defer { lock.unlock() }
-        try FileManager.default.createDirectory(at: conversationsDirectory, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: convo, options: [.sortedKeys])
+        if let db = database, let payloadStr = String(data: data, encoding: .utf8) {
+            let tagsData = (try? JSONSerialization.data(withJSONObject: tags)) ?? Data("[]".utf8)
+            let tagsStr = String(data: tagsData, encoding: .utf8) ?? "[]"
+            let updatedStr = Self.isoString(fromMillis: Self.double(convo["updatedAt"] ?? 0))
+            try db.upsertConversation(
+                id: id,
+                title: (convo["title"] as? String) ?? "New chat",
+                folderId: folderId,
+                provider: (convo["provider"] as? String) ?? "local",
+                model: (convo["model"] as? String) ?? "",
+                pinned: (convo["pinned"] as? Bool) ?? false,
+                tagsJSON: tagsStr,
+                payloadJSON: payloadStr,
+                createdAt: updatedStr,
+                updatedAt: updatedStr
+            )
+            return
+        }
+        guard let url = conversationURL(id) else { return }
+        try FileManager.default.createDirectory(at: conversationsDirectory, withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }
 
     func deleteConversation(id: String) {
-        guard let url = conversationURL(id) else { return }
+        guard Self.isValidConversationID(id) else { return }
         lock.lock()
         defer { lock.unlock() }
+        if let db = database {
+            try? db.deleteConversation(id: id)
+            return
+        }
+        guard let url = conversationURL(id) else { return }
         try? FileManager.default.removeItem(at: url)
     }
 
@@ -301,6 +477,9 @@ final class DesktopApp: @unchecked Sendable {
     func loadFolders() -> [[String: Any]] {
         lock.lock()
         defer { lock.unlock() }
+        if let db = database {
+            return db.listFolders()
+        }
         guard let data = try? Data(contentsOf: foldersURL),
               let folders = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
         return folders
@@ -323,6 +502,10 @@ final class DesktopApp: @unchecked Sendable {
         }
         lock.lock()
         defer { lock.unlock() }
+        if let db = database {
+            try db.replaceFolders(folders)
+            return folders
+        }
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: folders, options: [.prettyPrinted, .sortedKeys]).write(to: foldersURL, options: .atomic)
         return folders

@@ -53,15 +53,28 @@ struct MusicGenrePreset: Identifiable {
 
 final class MusicLibraryStore {
     let directory: URL
+    let databaseURL: URL
     private let tracksURL: URL
     private let profilesURL: URL
+    private let database: ZigveeDatabase?
 
-    init(directory: URL? = nil) {
-        let base = directory ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/Zigvee/music")
+    init(directory: URL? = nil, databaseURL: URL? = nil) {
+        let defaultBase = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents/Zigvee/music").standardizedFileURL
+        let base = (directory ?? defaultBase).standardizedFileURL
         self.directory = base
         self.tracksURL = base.appendingPathComponent("music_library.json")
         self.profilesURL = base.appendingPathComponent("singer_profiles.json")
+        let resolvedDB: URL
+        if let databaseURL {
+            resolvedDB = databaseURL.standardizedFileURL
+        } else if base == defaultBase {
+            resolvedDB = ZigveeDatabase.defaultDatabaseURL
+        } else {
+            resolvedDB = base.appendingPathComponent("zigvee.db")
+        }
+        self.databaseURL = resolvedDB
+        self.database = try? ZigveeDatabase.shared(at: resolvedDB)
     }
 
     func ensureDirectory() {
@@ -73,16 +86,55 @@ final class MusicLibraryStore {
     }
 
     func loadTracks() -> [MusicTrackItem] {
+        if let db = database {
+            let rows = db.listMediaItems(kind: "macos_music")
+            if !rows.isEmpty || db.getKV(namespace: "macos", key: "music_library_migrated") == "true" {
+                let decoder = JSONDecoder()
+                let tracks: [MusicTrackItem] = rows.compactMap { row in
+                    guard let meta = row["metadataJSON"] as? String,
+                          let data = meta.data(using: .utf8) else { return nil }
+                    return try? decoder.decode(MusicTrackItem.self, from: data)
+                }
+                return tracks
+                    .filter { FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
+                    .sorted { $0.createdAt > $1.createdAt }
+            }
+        }
+        // One-time migration from legacy music_library.json
         guard let data = try? Data(contentsOf: tracksURL),
               let decoded = try? JSONDecoder().decode([MusicTrackItem].self, from: data) else {
             return []
         }
-        return decoded
+        let filtered = decoded
             .filter { FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
             .sorted { $0.createdAt > $1.createdAt }
+        saveTracks(filtered)
+        return filtered
     }
 
     func saveTracks(_ tracks: [MusicTrackItem]) {
+        if let db = database {
+            let enc = JSONEncoder()
+            let iso = ISO8601DateFormatter()
+            let rows: [(id: String, kind: String, title: String, prompt: String, model: String, filePath: String, metadataJSON: String, favorite: Bool, createdAt: String)] = tracks.compactMap { t in
+                guard let data = try? enc.encode(t),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return (
+                    id: t.id.uuidString,
+                    kind: "macos_music",
+                    title: t.title,
+                    prompt: t.caption,
+                    model: t.modelName ?? "",
+                    filePath: t.fileName,
+                    metadataJSON: json,
+                    favorite: t.isFavorite,
+                    createdAt: iso.string(from: t.createdAt)
+                )
+            }
+            try? db.replaceMediaItems(rows, forKind: "macos_music")
+            try? db.setKV(namespace: "macos", key: "music_library_migrated", json: "true")
+            return
+        }
         ensureDirectory()
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -91,31 +143,58 @@ final class MusicLibraryStore {
         }
     }
 
+    private static var defaultProfiles: [SingerProfile] {
+        [
+            SingerProfile(
+                name: "Zigvee (Electro-Pop Female)",
+                styleHint: "Polished futuristic electro-pop anthem, confident female lead vocals, bright arpeggiated synthesizers, heroic tech energy",
+                vocalGender: "female",
+                vocalLanguage: "en",
+                fixedSeed: ""
+            ),
+            SingerProfile(
+                name: "Zigvee (Electro-Pop Male)",
+                styleHint: "Polished futuristic electro-pop anthem, confident male lead vocals, bright arpeggiated synthesizers, heroic tech energy",
+                vocalGender: "male",
+                vocalLanguage: "en",
+                fixedSeed: ""
+            )
+        ]
+    }
+
     func loadProfiles() -> [SingerProfile] {
-        guard let data = try? Data(contentsOf: profilesURL),
-              let decoded = try? JSONDecoder().decode([SingerProfile].self, from: data),
-              !decoded.isEmpty else {
-            return [
-                SingerProfile(
-                    name: "Zigvee (Electro-Pop Female)",
-                    styleHint: "Polished futuristic electro-pop anthem, confident female lead vocals, bright arpeggiated synthesizers, heroic tech energy",
-                    vocalGender: "female",
-                    vocalLanguage: "en",
-                    fixedSeed: ""
-                ),
-                SingerProfile(
-                    name: "Zigvee (Electro-Pop Male)",
-                    styleHint: "Polished futuristic electro-pop anthem, confident male lead vocals, bright arpeggiated synthesizers, heroic tech energy",
-                    vocalGender: "male",
-                    vocalLanguage: "en",
-                    fixedSeed: ""
-                )
-            ]
+        if let db = database {
+            let payloads = db.listSingerProfilePayloads()
+            if !payloads.isEmpty {
+                let decoder = JSONDecoder()
+                let decoded: [SingerProfile] = payloads.compactMap {
+                    guard let data = $0.data(using: .utf8) else { return nil }
+                    return try? decoder.decode(SingerProfile.self, from: data)
+                }
+                if !decoded.isEmpty { return decoded }
+            }
         }
-        return decoded
+        // One-time migration from legacy singer_profiles.json
+        if let data = try? Data(contentsOf: profilesURL),
+           let decoded = try? JSONDecoder().decode([SingerProfile].self, from: data),
+           !decoded.isEmpty {
+            saveProfiles(decoded)
+            return decoded
+        }
+        return Self.defaultProfiles
     }
 
     func saveProfiles(_ profiles: [SingerProfile]) {
+        if let db = database {
+            let enc = JSONEncoder()
+            let rows: [(id: String, name: String, payloadJSON: String)] = profiles.compactMap { p in
+                guard let data = try? enc.encode(p),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return (p.id.uuidString, p.name, json)
+            }
+            try? db.replaceSingerProfiles(rows)
+            return
+        }
         ensureDirectory()
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]

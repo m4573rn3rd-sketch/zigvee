@@ -191,17 +191,33 @@ extension Notification.Name {
     static let localAIMediaLibraryDidChange = Notification.Name("LocalAIMediaLibraryDidChange")
 }
 
-/// Persists AI-generated images and metadata in `~/Documents/Zigvee/media/`.
+/// Persists AI-generated images on disk and indexes metadata in `zigvee.db`.
 final class MediaLibraryStore {
     static var shared: MediaLibraryStore {
-        MediaLibraryStore(directory: StorageLocations.directory(for: .generatedMedia))
+        MediaLibraryStore(
+            directory: StorageLocations.directory(for: .generatedMedia),
+            databaseURL: ZigveeDatabase.defaultDatabaseURL
+        )
     }
 
     let directory: URL
+    let databaseURL: URL
     var indexURL: URL { directory.appendingPathComponent("media_library.json") }
+    private let database: ZigveeDatabase?
 
-    init(directory: URL) {
-        self.directory = directory.standardizedFileURL
+    init(directory: URL, databaseURL: URL? = nil) {
+        let std = directory.standardizedFileURL
+        self.directory = std
+        let resolvedDB: URL
+        if let databaseURL {
+            resolvedDB = databaseURL.standardizedFileURL
+        } else if std == StorageLocations.directory(for: .generatedMedia).standardizedFileURL {
+            resolvedDB = ZigveeDatabase.defaultDatabaseURL
+        } else {
+            resolvedDB = std.appendingPathComponent("zigvee.db")
+        }
+        self.databaseURL = resolvedDB
+        self.database = try? ZigveeDatabase.shared(at: resolvedDB)
     }
 
     func ensureDirectory() throws {
@@ -213,14 +229,31 @@ final class MediaLibraryStore {
     }
 
     func loadItems() -> [MediaItem] {
+        let fm = FileManager.default
+        if let db = database {
+            let rows = db.listMediaItems(kind: "macos_image")
+            if !rows.isEmpty || db.getKV(namespace: "macos", key: "media_library_migrated") == "true" {
+                let decoder = JSONDecoder()
+                let items: [MediaItem] = rows.compactMap { row in
+                    guard let meta = row["metadataJSON"] as? String,
+                          let data = meta.data(using: .utf8) else { return nil }
+                    return try? decoder.decode(MediaItem.self, from: data)
+                }
+                return items
+                    .filter { fm.fileExists(atPath: fileURL(for: $0).path) }
+                    .sorted { $0.createdAt > $1.createdAt }
+            }
+        }
+        // One-time migration from legacy media_library.json
         guard let data = try? Data(contentsOf: indexURL),
               let disk = try? JSONDecoder().decode(MediaLibraryDisk.self, from: data) else {
             return []
         }
-        let fm = FileManager.default
-        return disk.items
+        let filtered = disk.items
             .filter { fm.fileExists(atPath: fileURL(for: $0).path) }
             .sorted { $0.createdAt > $1.createdAt }
+        saveItems(filtered)
+        return filtered
     }
 
     @discardableResult
@@ -247,6 +280,28 @@ final class MediaLibraryStore {
 
     private func saveItems(_ items: [MediaItem]) {
         do {
+            if let db = database {
+                let encoder = JSONEncoder()
+                let iso = ISO8601DateFormatter()
+                let rows: [(id: String, kind: String, title: String, prompt: String, model: String, filePath: String, metadataJSON: String, favorite: Bool, createdAt: String)] = items.compactMap { item in
+                    guard let data = try? encoder.encode(item),
+                          let json = String(data: data, encoding: .utf8) else { return nil }
+                    return (
+                        id: item.id.uuidString,
+                        kind: "macos_image",
+                        title: item.filename,
+                        prompt: item.prompt,
+                        model: item.modelName,
+                        filePath: item.filename,
+                        metadataJSON: json,
+                        favorite: false,
+                        createdAt: iso.string(from: item.createdAt)
+                    )
+                }
+                try db.replaceMediaItems(rows, forKind: "macos_image")
+                try db.setKV(namespace: "macos", key: "media_library_migrated", json: "true")
+                return
+            }
             try ensureDirectory()
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

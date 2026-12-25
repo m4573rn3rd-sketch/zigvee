@@ -70,6 +70,72 @@ final class MCPTaskTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [Entry] = []
     private let maxRecent = 25
+    private let database: ZigveeDatabase?
+
+    init(database: ZigveeDatabase? = nil) {
+        self.database = database
+        hydrateFromDatabase()
+    }
+
+    private func hydrateFromDatabase() {
+        guard let db = database else { return }
+        let iso = ISO8601DateFormatter()
+        let rows = db.listRecentMCPTasks(limit: maxRecent).reversed()
+        var loaded: [Entry] = []
+        for row in rows {
+            guard let id = row["id"] as? String,
+                  let kind = row["kind"] as? String,
+                  let label = row["label"] as? String else { continue }
+            var status = (row["status"] as? String) ?? "completed"
+            var stage = (row["stage"] as? String) ?? ""
+            var error = row["error"] as? String
+            let createdAt = (row["created_at"] as? String).flatMap { iso.date(from: $0) } ?? Date()
+            let startedAt = (row["started_at"] as? String).flatMap { iso.date(from: $0) }
+            var finishedAt = (row["finished_at"] as? String).flatMap { iso.date(from: $0) }
+            if status == "running" || status == "queued" {
+                status = "failed"
+                stage = "Interrupted by server restart"
+                error = error ?? "Server restarted before task completed"
+                finishedAt = finishedAt ?? Date()
+            }
+            let entry = Entry(
+                id: id,
+                kind: kind,
+                label: label,
+                promptPreview: (row["prompt"] as? String) ?? "",
+                status: status,
+                stage: stage,
+                createdAt: createdAt,
+                startedAt: startedAt,
+                finishedAt: finishedAt,
+                error: error
+            )
+            loaded.append(entry)
+            if (row["status"] as? String) == "running" || (row["status"] as? String) == "queued" {
+                persistLocked(entry)
+            }
+        }
+        lock.lock()
+        entries = loaded
+        lock.unlock()
+    }
+
+    private func persistLocked(_ entry: Entry) {
+        guard let db = database else { return }
+        let iso = ISO8601DateFormatter()
+        try? db.upsertMCPTask(
+            id: entry.id,
+            kind: entry.kind,
+            label: entry.label,
+            prompt: entry.promptPreview,
+            status: entry.status,
+            stage: entry.stage,
+            error: entry.error ?? "",
+            createdAt: iso.string(from: entry.createdAt),
+            startedAt: entry.startedAt.map { iso.string(from: $0) } ?? "",
+            finishedAt: entry.finishedAt.map { iso.string(from: $0) } ?? ""
+        )
+    }
 
     func enqueue(kind: String, label: String, prompt: String) -> String {
         let id = "task-\(UUID().uuidString.prefix(8).lowercased())"
@@ -90,6 +156,7 @@ final class MCPTaskTracker: @unchecked Sendable {
         lock.lock()
         entries.append(entry)
         trimLocked()
+        persistLocked(entry)
         lock.unlock()
         return id
     }
@@ -100,6 +167,7 @@ final class MCPTaskTracker: @unchecked Sendable {
             entries[idx].status = "running"
             if entries[idx].startedAt == nil { entries[idx].startedAt = Date() }
             entries[idx].stage = stage
+            persistLocked(entries[idx])
         }
         lock.unlock()
     }
@@ -108,6 +176,7 @@ final class MCPTaskTracker: @unchecked Sendable {
         lock.lock()
         if let idx = entries.firstIndex(where: { $0.id == id }) {
             entries[idx].stage = stage
+            persistLocked(entries[idx])
         }
         lock.unlock()
     }
@@ -118,6 +187,7 @@ final class MCPTaskTracker: @unchecked Sendable {
             entries[idx].status = "completed"
             entries[idx].stage = summary
             entries[idx].finishedAt = Date()
+            persistLocked(entries[idx])
         }
         trimLocked()
         lock.unlock()
@@ -130,6 +200,7 @@ final class MCPTaskTracker: @unchecked Sendable {
             entries[idx].stage = "Failed"
             entries[idx].error = error
             entries[idx].finishedAt = Date()
+            persistLocked(entries[idx])
         }
         trimLocked()
         lock.unlock()
@@ -173,7 +244,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private let acceptQueue = DispatchQueue(label: "com.zigvee.mcp.accept", qos: .userInitiated)
     private let clientQueue = DispatchQueue(label: "com.zigvee.mcp.client", qos: .userInitiated, attributes: .concurrent)
     private let imageGenGate = MCPImageGenerationGate()
-    private let taskTracker = MCPTaskTracker()
+    private let taskTracker: MCPTaskTracker
     private let startedAt = Date()
 
     var isRunning: Bool {
@@ -198,6 +269,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
         self.config = config
         self.memoryStore = memoryStore
         self.engineProvider = engineProvider
+        self.taskTracker = MCPTaskTracker(database: try? ZigveeDatabase.shared(at: memoryStore.databaseURL))
     }
 
     deinit {
