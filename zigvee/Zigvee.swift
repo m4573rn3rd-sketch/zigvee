@@ -626,7 +626,7 @@ struct LocalAI {
         path: String,
         apiKey: String,
         body: [String: Any],
-        timeoutSeconds: TimeInterval = 3600
+        timeoutSeconds: TimeInterval = 7200
     ) async throws -> [String: Any] {
         let endpoint = baseURL.appendingPathComponent(path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
         var req = URLRequest(url: endpoint)
