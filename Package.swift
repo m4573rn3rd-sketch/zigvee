@@ -47,7 +47,8 @@ packageTargets.append(
         cSettings: [
             .define("SQLITE_THREADSAFE", to: "1"),
             .define("SQLITE_OMIT_LOAD_EXTENSION"),
-            .define("SQLITE_DQS", to: "0")
+            .define("SQLITE_DQS", to: "0"),
+            .define("SQLITE_ENABLE_FTS5")
         ]
     )
 )

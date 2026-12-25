@@ -830,4 +830,94 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual(migratedApp.loadConversation(id: "old-chat")?["title"] as? String, "Old Chat")
         XCTAssertEqual(migratedApp.searchConversations("hello legacy"), ["old-chat"])
     }
+
+    func testModelOptimizerGGUFInspectionQuantizationPruningAndLocalRAGFTS5() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-opt-rag-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // 1. IEEE-754 F16, GGML Q8_0 32-element block quantization, and magnitude pruning math
+        let samples: [Float] = (0..<64).map { Float($0 - 32) * 0.05 }
+        let f16Bytes = GGMLQuantMath.quantizeF16(samples)
+        XCTAssertEqual(f16Bytes.count, samples.count * 2)
+        let f16Back = GGMLQuantMath.dequantizeF16(f16Bytes, count: samples.count)
+        for (a, b) in zip(samples, f16Back) { XCTAssertEqual(a, b, accuracy: 0.005) }
+
+        let q8Bytes = GGMLQuantMath.quantizeQ8_0(samples)
+        XCTAssertEqual(q8Bytes.count, 2 * 34) // 2 blocks of 32 floats
+        let q8Back = GGMLQuantMath.dequantizeQ8_0(q8Bytes, count: samples.count)
+        for (a, b) in zip(samples, q8Back) { XCTAssertEqual(a, b, accuracy: 0.03) }
+
+        var weights: [Float] = [0.01, -0.02, 0.5, -0.8, 0.03, 1.2, -0.04, 0.9, -1.1, 0.7]
+        let pruned = GGMLQuantMath.pruneMagnitude(&weights, ratio: 0.3)
+        XCTAssertGreaterThanOrEqual(pruned.zeroed, 3)
+        XCTAssertEqual(weights.filter { $0 == 0 }.count, pruned.zeroed)
+
+        // 2. Real GGUF v3 creation -> inspection -> Pure-Swift Q8_0 + 20% pruning + F16 optimization
+        let miniModel = DesktopLlamaModel(preset: "micro", contextLength: 128)
+        let rawGGUF = tmp.appendingPathComponent("mini-f32.gguf")
+        try miniModel.ggufData(name: "mini-test", author: "Zigvee").write(to: rawGGUF)
+
+        let inspected = try GGUFInspector.inspect(url: rawGGUF)
+        XCTAssertEqual(inspected.architecture, "llama")
+        XCTAssertEqual(inspected.modelName, "mini-test")
+        XCTAssertEqual(inspected.dominantQuantType, "F32")
+        XCTAssertTrue(inspected.isPureF32OrF16)
+        XCTAssertGreaterThan(inspected.totalParameters, 100_000)
+
+        let q8URL = tmp.appendingPathComponent("mini-q8.gguf")
+        let q8Res = try GGUFOptimizer.optimize(inputURL: rawGGUF, outputURL: q8URL, format: .q8_0, pruneRatio: 0.2)
+        XCTAssertLessThan(q8Res.optimizedBytes, q8Res.originalBytes / 2)
+        XCTAssertGreaterThan(q8Res.weightsPruned, 10_000)
+        let inspectedQ8 = try GGUFInspector.inspect(url: q8URL)
+        XCTAssertEqual(inspectedQ8.dominantQuantType, "Q8_0")
+
+        let f16URL = tmp.appendingPathComponent("mini-f16.gguf")
+        let f16Res = try GGUFOptimizer.optimize(inputURL: rawGGUF, outputURL: f16URL, format: .f16, pruneRatio: 0.0)
+        XCTAssertLessThan(f16Res.optimizedBytes, Int64(Double(f16Res.originalBytes) * 0.6))
+        XCTAssertEqual(try GGUFInspector.inspect(url: f16URL).dominantQuantType, "F16")
+
+        // 3. ModelBenchmarkRecord persistence in zigvee.db
+        let dbURL = tmp.appendingPathComponent("zigvee.db")
+        let db = try ZigveeDatabase(url: dbURL)
+        let rec = ModelBenchmarkRecord(
+            id: "bench-test1", modelName: "mini-q8", modelPath: q8URL.path, quantType: "Q8_0",
+            fileSizeBytes: q8Res.optimizedBytes, ctxSize: 2048, promptTokens: 40, generatedTokens: 64,
+            promptTokPerSec: 120.5, genTokPerSec: 42.3, ttftMs: 180, elapsedSeconds: 1.5,
+            hostPlatform: "test", createdAt: "2026-12-25T23:00:00Z"
+        )
+        try db.insertModelBenchmark(rec)
+        XCTAssertEqual(db.listModelBenchmarks().first?.genTokPerSec, 42.3)
+
+        // 4. SQLite FTS5 + Local RAG Search across memory, conversations, and local files + search_knowledge tool
+        let memStore = MemoryStore(directory: tmp.appendingPathComponent("mem"), databaseURL: dbURL)
+        _ = try memStore.appendEntry(topic: "architecture", entry: "Zigvee uses SQLite WAL mode and FTS5 BM25 ranking for fast offline retrieval.")
+        try db.upsertConversation(
+            id: "rag-chat-1",
+            title: "Raspberry Pi Audio",
+            payloadJSON: "{\"id\":\"rag-chat-1\",\"title\":\"Raspberry Pi Audio\",\"messages\":[{\"role\":\"user\",\"content\":\"How does tiled VAE prevent OOM spikes on ARM64?\"}]}"
+        )
+        let docsDir = tmp.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try "# Zigvee Optimization Guide\n\nQuantizing F32 models to GGML Q8_0 shrinks disk footprint by nearly 3.8x while keeping perplexity tight.\n".write(
+            to: docsDir.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8
+        )
+
+        let summary = try LocalRAG.rebuildIndex(database: db, folders: [docsDir])
+        XCTAssertEqual(summary.memoryNotesIndexed, 1)
+        XCTAssertEqual(summary.conversationsIndexed, 1)
+        XCTAssertEqual(summary.filesIndexed, 1)
+        XCTAssertGreaterThanOrEqual(summary.totalChunks, 3)
+
+        let hits = LocalRAG.search(query: "GGML Q8_0 perplexity!", database: db)
+        XCTAssertEqual(hits.first?.sourceType, "file")
+        XCTAssertEqual(hits.first?.title, "guide.md")
+
+        let chatHits = LocalRAG.search(query: "tiled VAE ARM64", database: db, sourceType: "chat")
+        XCTAssertEqual(chatHits.first?.sourceId, "rag-chat-1")
+
+        let (toolRes, _) = LocalTools.execute(name: "search_knowledge", args: ["query": "BM25 offline retrieval"], memoryStore: memStore)
+        XCTAssertTrue(toolRes.contains("architecture.md"))
+        db.close()
+    }
 }

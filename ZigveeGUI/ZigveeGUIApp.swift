@@ -449,6 +449,11 @@ struct LocalAIGUIApp: App {
                         openWindow(id: "llm-trainer")
                     }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
+
+                    Button("Model Optimizer & Local RAG…") {
+                        openWindow(id: "model-optimizer")
+                    }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                 }
 
                 Menu("Media") {
@@ -556,6 +561,12 @@ struct LocalAIGUIApp: App {
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
         .defaultSize(width: 920, height: 640)
+
+        Window("Model Optimizer & Local RAG", id: "model-optimizer") {
+            ModelOptimizerWindowView(chatViewModel: registry.primaryViewModel)
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 920, height: 660)
 
         Window("Picture Studio", id: "media-manager") {
             MediaManagerWindowView(media: registry.sharedMediaManager)
