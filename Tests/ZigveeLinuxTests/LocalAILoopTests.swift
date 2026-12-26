@@ -161,5 +161,28 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(store.listFiles().isEmpty)
     }
 
+    func testLocalAI_GGUFInspectorRejectsCorruptFiles() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+
+        // Test 1: Inspect a missing file
+        XCTAssertThrowsError(try GGUFInspector.inspect(url: tmp.appendingPathComponent("missing.gguf")))
+
+        // Test 2: Inspect a file with invalid content
+        let invalidFileURL = tmp.appendingPathComponent("invalid.gguf")
+        try! Data("NOT_A_GGUF_FILE".utf8).write(to: invalidFileURL)
+        XCTAssertThrowsError(try GGUFInspector.inspect(url: invalidFileURL))
+
+        // Test 3: Inspect a file with incomplete GGUF header
+        let corruptFileURL = tmp.appendingPathComponent("corrupt.gguf")
+        try! (Data("GGUF".utf8) + Data([99, 0, 0, 0])).write(to: corruptFileURL)
+        XCTAssertThrowsError(try GGUFInspector.inspect(url: corruptFileURL))
+
+        // Test 4: Check GGUF type names and file type labels
+        XCTAssertEqual(GGUFInspector.ggmlTypeName(0), "F32")
+        XCTAssertEqual(GGUFInspector.ggmlTypeName(1), "F16")
+        XCTAssertEqual(GGUFInspector.ggmlTypeName(8), "Q8_0")
+        XCTAssertEqual(GGUFInspector.fileTypeLabel(15), "MOSTLY_Q4_K_M")
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
