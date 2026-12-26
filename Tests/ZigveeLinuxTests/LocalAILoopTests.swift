@@ -57,5 +57,35 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(opt4.showBenchmarkHistory)
     }
 
+    func testLocalAI_QuantMathEdgeCases() throws {
+        // Test 1: Quantize and dequantize a block of 32 zeros using quantizeQ8_0
+        let zeros = [Float](repeating: 0, count: 32)
+        let quantizedZeros = GGMLQuantMath.quantizeQ8_0(zeros)
+        XCTAssertEqual(quantizedZeros.count, 34)
+        let dequantizedZeros = GGMLQuantMath.dequantizeQ8_0(quantizedZeros, count: 32)
+        XCTAssertTrue(dequantizedZeros.allSatisfy { $0.isZero })
+
+        // Test 2: Quantize and dequantize a tricky array with NaN, Inf, -Inf, and 1.0
+        let tricky: [Float] = [Float.nan, Float.infinity, -Float.infinity, 1.0]
+        let quantizedTricky = GGMLQuantMath.quantizeQ8_0(tricky)
+        let dequantizedTricky = GGMLQuantMath.dequantizeQ8_0(quantizedTricky, count: tricky.count)
+        XCTAssertTrue(dequantizedTricky.allSatisfy { $0.isFinite })
+
+        // Test 3: Round-trip quantizeF16 and dequantizeF16 with a small set of numbers
+        let nums: [Float] = [-1.5, -0.25, 0.0, 2.5]
+        let quantizedNums = GGMLQuantMath.quantizeF16(nums)
+        let dequantizedNums = GGMLQuantMath.dequantizeF16(quantizedNums, count: nums.count)
+        for (a, b) in zip(nums, dequantizedNums) {
+            XCTAssertEqual(a, b, accuracy: Float(0.01))
+        }
+
+        // Test 4: Prune magnitude with different ratios
+        var w: [Float] = [0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8]
+        let (zeroed0, threshold0) = GGMLQuantMath.pruneMagnitude(&w, ratio: 0.0)
+        XCTAssertEqual(zeroed0, 0)
+        let (zeroed25, threshold25) = GGMLQuantMath.pruneMagnitude(&w, ratio: 0.25)
+        XCTAssertTrue(zeroed25 >= 2)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
