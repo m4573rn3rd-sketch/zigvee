@@ -661,9 +661,9 @@ enum AutoLoop {
             - `AutoLoop.extractSearchReplace(_ text: String) -> (search: String, replace: String)?`
             - `AutoLoop.numberLines(_ code: String) -> String`
 
-            Test:
+            Test (IMPORTANT: construct triple backticks via `let fence = String(repeating: "`", count: 3)` — NEVER write literal triple backticks inside the function body!):
             1) `AutoLoop.stripANSI("\\u{001B}[32mPASS\\u{001B}[0m") == "PASS"`.
-            2) `AutoLoop.extractSwiftBlock("Here:\\n```swift\\nlet x = 1\\n```")` equals `"let x = 1"`.
+            2) `let fence = String(repeating: "`", count: 3)` and `AutoLoop.extractSwiftBlock("Here:\\n\\(fence)swift\\nlet x = 1\\n\\(fence)") == "let x = 1"`.
             3) `AutoLoop.extractSearchReplace("<<<SEARCH\\nold\\n===REPLACE\\nnew\\n>>>END")` returns `search == "old"` and `replace == "new"`.
             4) `AutoLoop.numberLines("a\\nb")` contains `"1 | a"` and `"2 | b"`.
 
@@ -836,6 +836,160 @@ enum AutoLoop {
             Find the last `MusicGenrePreset(...)` entry right before the closing `]` of `static let presets: [MusicGenrePreset] = [...]`, keep it intact with a trailing comma, and insert the 3 new entries before `]`.
 
             Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        // MARK: Wave 4 — Cross-Platform Core Helpers & Deep Regressions (Pi + Mac)
+        AutoLoopTask(
+            id: "feat_db_top_tables_helper",
+            category: "feature",
+            mode: .searchReplace,
+            title: "Add `ZigveeDatabase.topTablesByRowCount(limit:)` helper for DB diagnostics",
+            file: "zigvee/ZigveeDatabase.swift",
+            preserveSearch: true,
+            requireXcode: false,
+            skipIfContains: "func topTablesByRowCount(",
+            prompt: """
+            In `zigvee/ZigveeDatabase.swift`, add a `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]` method right AFTER `func tableCounts() -> [String: Int]`.
+
+            Exact existing lines at the end of `func tableCounts()` (KEEP all lines intact!):
+                return counts
+            }
+
+            // MARK: - AutoLoop Feature Tracker & Local Token Savings
+
+            Insert right after `}` and before `// MARK: - AutoLoop Feature Tracker & Local Token Savings`:
+            `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]` that calls `tableCounts()`, sorts descending by count (ties broken ascending by table name), and returns `Array(sorted.prefix(max(1, limit)))`.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "feat_rag_format_markdown_hits",
+            category: "feature",
+            mode: .searchReplace,
+            title: "Add `LocalRAG.formatMarkdownHits(_:)` helper for rich Markdown citations",
+            file: "zigvee/LocalRAG.swift",
+            preserveSearch: true,
+            requireXcode: false,
+            skipIfContains: "static func formatMarkdownHits(",
+            prompt: """
+            In `zigvee/LocalRAG.swift`, add a `static func formatMarkdownHits(_ hits: [RAGSearchHit]) -> String` helper right AFTER `formatCitationSummary(_ hits: [RAGSearchHit])`.
+
+            Exact existing lines at the end of `zigvee/LocalRAG.swift` (KEEP all lines intact!):
+                    return "Sources:\\n" + lines.joined(separator: "\\n")
+                }
+            }
+
+            If `hits.isEmpty`, return `"_No matching local documents._"`. Otherwise return Markdown bullets `"- **\\(hit.title)** (`\\(hit.sourceType)`) — \\(hit.snippet.replacingOccurrences(of: "\\n", with: " "))"` joined by `"\\n"`.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "feat_gguf_format_byte_count",
+            category: "feature",
+            mode: .searchReplace,
+            title: "Add `GGUFInspector.formatByteCount(_:)` human-readable size formatter",
+            file: "zigvee/ModelOptimizer.swift",
+            preserveSearch: true,
+            requireXcode: false,
+            skipIfContains: "static func formatByteCount(",
+            prompt: """
+            In `zigvee/ModelOptimizer.swift`, add `static func formatByteCount(_ bytes: Int64) -> String` right inside `enum GGUFInspector` after `static func fileTypeLabel(_ ftype: UInt32) -> String`.
+
+            Exact existing lines in `zigvee/ModelOptimizer.swift` (KEEP all lines intact!):
+                    case 15: return "MOSTLY_Q4_K_M"
+                    case 16: return "MOSTLY_Q5_K_S"
+                    case 17: return "MOSTLY_Q5_K_M"
+                    case 18: return "MOSTLY_Q6_K"
+                    default: return "FTYPE_\\(ftype)"
+                    }
+                }
+
+            Add right after that closing `}`:
+            `static func formatByteCount(_ bytes: Int64) -> String`:
+            - `bytes < 1024` -> `"\\(max(0, bytes)) B"`
+            - `bytes < 1024 * 1024` -> `String(format: "%.1f KB", Double(bytes) / 1024.0)`
+            - `bytes < 1024 * 1024 * 1024` -> `String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))`
+            - otherwise -> `String(format: "%.2f GB", Double(bytes) / (1024.0 * 1024.0 * 1024.0))`
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_web_server_mime_types",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: BuiltInWebServer.mimeType(for:) across web & installer assets",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_WebServerMimeTypes(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_WebServerMimeTypes() throws` for `LocalAILoopTests`.
+            Exact STATIC API:
+            - `BuiltInWebServer.mimeType(for fileURL: URL) -> String`
+
+            Test:
+            1) `BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a/index.html"))` contains `"text/html"`.
+            2) `BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a/app.css"))` contains `"text/css"`.
+            3) `BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a/app.js"))` contains `"javascript"`.
+            4) `BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a/logo.svg"))` == `"image/svg+xml"`.
+            5) `BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a/Zigvee.dmg"))` == `"application/x-apple-diskimage"`.
+            6) `BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a/data.json"))` contains `"application/json"`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_autoloop_error_logging_db",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: ZigveeDatabase autoloop_errors logging, filtering & stage counts",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_AutoLoopErrorLoggingDB(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_AutoLoopErrorLoggingDB() throws` for `LocalAILoopTests`.
+            Exact APIs:
+            - `let db = try ZigveeDatabase(url: dbURL)`
+            - `try db.insertAutoLoopError(taskID: String, taskTitle: String, targetFile: String, attempt: Int, stage: String, model: String, errorSummary: String, errorDetail: String, candidateSnippet: String)`
+            - `db.listAutoLoopErrors(limit: Int, taskID: String?) -> [[String: Any]]`
+            - `db.autoLoopErrorCountsByStage() -> [String: Int]`
+
+            Test in a unique temp directory (`FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` with `createDirectory` and `defer { try? FileManager.default.removeItem(at: tmp) }`):
+            1) Insert 2 errors for `"task_a"` (stage `"swift_test"`) and 1 error for `"task_b"` (stage `"apply"`).
+            2) Verify `db.listAutoLoopErrors(limit: 10, taskID: nil).count == 3`.
+            3) Verify `db.listAutoLoopErrors(limit: 10, taskID: "task_a").count == 2`.
+            4) Verify `db.autoLoopErrorCountsByStage()["swift_test"] == 2` and `db.autoLoopErrorCountsByStage()["apply"] == 1`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_sqlite_password_hashing",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: SQLiteStore salted PBKDF2 password hashing & verification",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_SQLiteStorePasswordHashing(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_SQLiteStorePasswordHashing() throws` for `LocalAILoopTests`.
+            Exact STATIC APIs on `SQLiteStore`:
+            - `SQLiteStore.hashPassword(_ password: String) -> String`
+            - `SQLiteStore.verifyPassword(_ password: String, storedHash: String) -> Bool`
+
+            Test:
+            1) `let h1 = SQLiteStore.hashPassword("CorrectHorseBattery1!")`
+            2) `let h2 = SQLiteStore.hashPassword("CorrectHorseBattery1!")`
+            3) Verify `h1 != h2` (random per-password salt) and `!h1.contains("CorrectHorseBattery1!")`.
+            4) Verify `SQLiteStore.verifyPassword("CorrectHorseBattery1!", storedHash: h1) == true`.
+            5) Verify `SQLiteStore.verifyPassword("WrongPassword", storedHash: h1) == false`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
         )
     ]
