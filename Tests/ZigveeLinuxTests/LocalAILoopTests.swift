@@ -161,5 +161,72 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(store.listFiles().isEmpty)
     }
 
+    func testLocalAI_GGUFInspectorRejectsCorruptFiles() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+
+        // Test 1: Inspect a missing file
+        XCTAssertThrowsError(try GGUFInspector.inspect(url: tmp.appendingPathComponent("missing.gguf")))
+
+        // Test 2: Inspect a file with invalid content
+        let invalidFileURL = tmp.appendingPathComponent("invalid.gguf")
+        try! Data("NOT_A_GGUF_FILE".utf8).write(to: invalidFileURL)
+        XCTAssertThrowsError(try GGUFInspector.inspect(url: invalidFileURL))
+
+        // Test 3: Inspect a file with incomplete GGUF header
+        let corruptFileURL = tmp.appendingPathComponent("corrupt.gguf")
+        try! (Data("GGUF".utf8) + Data([99, 0, 0, 0])).write(to: corruptFileURL)
+        XCTAssertThrowsError(try GGUFInspector.inspect(url: corruptFileURL))
+
+        // Test 4: Check GGUF type names and file type labels
+        XCTAssertEqual(GGUFInspector.ggmlTypeName(0), "F32")
+        XCTAssertEqual(GGUFInspector.ggmlTypeName(1), "F16")
+        XCTAssertEqual(GGUFInspector.ggmlTypeName(8), "Q8_0")
+        XCTAssertEqual(GGUFInspector.fileTypeLabel(15), "MOSTLY_Q4_K_M")
+    }
+
+    func testLocalAI_ZigveeDatabaseTableCountsAndCRUD() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ZigveeDBTest")
+        try? FileManager.default.removeItem(at: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("test.db")
+        let db = try ZigveeDatabase(url: dbURL)
+
+        // Test KV set/get/delete
+        try db.setKV(namespace: "test", key: "key1", json: "{\"value\": 1}")
+        let value = db.getKV(namespace: "test", key: "key1")
+        XCTAssertEqual(value, "{\"value\": 1}")
+
+        try db.deleteKV(namespace: "test", key: "key1")
+        let deletedValue = db.getKV(namespace: "test", key: "key1")
+        XCTAssertNil(deletedValue)
+
+        // Test API key upsert/get/delete
+        try db.upsertAPIKey(provider: "provider1", apiKey: "apiKey1")
+        let apiKey = db.getAPIKey(provider: "provider1")
+        XCTAssertEqual(apiKey?.apiKey, "apiKey1")
+
+        try db.deleteAPIKey(provider: "provider1")
+        let deletedAPIKey = db.getAPIKey(provider: "provider1")
+        XCTAssertNil(deletedAPIKey)
+
+        // Test insert 2 conversations
+        try db.upsertConversation(id: "c1", title: "Conversation 1", payloadJSON: "{\"content\": \"Hello\"}")
+        try db.upsertConversation(id: "c2", title: "Conversation 2", payloadJSON: "{\"content\": \"World\"}")
+
+        let tableCounts = db.tableCounts()
+        XCTAssertEqual(tableCounts["conversations"], 2)
+
+        let conversations = db.searchConversations(query: "Conversation", limit: 10)
+        XCTAssertEqual(conversations.count, 2)
+
+        // Test delete "c1" and assert table count
+        try db.deleteConversation(id: "c1")
+        let updatedTableCounts = db.tableCounts()
+        XCTAssertEqual(updatedTableCounts["conversations"], 1)
+
+        db.close()
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
