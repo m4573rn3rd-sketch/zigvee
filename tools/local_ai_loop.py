@@ -156,7 +156,7 @@ Exact existing lines in `zigvee/Tools.swift`:
         // A background grandchild can keep the pipe open after the command itself has exited: don't wait for it forever.
         guard drained.wait(timeout: .now() + 10) == .success else {
             return (jsonString(["exit_code": Int(process.terminationStatus), "stdout": "", "stderr": "Output not captured: a background process is still holding it open."]),
-                    "exit \(process.terminationStatus)")
+                    "exit \\(process.terminationStatus)")
         }
 
 Wrap `outData` and `errData` inside a local `final class PipeDataBox: @unchecked Sendable` (with `var out = Data()` and `var err = Data()`), mutate `box.out` / `box.err` in the closures, and after `drained.wait(...)` bind `let outData = box.out` and `let errData = box.err` so downstream code is untouched.

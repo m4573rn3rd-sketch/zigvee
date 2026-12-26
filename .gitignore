@@ -36,5 +36,6 @@ video_library.json
 *.env
 scripts/
 logs/
+__pycache__/
 website/downloads/*.dmg
 website/downloads/*.zip
