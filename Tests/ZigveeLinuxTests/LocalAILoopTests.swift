@@ -228,5 +228,27 @@ final class LocalAILoopTests: XCTestCase {
         db.close()
     }
 
+    func testLocalAI_MCPTaskTrackerPersistenceAndRecovery() throws {
+        let dbURL = try FileManager.default.temporaryDirectory.appendingPathComponent("test_db.sqlite")
+        let db = try ZigveeDatabase(url: dbURL)
+        let tracker = MCPTaskTracker(database: db)
+
+        let id1 = tracker.enqueue(kind: "music", label: "Song", prompt: "pop")
+        tracker.finish(id: id1, summary: "Done")
+
+        let id2 = tracker.enqueue(kind: "image", label: "Pic", prompt: "neon")
+        tracker.markRunning(id: id2, stage: "Rendering")
+
+        let tracker2 = MCPTaskTracker(database: db)
+        let snap = tracker2.snapshot()
+
+        XCTAssertEqual(snap["active_count"] as? Int, 0)
+        let recent = snap["recent"] as? [[String: Any]] ?? []
+        XCTAssertEqual(recent.count, 2)
+
+        let entry2 = recent.first(where: { ($0["id"] as? String) == id2 })
+        XCTAssertEqual(entry2?["status"] as? String, "failed")
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
