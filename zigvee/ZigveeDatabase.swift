@@ -279,6 +279,23 @@ final class ZigveeDatabase: @unchecked Sendable {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS autoloop_errors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            task_title TEXT NOT NULL,
+            target_file TEXT NOT NULL DEFAULT '',
+            attempt INTEGER NOT NULL DEFAULT 1,
+            stage TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '',
+            error_summary TEXT NOT NULL,
+            error_detail TEXT NOT NULL DEFAULT '',
+            candidate_snippet TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_autoloop_errors_created ON autoloop_errors(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_autoloop_errors_task ON autoloop_errors(task_id, stage);
         """)
         // Enable SQLite FTS5 virtual table for instant BM25 full-text RAG search (graceful if unavailable)
         try? execRaw("""
@@ -1413,7 +1430,7 @@ final class ZigveeDatabase: @unchecked Sendable {
             "kv_store", "api_keys", "mcp_servers", "memory_notes", "folders",
             "conversations", "media_items", "singer_profiles", "token_usage",
             "tool_log", "mcp_tasks", "model_benchmarks", "rag_documents",
-            "rag_chunks", "autoloop_features"
+            "rag_chunks", "autoloop_features", "autoloop_errors"
         ]
         var counts: [String: Int] = [:]
         for table in tables {
@@ -1518,6 +1535,106 @@ final class ZigveeDatabase: @unchecked Sendable {
                 "createdAt": colString(stmt, 8),
                 "updatedAt": colString(stmt, 9)
             ])
+        }
+        return out
+    }
+
+    /// Logs every AutoLoop failure (generate, parse, apply, hygiene, swift_test, idempotency, xcode_test) into `zigvee.db`
+    /// so patterns can be audited later to improve prompts, lessons, and guardrails.
+    func insertAutoLoopError(
+        taskID: String,
+        taskTitle: String,
+        targetFile: String = "",
+        attempt: Int = 1,
+        stage: String,
+        model: String = "",
+        errorSummary: String,
+        errorDetail: String = "",
+        candidateSnippet: String = ""
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT INTO autoloop_errors
+        (task_id, task_title, target_file, attempt, stage, model, error_summary, error_detail, candidate_snippet, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, String(taskID.prefix(120)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, String(taskTitle.prefix(200)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, String(targetFile.prefix(200)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int(stmt, 4, Int32(max(1, attempt)))
+        sqlite3_bind_text(stmt, 5, String(stage.prefix(40)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 6, String(model.prefix(120)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, String(errorSummary.prefix(800)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 8, String(errorDetail.prefix(2400)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 9, String(candidateSnippet.prefix(1800)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 10, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listAutoLoopErrors(limit: Int = 50, taskID: String? = nil) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql: String
+        if taskID != nil {
+            sql = """
+            SELECT id, task_id, task_title, target_file, attempt, stage, model, error_summary, error_detail, candidate_snippet, created_at
+            FROM autoloop_errors WHERE task_id = ? ORDER BY id DESC LIMIT ?
+            """
+        } else {
+            sql = """
+            SELECT id, task_id, task_title, target_file, attempt, stage, model, error_summary, error_detail, candidate_snippet, created_at
+            FROM autoloop_errors ORDER BY id DESC LIMIT ?
+            """
+        }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        if let tid = taskID {
+            sqlite3_bind_text(stmt, 1, tid, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, Int32(max(1, limit)))
+        } else {
+            sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        }
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "id": Int(sqlite3_column_int64(stmt, 0)),
+                "taskID": colString(stmt, 1),
+                "taskTitle": colString(stmt, 2),
+                "targetFile": colString(stmt, 3),
+                "attempt": Int(sqlite3_column_int(stmt, 4)),
+                "stage": colString(stmt, 5),
+                "model": colString(stmt, 6),
+                "errorSummary": colString(stmt, 7),
+                "errorDetail": colString(stmt, 8),
+                "candidateSnippet": colString(stmt, 9),
+                "createdAt": colString(stmt, 10)
+            ])
+        }
+        return out
+    }
+
+    func autoLoopErrorCountsByStage() -> [String: Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [:] }
+        let sql = "SELECT stage, count(*) FROM autoloop_errors GROUP BY stage ORDER BY count(*) DESC"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String: Int] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out[colString(stmt, 0)] = Int(sqlite3_column_int64(stmt, 1))
         }
         return out
     }

@@ -216,12 +216,58 @@ final class MCPTaskTracker: @unchecked Sendable {
 
     func snapshot() -> [String: Any] {
         let now = Date()
+        if let db = database {
+            let rows = db.listRecentMCPTasks(limit: 40)
+            let iso = ISO8601DateFormatter()
+            var active: [[String: Any]] = []
+            var queued: [[String: Any]] = []
+            var recent: [[String: Any]] = []
+            for row in rows {
+                let status = (row["status"] as? String) ?? "failed"
+                let createdStr = (row["created_at"] as? String) ?? ""
+                let startedStr = (row["started_at"] as? String) ?? ""
+                let finishedStr = (row["finished_at"] as? String) ?? ""
+                let createdAt = iso.date(from: createdStr) ?? now
+                let startedAt = iso.date(from: startedStr)
+                let finishedAt = iso.date(from: finishedStr)
+                let refStart = startedAt ?? createdAt
+                let refEnd = finishedAt ?? now
+                let elapsed = max(0, Int(refEnd.timeIntervalSince(refStart)))
+                var item: [String: Any] = [
+                    "id": (row["id"] as? String) ?? "",
+                    "kind": (row["kind"] as? String) ?? "",
+                    "label": (row["label"] as? String) ?? "",
+                    "prompt": (row["prompt"] as? String) ?? "",
+                    "status": status,
+                    "stage": (row["stage"] as? String) ?? "",
+                    "created_at": createdStr,
+                    "elapsed_seconds": elapsed
+                ]
+                if !startedStr.isEmpty { item["started_at"] = startedStr }
+                if !finishedStr.isEmpty { item["finished_at"] = finishedStr }
+                if let err = row["error"] as? String, !err.isEmpty { item["error"] = err }
+                switch status {
+                case "running": active.append(item)
+                case "queued": queued.append(item)
+                default: recent.append(item)
+                }
+            }
+            return [
+                "source": "sqlite",
+                "active_count": active.count,
+                "queued_count": queued.count,
+                "active": active,
+                "queued": queued,
+                "recent": Array(recent.prefix(maxRecent))
+            ]
+        }
         lock.lock()
         let active = entries.filter { $0.status == "running" }.map { $0.toJSON(now: now) }
         let queued = entries.filter { $0.status == "queued" }.map { $0.toJSON(now: now) }
         let recent = entries.filter { $0.status == "completed" || $0.status == "failed" }.reversed().map { $0.toJSON(now: now) }
         lock.unlock()
         return [
+            "source": "memory",
             "active_count": active.count,
             "queued_count": queued.count,
             "active": active,
@@ -1436,6 +1482,11 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         // Optional upstream OpenAI-compatible proxy (e.g. Ollama)
         if let upstream = config.upstreamBaseURL {
+            let lastUserMsg = messages.last(where: { ($0["role"] as? String) == "user" })?["content"] as? String ?? ""
+            let preview = lastUserMsg.replacingOccurrences(of: "\n", with: " ").prefix(100)
+            let chatLabel = "LLM: \(requestedModel ?? "default")"
+            let chatTaskID = taskTracker.enqueue(kind: "chat", label: chatLabel, prompt: String(preview))
+            taskTracker.markRunning(id: chatTaskID, stage: "Generating completion via \(upstream.host ?? "upstream")…")
             do {
                 let (text, modelUsed, usage) = try await callUpstreamNonStreaming(
                     baseURL: upstream,
@@ -1444,6 +1495,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     temperature: temperature,
                     maxTokens: maxTokens
                 )
+                let outToks = (usage["completion_tokens"] as? Int) ?? max(1, text.count / 4)
+                taskTracker.finish(id: chatTaskID, summary: "Done (\(modelUsed), \(outToks) tok)")
                 let completionID = "chatcmpl-\(UUID().uuidString.prefix(12))"
                 let created = Int(Date().timeIntervalSince1970)
                 if stream {
@@ -1487,6 +1540,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     ])
                 }
             } catch {
+                taskTracker.fail(id: chatTaskID, error: error.localizedDescription)
                 sendJSON(fd: fd, status: 502, statusText: "Bad Gateway", object: [
                     "error": ["message": "Upstream error: \(error.localizedDescription)"]
                 ])
@@ -2323,7 +2377,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         var req = URLRequest(url: baseURL.appendingPathComponent("v1/chat/completions"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 180
+        req.timeoutInterval = 900
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let bodyObj: [String: Any] = [
             "model": chosen,

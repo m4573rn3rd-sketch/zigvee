@@ -378,6 +378,36 @@ final class MusicStudioViewModel: ObservableObject {
             timeSignature: "4/4",
             vocalGender: "auto",
             sampleLyrics: "Whispers in the void, distant celestial bodies"
+        ),
+        MusicGenrePreset(
+            id: "lofi-chillhop",
+            name: "Lo-Fi Chillhop",
+            caption: "Relaxing, mellow beats with a focus on atmosphere and mood",
+            bpm: 82,
+            keyScale: "F Major",
+            timeSignature: "4/4",
+            vocalGender: "auto",
+            sampleLyrics: "Chill beats, ambient pads, and soothing melodies"
+        ),
+        MusicGenrePreset(
+            id: "orchestral-trailer",
+            name: "Orchestral Trailer",
+            caption: "Grand, epic soundscapes perfect for trailers and epic moments",
+            bpm: 110,
+            keyScale: "D Minor",
+            timeSignature: "4/4",
+            vocalGender: "auto",
+            sampleLyrics: "Grand strings, brass, and percussion, perfect for epic moments"
+        ),
+        MusicGenrePreset(
+            id: "synthwave-outrun",
+            name: "Synthwave Outrun",
+            caption: "High-energy, futuristic soundscapes with a focus on speed and excitement",
+            bpm: 118,
+            keyScale: "A Minor",
+            timeSignature: "4/4",
+            vocalGender: "male",
+            sampleLyrics: "Synth leads, drum machines, and futuristic beats, perfect for high-energy moments"
         )
     ]
 
@@ -700,14 +730,14 @@ final class MusicStudioViewModel: ObservableObject {
         let reqCopy = req
 
         generationTask = Task { [weak self] in
-            let progressCB: @Sendable (AceStepMusicProgress) -> Void = { prog in
-                Task { @MainActor [weak self] in
+            guard let self else { return }
+            let progressCB: @Sendable (AceStepMusicProgress) -> Void = { [weak self] prog in
+                Task { @MainActor in
                     self?.progressStage = prog.stage
                     self?.progressFraction = prog.fraction
                     self?.progressDetail = prog.detail
                 }
             }
-            guard let self else { return }
             do {
                 let res: AceStepMusicResult
                 switch chosenModel {

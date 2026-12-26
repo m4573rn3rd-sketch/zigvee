@@ -322,6 +322,21 @@ struct LocalAI {
             do {
                 let db = try ZigveeDatabase.shared()
                 let summary = try LocalRAG.rebuildIndex(database: db, folders: [ragPath])
+                if options.jsonOutput {
+                    let payload: [String: Any] = [
+                        "memoryNotesIndexed": summary.memoryNotesIndexed,
+                        "conversationsIndexed": summary.conversationsIndexed,
+                        "filesIndexed": summary.filesIndexed,
+                        "totalDocuments": summary.totalDocuments,
+                        "totalChunks": summary.totalChunks,
+                        "fts5Available": summary.fts5Available
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+                       let str = String(data: data, encoding: .utf8) {
+                        TerminalIO.writeOut(str + "\n")
+                    }
+                    return
+                }
                 TerminalIO.writeOut("Indexed zigvee.db FTS5 RAG: \(summary.memoryNotesIndexed) memory notes, \(summary.conversationsIndexed) chats, \(summary.filesIndexed) files (\(summary.totalDocuments) docs / \(summary.totalChunks) chunks, FTS5=\(summary.fts5Available)).\n")
             } catch {
                 TerminalIO.writeErr("RAG index failed: \(error.localizedDescription)\n")
@@ -334,6 +349,18 @@ struct LocalAI {
             do {
                 let db = try ZigveeDatabase.shared()
                 let hits = LocalRAG.search(query: ragQuery, database: db, limit: 10)
+                if options.jsonOutput {
+                    let json: [String: Any] = [
+                        "query": ragQuery,
+                        "count": hits.count,
+                        "hits": hits.map { ["title": $0.title, "path": $0.path, "sourceType": $0.sourceType, "snippet": $0.snippet, "score": $0.score, "engine": $0.engine] }
+                    ]
+                    if let jsonData = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]),
+                       let str = String(data: jsonData, encoding: .utf8) {
+                        TerminalIO.writeOut(str + "\n")
+                    }
+                    return
+                }
                 if hits.isEmpty {
                     TerminalIO.writeOut("No matches found in zigvee.db for \"\(ragQuery)\".\n")
                     return

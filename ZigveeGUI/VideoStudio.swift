@@ -1189,14 +1189,14 @@ final class VideoStudioViewModel: ObservableObject {
         let chosenMCP = mcpStore.servers.first(where: { $0.id == selectedMCPServerID }) ?? mcpStore.servers.first
 
         generationTask = Task { [weak self] in
-            let progressCB: @Sendable (VideoGenerationProgress) -> Void = { prog in
-                Task { @MainActor [weak self] in
+            guard let self else { return }
+            let progressCB: @Sendable (VideoGenerationProgress) -> Void = { [weak self] prog in
+                Task { @MainActor in
                     self?.progressStage = prog.stage
                     self?.progressFraction = prog.fraction
                     self?.progressDetail = prog.detail
                 }
             }
-            guard let self else { return }
             do {
                 let result: VideoGenerationResult
                 switch chosenModel {

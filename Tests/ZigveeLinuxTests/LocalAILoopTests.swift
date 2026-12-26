@@ -228,5 +228,151 @@ final class LocalAILoopTests: XCTestCase {
         db.close()
     }
 
+    func testLocalAI_MCPTaskTrackerPersistenceAndRecovery() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-mcp-tracker-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let dbURL = tmp.appendingPathComponent("test_db.sqlite")
+        let db = try ZigveeDatabase(url: dbURL)
+        defer { db.close() }
+        let tracker = MCPTaskTracker(database: db)
+
+        let id1 = tracker.enqueue(kind: "music", label: "Song", prompt: "pop")
+        tracker.finish(id: id1, summary: "Done")
+
+        let id2 = tracker.enqueue(kind: "image", label: "Pic", prompt: "neon")
+        tracker.markRunning(id: id2, stage: "Rendering")
+
+        let tracker2 = MCPTaskTracker(database: db)
+        let snap = tracker2.snapshot()
+
+        XCTAssertEqual(snap["active_count"] as? Int, 0)
+        let recent = snap["recent"] as? [[String: Any]] ?? []
+        XCTAssertEqual(recent.count, 2)
+
+        let entry2 = recent.first(where: { ($0["id"] as? String) == id2 })
+        XCTAssertEqual(entry2?["status"] as? String, "failed")
+    }
+
+    func testLocalAI_LocalTokenSavingsAccounting() throws {
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("test.db")
+        defer { try? FileManager.default.removeItem(at: dbURL) }
+        let db = try ZigveeDatabase(url: dbURL)
+
+        try db.insertTokenUsage(provider: "local-autoloop", model: "model1", promptTokens: 1_000_000, completionTokens: 100_000)
+        try db.insertTokenUsage(provider: "openai", model: "model2", promptTokens: 500_000, completionTokens: 500_000)
+
+        let s = db.localTokenSavingsSummary()
+
+        XCTAssertEqual(s.requests, 1)
+        XCTAssertEqual(s.promptTokens, 1_000_000)
+        XCTAssertEqual(s.completionTokens, 100_000)
+        XCTAssertEqual(s.totalTokens, 1_100_000)
+        XCTAssertEqual(s.estimatedUSDSaved, 4.5, accuracy: 0.001)
+    }
+
+    func testLocalAI_DatabaseTableCountsCoverage() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("test.db")
+        let db = try ZigveeDatabase(url: dbURL)
+
+        try db.setKV(namespace: "ns", key: "k", json: "1")
+        try db.upsertMemoryNote(topic: "note.md", content: "hello")
+        try db.upsertAutoLoopFeature(id: "f1", title: "Test", category: "feature", status: "proposed")
+
+        let counts = db.tableCounts()
+
+        XCTAssertEqual(counts.count, 16)
+        XCTAssertEqual(counts["kv_store"], 1)
+        XCTAssertEqual(counts["memory_notes"], 1)
+        XCTAssertEqual(counts["autoloop_features"], 1)
+        XCTAssertEqual(counts["autoloop_errors"], 0)
+        XCTAssertEqual(counts["conversations"], 0)
+    }
+
+    func testLocalAI_ChatTemplateFamilyDetection() throws {
+        // Test case 1
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "gemma3", template: nil), .gemma)
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: nil, template: "<start_of_turn>user"), .gemma)
+
+        // Test case 2
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "phi3", template: nil), .phi4)
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: nil, template: "<|system|>hi<|end|>"), .phi4)
+
+        // Test case 3
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "llama", template: "<|start_header_id|>user"), .llama3)
+
+        // Test case 4
+        let detectedFamily = ChatTemplateFamily.detect(architecture: "qwen2", template: nil)
+        XCTAssertEqual(detectedFamily, .qwenChatML)
+        XCTAssertTrue(detectedFamily.usesQwenThinkingPrefill)
+        XCTAssertFalse(ChatTemplateFamily.gemma.usesQwenThinkingPrefill)
+    }
+
+    func testLocalAI_CLIAutoLoopFlagsParsing() throws {
+        // Test case 1
+        let args1 = ["zigvee", "--autoloop", "--overnight", "--hours", "4.5", "--max-iterations", "50", "--autoloop-branch", "autoloop/test"]
+        let options1 = try CLIOptions.parse(args1)
+        XCTAssertEqual(options1.autoloop, true)
+        XCTAssertEqual(options1.autoloopOvernight, true)
+        XCTAssertEqual(options1.autoloopHours, 4.5)
+        XCTAssertEqual(options1.autoloopMaxIterations, 50)
+        XCTAssertEqual(options1.autoloopBranch, "autoloop/test")
+
+        // Test case 2
+        let args2 = ["zigvee", "--autoloop-report", "--json"]
+        let options2 = try CLIOptions.parse(args2)
+        XCTAssertEqual(options2.showAutoloopReport, true)
+        XCTAssertEqual(options2.jsonOutput, true)
+    }
+
+    func testLocalAI_RAGPromptContextBudget() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("test.db")
+        let db = try ZigveeDatabase(url: dbURL)
+
+        try db.upsertMemoryNote(topic: "ZigveeMetal", content: "note1.md")
+        try db.upsertMemoryNote(topic: "ZigveeMetal", content: "note2.md")
+
+        try LocalRAG.rebuildIndex(database: db, folders: [])
+
+        let promptContext1 = LocalRAG.buildPromptContext(query: "NonExistentTokenXYZ", database: db)
+        XCTAssertNil(promptContext1)
+
+        let promptContext2 = LocalRAG.buildPromptContext(query: "ZigveeMetal", database: db, limit: 5, maxChars: 1200)
+        XCTAssertNotNil(promptContext2)
+        XCTAssertTrue(promptContext2!.contains("Retrieved Local Knowledge"))
+        XCTAssertTrue(promptContext2!.contains("ZigveeMetal"))
+    }
+
+    func testLocalAI_QwenFormatterEdgeCases() throws {
+        // Test case 1
+        let plain = QwenChatFormatter.extractToolCalls(from: "Hello Zigvee!")
+        XCTAssertEqual(plain.visibleText, "Hello Zigvee!")
+        XCTAssertTrue(plain.toolCalls.isEmpty)
+
+        // Test case 2
+        let openTag = "<" + "tool_call>"
+        let closeTag = "</" + "tool_call>"
+
+        // Test case 3
+        let trunc = QwenChatFormatter.extractToolCalls(from: openTag + "<function=read_file>")
+        XCTAssertTrue(trunc.toolCalls.isEmpty)
+        XCTAssertFalse(trunc.visibleText.contains(openTag))
+
+        // Test case 4
+        let valid = QwenChatFormatter.extractToolCalls(from: openTag + "\n<function=list_dir>\n<parameter=path>.</parameter>\n</function>\n" + closeTag)
+        XCTAssertEqual(valid.toolCalls.count, 1)
+        XCTAssertEqual(valid.toolCalls[0].name, "list_dir")
+        XCTAssertTrue(valid.toolCalls[0].arguments.contains("."))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }

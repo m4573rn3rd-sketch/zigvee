@@ -6,6 +6,9 @@ import Glibc
 import WinSDK
 #endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // MARK: - 100% Swift Local AI Self-Improvement, Episodic Memory & Overnight Loop (`zigvee --autoloop`)
 
@@ -31,7 +34,7 @@ enum AutoLoop {
     static let insertMarker = "    // AUTOLOOP_INSERT_TESTS_HERE"
     static let defaultModelFile = "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
     static let fallbackModelFile = "Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf"
-    static let maxInjectedLessons = 14
+    static let maxInjectedLessons = 16
 
     static let seedLessons: [String] = [
         "Always explicitly annotate Float arrays in Swift (`let xs: [Float] = [...]`) because decimal literals default to `[Double]`.",
@@ -361,10 +364,11 @@ enum AutoLoop {
             - `QwenChatFormatter.extractToolCalls(from rawText: String) -> (visibleText: String, toolCalls: [ToolCallItem])`
             Where `ToolCallItem` has `.name: String` and `.arguments: String` (a JSON string, NOT a dictionary!).
 
-            Test:
+            Test (construct the XML tag via string concatenation `"<" + "tool_call>"` and `"</" + "tool_call>"` so the tag is never stripped):
             1) `let plain = QwenChatFormatter.extractToolCalls(from: "Hello Zigvee!")` -> `plain.visibleText == "Hello Zigvee!"` and `plain.toolCalls.isEmpty`.
-            2) `let trunc = QwenChatFormatter.extractToolCalls(from: "<tool_call><function=read_file>")` -> `trunc.toolCalls.isEmpty` and `!trunc.visibleText.contains("<tool_call>")`.
-            3) `let valid = QwenChatFormatter.extractToolCalls(from: "<tool_call>\\n<function=list_dir>\\n<parameter=path>.</parameter>\\n</function>\\n</tool_call>")` -> `valid.toolCalls.count == 1`, `valid.toolCalls[0].name == "list_dir"`, and `valid.toolCalls[0].arguments.contains(".")`.
+            2) `let openTag = "<" + "tool_call>"; let closeTag = "</" + "tool_call>"`
+            3) `let trunc = QwenChatFormatter.extractToolCalls(from: openTag + "<function=read_file>")` -> `trunc.toolCalls.isEmpty` and `!trunc.visibleText.contains(openTag)`.
+            4) `let valid = QwenChatFormatter.extractToolCalls(from: openTag + "\\n<function=list_dir>\\n<parameter=path>.</parameter>\\n</function>\\n" + closeTag)` -> `valid.toolCalls.count == 1`, `valid.toolCalls[0].name == "list_dir"`, and `valid.toolCalls[0].arguments.contains(".")`.
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
@@ -708,7 +712,7 @@ enum AutoLoop {
             - `let counts = db.tableCounts()` -> `[String: Int]`
 
             Test in a unique temp directory (cleaned up with `defer`):
-            Verify `counts.count == 15`, `counts["kv_store"] == 1`, `counts["memory_notes"] == 1`, `counts["autoloop_features"] == 1`, and `counts["conversations"] == 0`.
+            Verify `counts.count >= 16`, `counts["kv_store"] == 1`, `counts["memory_notes"] == 1`, `counts["autoloop_features"] == 1`, `counts["autoloop_errors"] == 0`, and `counts["conversations"] == 0`.
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
@@ -876,8 +880,9 @@ enum AutoLoop {
             if !rule.isEmpty { rules.append(rule) }
         }
         if rules.count <= limit { return rules }
-        let head = Array(rules.prefix(5))
-        let tail = Array(rules.suffix(max(0, limit - 5)))
+        let headCount = min(seedLessons.count, limit)
+        let head = Array(rules.prefix(headCount))
+        let tail = Array(rules.suffix(max(0, limit - headCount)))
         return head + tail.filter { t in !head.contains(t) }
     }
 
@@ -917,6 +922,9 @@ enum AutoLoop {
     static func deriveLessonFromError(taskID: String, errorSummary: String) -> String? {
         let e = stripANSI(errorSummary).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !e.isEmpty else { return nil }
+        if e.contains("TemporaryDirectory") {
+            return "Swift Foundation has NO `TemporaryDirectory` type — use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)`."
+        }
         if e.contains("cannot convert value of type '[Double]' to expected argument type '[Float]'") {
             return "Declare Float arrays explicitly (`let a: [Float] = [...]`) before passing to Float-typed Zigvee APIs."
         }
@@ -1160,14 +1168,87 @@ enum AutoLoop {
         )
         return result.content
         #else
-        throw NSError(domain: "AutoLoop", code: 1, userInfo: [NSLocalizedDescriptionKey: "In-process llama.cpp is not linked on this host; run on macOS Metal or Linux with libllama.so."])
+        throw NSError(domain: "AutoLoop", code: 1, userInfo: [NSLocalizedDescriptionKey: "In-process llama.cpp is not linked on this host; pass --mcp-url <http://host:8090> to offload inference to a Zigvee MCP Server."])
         #endif
+    }
+
+    private static func generateRemoteMCPSwift(
+        baseURL: URL,
+        modelName: String,
+        apiKey: String,
+        prompt: String,
+        maxTokens: Int,
+        database: ZigveeDatabase,
+        logHandle: FileHandle?
+    ) async throws -> String {
+        var normalized = baseURL.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+        while normalized.hasSuffix("/") { normalized.removeLast() }
+        if normalized.hasSuffix("/mcp") { normalized = String(normalized.dropLast(4)) }
+        guard let endpoint = URL(string: "\(normalized)/v1/chat/completions") else {
+            throw NSError(domain: "AutoLoop", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid MCP URL: \(baseURL.absoluteString)"])
+        }
+
+        TerminalIO.writeOut(ANSI.style(ANSI.dim, "--- Remote MCP AI (\(modelName) @ \(normalized)) generating… ---\n"))
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 900
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !apiKey.isEmpty {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        let bodyObj: [String: Any] = [
+            "model": modelName,
+            "messages": [
+                ["role": "system", "content": "You are a precise Swift 5.9 systems engineer. Follow formatting rules strictly."],
+                ["role": "user", "content": prompt]
+            ],
+            "temperature": 0.35,
+            "max_tokens": maxTokens,
+            "stream": false
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 900
+        cfg.timeoutIntervalForResource = 900
+        let session = URLSession(configuration: cfg)
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let errText = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "AutoLoop", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "MCP HTTP \(http.statusCode): \(errText.prefix(400))"])
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let msg = choices.first?["message"] as? [String: Any],
+              let content = msg["content"] as? String else {
+            let rawPreview = String(data: data, encoding: .utf8)?.prefix(300) ?? "<binary>"
+            throw NSError(domain: "AutoLoop", code: 502, userInfo: [NSLocalizedDescriptionKey: "Unexpected MCP response: \(rawPreview)"])
+        }
+
+        TerminalIO.writeOut(ANSI.style(ANSI.dim, content + "\n--- End remote MCP AI output ---\n"))
+        if let logData = (content + "\n").data(using: .utf8) {
+            try? logHandle?.write(contentsOf: logData)
+        }
+
+        let usage = json["usage"] as? [String: Any]
+        let promptTok = (usage?["prompt_tokens"] as? Int) ?? max(1, prompt.count / 4)
+        let compTok = (usage?["completion_tokens"] as? Int) ?? max(1, content.count / 4)
+        let usedModel = (json["model"] as? String) ?? modelName
+        try? database.insertTokenUsage(
+            provider: "local-mcp-autoloop",
+            model: usedModel,
+            promptTokens: promptTok,
+            completionTokens: compTok
+        )
+        return content
     }
 
     // MARK: - Report Printer (`zigvee --autoloop-report`)
 
     static func printReport(database: ZigveeDatabase, jsonOutput: Bool) {
         let features = database.listAutoLoopFeatures(limit: 100)
+        let errors = database.listAutoLoopErrors(limit: 50)
+        let errorsByStage = database.autoLoopErrorCountsByStage()
         let savings = database.localTokenSavingsSummary()
         let benches = database.listModelBenchmarks(limit: 20)
         let rag = database.ragStats()
@@ -1186,7 +1267,9 @@ enum AutoLoop {
                 "rag": ["documents": rag.documents, "chunks": rag.chunks, "fts5Available": rag.fts5Available],
                 "lessonsCount": lessons.count,
                 "benchmarks": benches.map { $0.toJSON() },
-                "features": features
+                "features": features,
+                "errorsByStage": errorsByStage,
+                "recentErrors": errors
             ]
             if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
                let text = String(data: data, encoding: .utf8) {
@@ -1195,6 +1278,7 @@ enum AutoLoop {
             return
         }
 
+        let totalErrors = errorsByStage.values.reduce(0, +)
         TerminalIO.writeOut("""
         Zigvee AutoLoop & Local Savings Report (\(database.databaseURL.path))
           Local Tokens Used : \(savings.totalTokens) total (\(savings.promptTokens) prompt + \(savings.completionTokens) completion across \(savings.requests) runs)
@@ -1202,7 +1286,8 @@ enum AutoLoop {
           FTS5 RAG Index    : \(rag.documents) docs / \(rag.chunks) chunks (FTS5=\(rag.fts5Available))
           Swift Lessons     : \(lessons.count) rules in \(lessonsTopic)
           Benchmarks Logged : \(benches.count)
-          Tracked Features  : \(features.count)\n
+          Tracked Features  : \(features.count)
+          Logged Errors     : \(totalErrors) (\(errorsByStage.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: ", ")))\n
         """)
         for f in features.prefix(25) {
             let st = (f["status"] as? String) ?? ""
@@ -1239,27 +1324,58 @@ enum AutoLoop {
             terminate(1)
         }
 
-        // Resolve local coding model
+        // Resolve inference target: remote Zigvee MCP Server (--mcp-url / --url) OR local GGUF model
+        let remoteMCPURL = options.mcpClientURL ?? options.url
         let modelURL: URL
-        if let m = options.model {
-            let candidate = expandPath(m)
-            modelURL = FileManager.default.fileExists(atPath: candidate.path)
-                ? candidate
-                : options.modelsDir.appendingPathComponent(m)
+        let activeModelLabel: String
+        if let remote = remoteMCPURL {
+            modelURL = URL(fileURLWithPath: "/dev/null")
+            activeModelLabel = (options.model?.isEmpty == false) ? options.model! : "qwen2.5-coder:7b-instruct-q5_K_M"
+            TerminalIO.writeOut("[\(timestamp())] Using Remote MCP Server for coding inference: \(remote.absoluteString) (model: \(activeModelLabel))\n")
         } else {
-            let preferred = options.modelsDir.appendingPathComponent(defaultModelFile)
-            let fallback = options.modelsDir.appendingPathComponent(fallbackModelFile)
-            if FileManager.default.fileExists(atPath: preferred.path) {
-                modelURL = preferred
-            } else if FileManager.default.fileExists(atPath: fallback.path) {
-                modelURL = fallback
+            if let m = options.model {
+                let candidate = expandPath(m)
+                modelURL = FileManager.default.fileExists(atPath: candidate.path)
+                    ? candidate
+                    : options.modelsDir.appendingPathComponent(m)
             } else {
-                modelURL = ModelStore.listGGUFModels(in: options.modelsDir).first ?? preferred
+                let preferred = options.modelsDir.appendingPathComponent(defaultModelFile)
+                let fallback = options.modelsDir.appendingPathComponent(fallbackModelFile)
+                if FileManager.default.fileExists(atPath: preferred.path) {
+                    modelURL = preferred
+                } else if FileManager.default.fileExists(atPath: fallback.path) {
+                    modelURL = fallback
+                } else {
+                    modelURL = ModelStore.listGGUFModels(in: options.modelsDir).first ?? preferred
+                }
             }
+            guard FileManager.default.fileExists(atPath: modelURL.path) else {
+                TerminalIO.writeErr("Error: Local GGUF coding model not found at \(modelURL.path) (or pass --mcp-url http://<host>:8090)\n")
+                terminate(1)
+            }
+            activeModelLabel = modelURL.lastPathComponent
         }
-        guard FileManager.default.fileExists(atPath: modelURL.path) else {
-            TerminalIO.writeErr("Error: Local GGUF coding model not found at \(modelURL.path)\n")
-            terminate(1)
+
+        func generateSwift(prompt: String, maxTokens: Int, logHandle: FileHandle?) async throws -> String {
+            if let remote = remoteMCPURL {
+                return try await generateRemoteMCPSwift(
+                    baseURL: remote,
+                    modelName: activeModelLabel,
+                    apiKey: options.mcpAPIKey,
+                    prompt: prompt,
+                    maxTokens: maxTokens,
+                    database: db,
+                    logHandle: logHandle
+                )
+            } else {
+                return try await generateLocalSwift(
+                    modelURL: modelURL,
+                    prompt: prompt,
+                    maxTokens: maxTokens,
+                    database: db,
+                    logHandle: logHandle
+                )
+            }
         }
 
         // Verify clean working tree and switch to isolated branch
@@ -1321,7 +1437,7 @@ enum AutoLoop {
         ==============================================================================\n
         """))
         TerminalIO.writeOut("  Branch          : \(branch) (main untouched)\n")
-        TerminalIO.writeOut("  Local Model     : \(modelURL.lastPathComponent)\n")
+        TerminalIO.writeOut("  Coding Model    : \(activeModelLabel)\(remoteMCPURL.map { " (Remote MCP: \($0.absoluteString))" } ?? " (Local Metal)")\n")
         TerminalIO.writeOut("  Database        : \(db.databaseURL.path)\n")
         TerminalIO.writeOut("  Episodic Memory : \(loadLessons(database: db).count) clean Swift lessons loaded\n")
         TerminalIO.writeOut("  Overnight Mode  : \(options.autoloopOvernight ? "ON (RAG Index + Benchmarks + Brainstormer)" : "OFF")\n")
@@ -1357,7 +1473,7 @@ enum AutoLoop {
                 "- **Updated:** `\(nowFmt.string(from: Date()))`",
                 "- **Branch:** `\(branch)` *(main untouched — ready for morning review & merge)*",
                 "- **Engine:** `zigvee --autoloop` (100% Swift, **$0 paid tokens**)",
-                "- **Local Model:** `\(modelURL.lastPathComponent)`",
+                "- **Local Model:** `\(activeModelLabel)`\(remoteMCPURL.map { " via Remote MCP `\($0.absoluteString)`" } ?? "")",
                 String(format: "- **Local Tokens Saved (`zigvee.db` → `token_usage`):** **%d total** (%d prompt + %d completion across %d runs — est. **~$%.2f saved** vs cloud API @ $3/$15 per 1M)",
                        savings.totalTokens, savings.promptTokens, savings.completionTokens, savings.requests, savings.estimatedUSDSaved),
                 "- **Elapsed:** `\(fmtDuration(Date().timeIntervalSince(startTime)))`",
@@ -1405,23 +1521,25 @@ enum AutoLoop {
             }
             writeBrief()
 
-            TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Overnight Phase 2: Local GGUF Model Benchmark Matrix ===\n"))
-            let models = ModelStore.listGGUFModels(in: options.modelsDir)
-            for mURL in models {
-                for ctx in [2048, 4096] {
-                    if Date() >= deadline { break }
-                    if db.hasModelBenchmark(modelPath: mURL.path, ctxSize: ctx) {
-                        TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.dim, "Skipping \(mURL.lastPathComponent) @ ctx=\(ctx) (already in zigvee.db)"))\n")
-                        continue
-                    }
-                    TerminalIO.writeOut("[\(timestamp())] Benchmarking \(mURL.lastPathComponent) @ ctx=\(ctx)…\n")
-                    do {
-                        let rec = try await ModelBenchmarker.runLocalBenchmark(modelURL: mURL, ctxSize: ctx, database: db)
-                        try? db.insertTokenUsage(provider: "local-benchmark", model: mURL.lastPathComponent, promptTokens: rec.promptTokens, completionTokens: rec.generatedTokens)
-                        TerminalIO.writeOut(String(format: "[%@] ✅ %@ @ ctx=%d: gen %.1f tok/s | prompt %.1f tok/s | TTFT %.0fms\n",
-                                                   timestamp(), rec.modelName, ctx, rec.genTokPerSec, rec.promptTokPerSec, rec.ttftMs))
-                    } catch {
-                        TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Benchmark skipped for \(mURL.lastPathComponent): \(error.localizedDescription)"))\n")
+            if remoteMCPURL == nil {
+                TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Overnight Phase 2: Local GGUF Model Benchmark Matrix ===\n"))
+                let models = ModelStore.listGGUFModels(in: options.modelsDir)
+                for mURL in models {
+                    for ctx in [2048, 4096] {
+                        if Date() >= deadline { break }
+                        if db.hasModelBenchmark(modelPath: mURL.path, ctxSize: ctx) {
+                            TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.dim, "Skipping \(mURL.lastPathComponent) @ ctx=\(ctx) (already in zigvee.db)"))\n")
+                            continue
+                        }
+                        TerminalIO.writeOut("[\(timestamp())] Benchmarking \(mURL.lastPathComponent) @ ctx=\(ctx)…\n")
+                        do {
+                            let rec = try await ModelBenchmarker.runLocalBenchmark(modelURL: mURL, ctxSize: ctx, database: db)
+                            try? db.insertTokenUsage(provider: "local-benchmark", model: mURL.lastPathComponent, promptTokens: rec.promptTokens, completionTokens: rec.generatedTokens)
+                            TerminalIO.writeOut(String(format: "[%@] ✅ %@ @ ctx=%d: gen %.1f tok/s | prompt %.1f tok/s | TTFT %.0fms\n",
+                                                       timestamp(), rec.modelName, ctx, rec.genTokPerSec, rec.promptTokPerSec, rec.ttftMs))
+                        } catch {
+                            TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Benchmark skipped for \(mURL.lastPathComponent): \(error.localizedDescription)"))\n")
+                        }
                     }
                 }
             }
@@ -1478,7 +1596,7 @@ enum AutoLoop {
 
             Output ONLY the 3 lines starting with `IDEA |`.
             """
-            guard let raw = try? await generateLocalSwift(modelURL: modelURL, prompt: prompt, maxTokens: 700, database: db, logHandle: logHandle) else {
+            guard let raw = try? await generateSwift(prompt: prompt, maxTokens: 700, logHandle: logHandle) else {
                 return
             }
             for line in stripANSI(raw).components(separatedBy: .newlines) {
@@ -1511,17 +1629,41 @@ enum AutoLoop {
         var brainstormRound = 0
 
         for passNum in 1...6 {
-            let pending = curatedTasks.filter { !completedIDs.contains($0.id) && !isAlreadyDone($0) }
+            let pending = curatedTasks.filter { task in
+                #if !os(macOS)
+                if task.requireXcode { return false }
+                #endif
+                return !completedIDs.contains(task.id) && !isAlreadyDone(task)
+            }
             if pending.isEmpty || iteration >= maxIterations || Date() >= deadline { break }
             if passNum > 1 {
                 TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold + ANSI.cyan, "=== Pass \(passNum): Retrying \(pending.count) remaining task(s) with updated zigvee.db lessons ==="))\n\n")
             }
 
+            let isoFmt = ISO8601DateFormatter()
             for task in pending {
                 if iteration >= maxIterations || Date() >= deadline { break }
                 if isAlreadyDone(task) { continue }
 
                 iteration += 1
+                let iterTaskID = "autoloop-\(UUID().uuidString.prefix(8).lowercased())"
+                let iterStarted = isoFmt.string(from: Date())
+                func updateMCPTask(status: String, stage: String, error: String = "", finished: Bool = false) {
+                    try? db.upsertMCPTask(
+                        id: iterTaskID,
+                        kind: "autoloop",
+                        label: "AutoLoop [\(iteration)/\(maxIterations)]",
+                        prompt: task.title,
+                        status: status,
+                        stage: stage,
+                        error: error,
+                        createdAt: iterStarted,
+                        startedAt: iterStarted,
+                        finishedAt: finished ? isoFmt.string(from: Date()) : ""
+                    )
+                }
+                updateMCPTask(status: "running", stage: "Starting with \(activeModelLabel)…")
+
                 let lessonCount = loadLessons(database: db).count
                 TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold, "▶ Iteration \(iteration)/\(maxIterations) [\(fmtDuration(Date().timeIntervalSince(startTime))) / \(fmtDuration(hours * 3600))] [Memory: \(lessonCount) lessons] — \(task.title)"))\n")
 
@@ -1535,12 +1677,23 @@ enum AutoLoop {
 
                 for attempt in 1...attemptsPerTask {
                     let label = attempt == 1 ? "Generating" : "Self-repairing"
-                    TerminalIO.writeOut("[\(timestamp())] \(label) with \(modelURL.lastPathComponent) (attempt \(attempt)/\(attemptsPerTask))…\n")
+                    updateMCPTask(status: "running", stage: "\(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…")
+                    TerminalIO.writeOut("[\(timestamp())] \(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…\n")
                     let rawOut: String
                     do {
-                        rawOut = try await generateLocalSwift(modelURL: modelURL, prompt: currentPrompt, maxTokens: 1400, database: db, logHandle: logHandle)
+                        rawOut = try await generateSwift(prompt: currentPrompt, maxTokens: 1400, logHandle: logHandle)
                     } catch {
                         detailMsg = error.localizedDescription
+                        try? db.insertAutoLoopError(
+                            taskID: task.id,
+                            taskTitle: task.title,
+                            targetFile: task.file,
+                            attempt: attempt,
+                            stage: "generate",
+                            model: activeModelLabel,
+                            errorSummary: detailMsg,
+                            errorDetail: String(describing: error)
+                        )
                         break
                     }
 
@@ -1549,6 +1702,16 @@ enum AutoLoop {
                         guard let code = extractSwiftBlock(rawOut) else {
                             detailMsg = "Could not extract ```swift block"
                             TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Parse failed: \(detailMsg)"))\n")
+                            try? db.insertAutoLoopError(
+                                taskID: task.id,
+                                taskTitle: task.title,
+                                targetFile: task.file,
+                                attempt: attempt,
+                                stage: "parse",
+                                model: activeModelLabel,
+                                errorSummary: detailMsg,
+                                errorDetail: String(stripANSI(rawOut).prefix(1800))
+                            )
                             rollback()
                             currentPrompt = basePrompt + "\n\nPrevious attempt failed: output ONLY ONE Swift function inside ```swift ... ```."
                             usedRepair = true
@@ -1560,6 +1723,16 @@ enum AutoLoop {
                         guard let sr = extractSearchReplace(rawOut) else {
                             detailMsg = "Could not extract <<<SEARCH/===REPLACE/>>>END block"
                             TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Parse failed: \(detailMsg)"))\n")
+                            try? db.insertAutoLoopError(
+                                taskID: task.id,
+                                taskTitle: task.title,
+                                targetFile: task.file,
+                                attempt: attempt,
+                                stage: "parse",
+                                model: activeModelLabel,
+                                errorSummary: detailMsg,
+                                errorDetail: String(stripANSI(rawOut).prefix(1800))
+                            )
                             rollback()
                             currentPrompt = basePrompt + "\n\nPrevious attempt failed: output <<<SEARCH, ===REPLACE, and >>>END markers verbatim."
                             usedRepair = true
@@ -1578,6 +1751,17 @@ enum AutoLoop {
                         detailMsg = applyResult.info
                         lastErrorForLesson = applyResult.info
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Apply failed: \(applyResult.info)"))\n")
+                        try? db.insertAutoLoopError(
+                            taskID: task.id,
+                            taskTitle: task.title,
+                            targetFile: task.file,
+                            attempt: attempt,
+                            stage: "apply",
+                            model: activeModelLabel,
+                            errorSummary: applyResult.info,
+                            errorDetail: applyResult.info,
+                            candidateSnippet: lastCandidate
+                        )
                         rollback()
                         currentPrompt = basePrompt + "\n\nPrevious attempt failed to apply (\(applyResult.info)). Fix that exact issue and preserve all required lines."
                         usedRepair = true
@@ -1588,12 +1772,34 @@ enum AutoLoop {
                     if !hyg.ok {
                         detailMsg = hyg.msg
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "Hygiene check failed: \(hyg.msg)"))\n")
+                        try? db.insertAutoLoopError(
+                            taskID: task.id,
+                            taskTitle: task.title,
+                            targetFile: task.file,
+                            attempt: attempt,
+                            stage: "hygiene",
+                            model: activeModelLabel,
+                            errorSummary: hyg.msg,
+                            errorDetail: hyg.msg,
+                            candidateSnippet: lastCandidate
+                        )
                         rollback()
                         break
                     }
 
+                    updateMCPTask(status: "running", stage: "Running SwiftPM regression tests (attempt \(attempt)/\(attemptsPerTask))…")
                     TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
-                    let testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+                    var testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+                    var failedStage = "swift_test"
+                    if testRes.exitCode == 0 && task.mode == .appendTest {
+                        // Idempotency guardrail: re-run LocalAILoopTests a 2nd time (~0.01s) so a new test
+                        // that leaks state to a fixed temp file can never poison subsequent iterations.
+                        let repeatRes = runProcess("swift", args: ["test", "--filter", "LocalAILoopTests"], cwd: repoRoot)
+                        if repeatRes.exitCode != 0 {
+                            failedStage = "idempotency"
+                            testRes = (repeatRes.exitCode, "Idempotency check failed on 2nd run (use a UUID temp dir + defer cleanup!):\n" + repeatRes.output)
+                        }
+                    }
                     if testRes.exitCode == 0 {
                         succeeded = true
                         detailMsg = applyResult.info
@@ -1611,6 +1817,17 @@ enum AutoLoop {
                         ).suffix(14)
                         let errSummary = errLines.isEmpty ? String(cleanTail.suffix(900)) : errLines.joined(separator: "\n")
                         lastErrorForLesson = errSummary
+                        try? db.insertAutoLoopError(
+                            taskID: task.id,
+                            taskTitle: task.title,
+                            targetFile: task.file,
+                            attempt: attempt,
+                            stage: failedStage,
+                            model: activeModelLabel,
+                            errorSummary: errSummary,
+                            errorDetail: String(cleanTail.suffix(2200)),
+                            candidateSnippet: lastCandidate
+                        )
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Build/test failed on attempt \(attempt):\n\(errSummary)"))\n")
                         rollback()
                         if attempt < attemptsPerTask {
@@ -1645,8 +1862,20 @@ enum AutoLoop {
                             }.suffix(8)
                             let xcReason = xcErrLines.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Xcode suite failed (exit \(xc.exitCode))"
                             TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "Full Xcode regression FAILED — reverting!\n\(xcErrLines.joined(separator: "\n"))"))\n")
+                            try? db.insertAutoLoopError(
+                                taskID: task.id,
+                                taskTitle: task.title,
+                                targetFile: task.file,
+                                attempt: attemptsPerTask,
+                                stage: "xcode_test",
+                                model: activeModelLabel,
+                                errorSummary: xcErrLines.isEmpty ? xcReason : xcErrLines.joined(separator: "\n"),
+                                errorDetail: String(xcClean.suffix(2200)),
+                                candidateSnippet: lastCandidate
+                            )
                             rollback()
                             reverted += 1
+                            updateMCPTask(status: "failed", stage: "Reverted (Xcode)", error: String(xcReason.prefix(180)), finished: true)
                             try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(xcReason.prefix(240)))
                             reportRows.append("| \(iteration) | `\(task.id)` | ↩️ REVERTED (Xcode) | \(xcReason.prefix(120)) |")
                             writeBrief()
@@ -1663,12 +1892,14 @@ enum AutoLoop {
                     if usedRepair { repaired += 1 }
                     completedIDs.insert(task.id)
                     let tag = usedRepair ? "COMMITTED (self-repaired)" : "COMMITTED"
+                    updateMCPTask(status: "completed", stage: "✅ \(tag) [\(sha)]", finished: true)
                     try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "committed", commitSHA: sha, targetFile: task.file, description: detailMsg)
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.bold + ANSI.green, "✅ \(tag) [\(sha)] — \(task.title)"))\n")
                     reportRows.append("| \(iteration) | `\(task.id)` | ✅ \(tag) (`\(sha)`) | \(detailMsg) |")
                 } else {
                     rollback()
                     reverted += 1
+                    updateMCPTask(status: "failed", stage: "Reverted after \(attemptsPerTask) attempts", error: String(detailMsg.prefix(180)), finished: true)
                     try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(detailMsg.prefix(240)))
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "↩️ REVERTED — \(task.title) (\(detailMsg.prefix(120)))"))\n")
                     reportRows.append("| \(iteration) | `\(task.id)` | ↩️ REVERTED | \(detailMsg.prefix(120)) |")

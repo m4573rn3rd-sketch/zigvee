@@ -939,6 +939,23 @@ final class LinuxCoreTests: XCTestCase {
         try db.upsertAutoLoopFeature(id: "idea_1", title: "Fast Search", category: "feature", status: "proposed", targetFile: "zigvee/LocalRAG.swift")
         XCTAssertEqual(db.listAutoLoopFeatures().first?["title"] as? String, "Fast Search")
 
+        try db.insertAutoLoopError(
+            taskID: "task_1",
+            taskTitle: "Test Task",
+            targetFile: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            attempt: 2,
+            stage: "swift_test",
+            model: "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+            errorSummary: "error: cannot find 'Foo' in scope",
+            errorDetail: "full output",
+            candidateSnippet: "let x = Foo()"
+        )
+        let errs = db.listAutoLoopErrors(limit: 10)
+        XCTAssertEqual(errs.count, 1)
+        XCTAssertEqual(errs.first?["stage"] as? String, "swift_test")
+        XCTAssertEqual(db.autoLoopErrorCountsByStage()["swift_test"], 1)
+        XCTAssertEqual(db.tableCounts()["autoloop_errors"], 1)
+
         try db.insertTokenUsage(provider: "local-autoloop", model: "qwen", promptTokens: 100_000, completionTokens: 20_000)
         let savings = db.localTokenSavingsSummary()
         XCTAssertEqual(savings.requests, 1)
