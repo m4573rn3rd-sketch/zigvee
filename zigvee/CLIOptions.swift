@@ -77,6 +77,12 @@ struct CLIOptions: Equatable {
     var ragSearchQuery: String? = nil
     var showDBStats: Bool = false
     var jsonOutput: Bool = false
+    var autoloop: Bool = false
+    var autoloopOvernight: Bool = false
+    var autoloopHours: Double = 3.0
+    var autoloopMaxIterations: Int = 40
+    var autoloopBranch: String = "autoloop/local-ai-improvements"
+    var showAutoloopReport: Bool = false
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -275,6 +281,26 @@ struct CLIOptions: Equatable {
                 opts.showDBStats = true
             case "--json":
                 opts.jsonOutput = true
+            case "--autoloop":
+                opts.autoloop = true
+            case "--overnight":
+                opts.autoloopOvernight = true
+            case "--hours":
+                let val = try requireValue(arg)
+                guard let h = Double(val), h > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --hours: \(val)"])
+                }
+                opts.autoloopHours = h
+            case "--max-iterations":
+                let val = try requireValue(arg)
+                guard let n = Int(val), n > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --max-iterations: \(val)"])
+                }
+                opts.autoloopMaxIterations = n
+            case "--autoloop-branch":
+                opts.autoloopBranch = try requireValue(arg)
+            case "--autoloop-report":
+                opts.showAutoloopReport = true
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts
@@ -350,7 +376,13 @@ struct CLIOptions: Equatable {
           --rag-index <path>        Index folder/file + memory + chats into zigvee.db FTS5 RAG
           --rag-search <query>      Run BM25 full-text RAG search across zigvee.db
           --db-stats                Show zigvee.db size, FTS5 status, and row counts per table
-          --json                    Output machine-readable JSON for --inspect-model, --rag-search, --db-stats
+          --json                    Output machine-readable JSON for --inspect-model, --rag-search, --db-stats, --autoloop-report
+          --autoloop                Run 100% Swift local-AI improvement, episodic memory & regression loop
+          --overnight               Include full FTS5 RAG index, model benchmark matrix & feature brainstormer
+          --hours <n>               Time budget in hours for --autoloop (default: 3.0)
+          --max-iterations <n>      Max task iterations for --autoloop (default: 40)
+          --autoloop-branch <name>  Isolated git branch for --autoloop (default: autoloop/local-ai-improvements)
+          --autoloop-report         Show tracked autoloop features, benchmarks & local token savings from zigvee.db
           -v, --verbose             Show raw llama-server logs
           -V, --version             Show version and developer info
           -h, --help                Show this help
