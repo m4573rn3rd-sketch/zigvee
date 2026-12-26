@@ -294,5 +294,24 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(counts["conversations"], 0)
     }
 
+    func testLocalAI_ChatTemplateFamilyDetection() throws {
+        // Test case 1
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "gemma3", template: nil), .gemma)
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: nil, template: "<start_of_turn>user"), .gemma)
+
+        // Test case 2
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "phi3", template: nil), .phi4)
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: nil, template: "<|system|>hi<|end|>"), .phi4)
+
+        // Test case 3
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "llama", template: "<|start_header_id|>user"), .llama3)
+
+        // Test case 4
+        let detectedFamily = ChatTemplateFamily.detect(architecture: "qwen2", template: nil)
+        XCTAssertEqual(detectedFamily, .qwenChatML)
+        XCTAssertTrue(detectedFamily.usesQwenThinkingPrefill)
+        XCTAssertFalse(ChatTemplateFamily.gemma.usesQwenThinkingPrefill)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
