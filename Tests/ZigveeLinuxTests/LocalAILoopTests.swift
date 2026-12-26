@@ -255,5 +255,22 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(entry2?["status"] as? String, "failed")
     }
 
+    func testLocalAI_LocalTokenSavingsAccounting() throws {
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("test.db")
+        defer { try? FileManager.default.removeItem(at: dbURL) }
+        let db = try ZigveeDatabase(url: dbURL)
+
+        try db.insertTokenUsage(provider: "local-autoloop", model: "model1", promptTokens: 1_000_000, completionTokens: 100_000)
+        try db.insertTokenUsage(provider: "openai", model: "model2", promptTokens: 500_000, completionTokens: 500_000)
+
+        let s = db.localTokenSavingsSummary()
+
+        XCTAssertEqual(s.requests, 1)
+        XCTAssertEqual(s.promptTokens, 1_000_000)
+        XCTAssertEqual(s.completionTokens, 100_000)
+        XCTAssertEqual(s.totalTokens, 1_100_000)
+        XCTAssertEqual(s.estimatedUSDSaved, 4.5, accuracy: 0.001)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
