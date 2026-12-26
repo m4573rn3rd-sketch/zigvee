@@ -708,7 +708,7 @@ enum AutoLoop {
             - `let counts = db.tableCounts()` -> `[String: Int]`
 
             Test in a unique temp directory (cleaned up with `defer`):
-            Verify `counts.count == 15`, `counts["kv_store"] == 1`, `counts["memory_notes"] == 1`, `counts["autoloop_features"] == 1`, and `counts["conversations"] == 0`.
+            Verify `counts.count >= 16`, `counts["kv_store"] == 1`, `counts["memory_notes"] == 1`, `counts["autoloop_features"] == 1`, `counts["autoloop_errors"] == 0`, and `counts["conversations"] == 0`.
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
@@ -1172,6 +1172,8 @@ enum AutoLoop {
 
     static func printReport(database: ZigveeDatabase, jsonOutput: Bool) {
         let features = database.listAutoLoopFeatures(limit: 100)
+        let errors = database.listAutoLoopErrors(limit: 50)
+        let errorsByStage = database.autoLoopErrorCountsByStage()
         let savings = database.localTokenSavingsSummary()
         let benches = database.listModelBenchmarks(limit: 20)
         let rag = database.ragStats()
@@ -1190,7 +1192,9 @@ enum AutoLoop {
                 "rag": ["documents": rag.documents, "chunks": rag.chunks, "fts5Available": rag.fts5Available],
                 "lessonsCount": lessons.count,
                 "benchmarks": benches.map { $0.toJSON() },
-                "features": features
+                "features": features,
+                "errorsByStage": errorsByStage,
+                "recentErrors": errors
             ]
             if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
                let text = String(data: data, encoding: .utf8) {
@@ -1199,6 +1203,7 @@ enum AutoLoop {
             return
         }
 
+        let totalErrors = errorsByStage.values.reduce(0, +)
         TerminalIO.writeOut("""
         Zigvee AutoLoop & Local Savings Report (\(database.databaseURL.path))
           Local Tokens Used : \(savings.totalTokens) total (\(savings.promptTokens) prompt + \(savings.completionTokens) completion across \(savings.requests) runs)
@@ -1206,7 +1211,8 @@ enum AutoLoop {
           FTS5 RAG Index    : \(rag.documents) docs / \(rag.chunks) chunks (FTS5=\(rag.fts5Available))
           Swift Lessons     : \(lessons.count) rules in \(lessonsTopic)
           Benchmarks Logged : \(benches.count)
-          Tracked Features  : \(features.count)\n
+          Tracked Features  : \(features.count)
+          Logged Errors     : \(totalErrors) (\(errorsByStage.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: ", ")))\n
         """)
         for f in features.prefix(25) {
             let st = (f["status"] as? String) ?? ""
@@ -1545,6 +1551,16 @@ enum AutoLoop {
                         rawOut = try await generateLocalSwift(modelURL: modelURL, prompt: currentPrompt, maxTokens: 1400, database: db, logHandle: logHandle)
                     } catch {
                         detailMsg = error.localizedDescription
+                        try? db.insertAutoLoopError(
+                            taskID: task.id,
+                            taskTitle: task.title,
+                            targetFile: task.file,
+                            attempt: attempt,
+                            stage: "generate",
+                            model: modelURL.lastPathComponent,
+                            errorSummary: detailMsg,
+                            errorDetail: String(describing: error)
+                        )
                         break
                     }
 
@@ -1553,6 +1569,16 @@ enum AutoLoop {
                         guard let code = extractSwiftBlock(rawOut) else {
                             detailMsg = "Could not extract ```swift block"
                             TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Parse failed: \(detailMsg)"))\n")
+                            try? db.insertAutoLoopError(
+                                taskID: task.id,
+                                taskTitle: task.title,
+                                targetFile: task.file,
+                                attempt: attempt,
+                                stage: "parse",
+                                model: modelURL.lastPathComponent,
+                                errorSummary: detailMsg,
+                                errorDetail: String(stripANSI(rawOut).prefix(1800))
+                            )
                             rollback()
                             currentPrompt = basePrompt + "\n\nPrevious attempt failed: output ONLY ONE Swift function inside ```swift ... ```."
                             usedRepair = true
@@ -1564,6 +1590,16 @@ enum AutoLoop {
                         guard let sr = extractSearchReplace(rawOut) else {
                             detailMsg = "Could not extract <<<SEARCH/===REPLACE/>>>END block"
                             TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Parse failed: \(detailMsg)"))\n")
+                            try? db.insertAutoLoopError(
+                                taskID: task.id,
+                                taskTitle: task.title,
+                                targetFile: task.file,
+                                attempt: attempt,
+                                stage: "parse",
+                                model: modelURL.lastPathComponent,
+                                errorSummary: detailMsg,
+                                errorDetail: String(stripANSI(rawOut).prefix(1800))
+                            )
                             rollback()
                             currentPrompt = basePrompt + "\n\nPrevious attempt failed: output <<<SEARCH, ===REPLACE, and >>>END markers verbatim."
                             usedRepair = true
@@ -1582,6 +1618,17 @@ enum AutoLoop {
                         detailMsg = applyResult.info
                         lastErrorForLesson = applyResult.info
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Apply failed: \(applyResult.info)"))\n")
+                        try? db.insertAutoLoopError(
+                            taskID: task.id,
+                            taskTitle: task.title,
+                            targetFile: task.file,
+                            attempt: attempt,
+                            stage: "apply",
+                            model: modelURL.lastPathComponent,
+                            errorSummary: applyResult.info,
+                            errorDetail: applyResult.info,
+                            candidateSnippet: lastCandidate
+                        )
                         rollback()
                         currentPrompt = basePrompt + "\n\nPrevious attempt failed to apply (\(applyResult.info)). Fix that exact issue and preserve all required lines."
                         usedRepair = true
@@ -1592,17 +1639,30 @@ enum AutoLoop {
                     if !hyg.ok {
                         detailMsg = hyg.msg
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "Hygiene check failed: \(hyg.msg)"))\n")
+                        try? db.insertAutoLoopError(
+                            taskID: task.id,
+                            taskTitle: task.title,
+                            targetFile: task.file,
+                            attempt: attempt,
+                            stage: "hygiene",
+                            model: modelURL.lastPathComponent,
+                            errorSummary: hyg.msg,
+                            errorDetail: hyg.msg,
+                            candidateSnippet: lastCandidate
+                        )
                         rollback()
                         break
                     }
 
                     TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
                     var testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+                    var failedStage = "swift_test"
                     if testRes.exitCode == 0 && task.mode == .appendTest {
                         // Idempotency guardrail: re-run LocalAILoopTests a 2nd time (~0.01s) so a new test
                         // that leaks state to a fixed temp file can never poison subsequent iterations.
                         let repeatRes = runProcess("swift", args: ["test", "--filter", "LocalAILoopTests"], cwd: repoRoot)
                         if repeatRes.exitCode != 0 {
+                            failedStage = "idempotency"
                             testRes = (repeatRes.exitCode, "Idempotency check failed on 2nd run (use a UUID temp dir + defer cleanup!):\n" + repeatRes.output)
                         }
                     }
@@ -1623,6 +1683,17 @@ enum AutoLoop {
                         ).suffix(14)
                         let errSummary = errLines.isEmpty ? String(cleanTail.suffix(900)) : errLines.joined(separator: "\n")
                         lastErrorForLesson = errSummary
+                        try? db.insertAutoLoopError(
+                            taskID: task.id,
+                            taskTitle: task.title,
+                            targetFile: task.file,
+                            attempt: attempt,
+                            stage: failedStage,
+                            model: modelURL.lastPathComponent,
+                            errorSummary: errSummary,
+                            errorDetail: String(cleanTail.suffix(2200)),
+                            candidateSnippet: lastCandidate
+                        )
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Build/test failed on attempt \(attempt):\n\(errSummary)"))\n")
                         rollback()
                         if attempt < attemptsPerTask {
@@ -1657,6 +1728,17 @@ enum AutoLoop {
                             }.suffix(8)
                             let xcReason = xcErrLines.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Xcode suite failed (exit \(xc.exitCode))"
                             TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "Full Xcode regression FAILED — reverting!\n\(xcErrLines.joined(separator: "\n"))"))\n")
+                            try? db.insertAutoLoopError(
+                                taskID: task.id,
+                                taskTitle: task.title,
+                                targetFile: task.file,
+                                attempt: attemptsPerTask,
+                                stage: "xcode_test",
+                                model: modelURL.lastPathComponent,
+                                errorSummary: xcErrLines.isEmpty ? xcReason : xcErrLines.joined(separator: "\n"),
+                                errorDetail: String(xcClean.suffix(2200)),
+                                candidateSnippet: lastCandidate
+                            )
                             rollback()
                             reverted += 1
                             try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(xcReason.prefix(240)))
