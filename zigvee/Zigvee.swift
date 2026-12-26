@@ -249,6 +249,15 @@ struct LocalAI {
         if options.showBenchmarkHistory {
             let db = try? ZigveeDatabase.shared()
             let list = db?.listModelBenchmarks(limit: 30) ?? []
+
+            if options.jsonOutput {
+                let json: [String: Any] = ["count": list.count, "benchmarks": list.map { $0.toJSON() }]
+                if let jsonData = try? JSONSerialization.data(withJSONObject: json, options: .prettyPrinted),
+                   let jsonString = String(data: jsonData, encoding: .utf8) {
+                    print(jsonString)
+                }
+                return
+            }
             if list.isEmpty {
                 TerminalIO.writeOut("No benchmark runs recorded in zigvee.db yet. Run `zigvee --benchmark-model <path.gguf>`.\n")
                 return
