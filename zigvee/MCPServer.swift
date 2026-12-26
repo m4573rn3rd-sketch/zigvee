@@ -2323,7 +2323,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         var req = URLRequest(url: baseURL.appendingPathComponent("v1/chat/completions"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 180
+        req.timeoutInterval = 900
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let bodyObj: [String: Any] = [
             "model": chosen,

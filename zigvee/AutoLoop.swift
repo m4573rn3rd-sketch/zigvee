@@ -6,6 +6,9 @@ import Glibc
 import WinSDK
 #endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // MARK: - 100% Swift Local AI Self-Improvement, Episodic Memory & Overnight Loop (`zigvee --autoloop`)
 
@@ -1164,8 +1167,79 @@ enum AutoLoop {
         )
         return result.content
         #else
-        throw NSError(domain: "AutoLoop", code: 1, userInfo: [NSLocalizedDescriptionKey: "In-process llama.cpp is not linked on this host; run on macOS Metal or Linux with libllama.so."])
+        throw NSError(domain: "AutoLoop", code: 1, userInfo: [NSLocalizedDescriptionKey: "In-process llama.cpp is not linked on this host; pass --mcp-url <http://host:8090> to offload inference to a Zigvee MCP Server."])
         #endif
+    }
+
+    private static func generateRemoteMCPSwift(
+        baseURL: URL,
+        modelName: String,
+        apiKey: String,
+        prompt: String,
+        maxTokens: Int,
+        database: ZigveeDatabase,
+        logHandle: FileHandle?
+    ) async throws -> String {
+        var normalized = baseURL.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+        while normalized.hasSuffix("/") { normalized.removeLast() }
+        if normalized.hasSuffix("/mcp") { normalized = String(normalized.dropLast(4)) }
+        guard let endpoint = URL(string: "\(normalized)/v1/chat/completions") else {
+            throw NSError(domain: "AutoLoop", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid MCP URL: \(baseURL.absoluteString)"])
+        }
+
+        TerminalIO.writeOut(ANSI.style(ANSI.dim, "--- Remote MCP AI (\(modelName) @ \(normalized)) generating… ---\n"))
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 900
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !apiKey.isEmpty {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        let bodyObj: [String: Any] = [
+            "model": modelName,
+            "messages": [
+                ["role": "system", "content": "You are a precise Swift 5.9 systems engineer. Follow formatting rules strictly."],
+                ["role": "user", "content": prompt]
+            ],
+            "temperature": 0.35,
+            "max_tokens": maxTokens,
+            "stream": false
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 900
+        cfg.timeoutIntervalForResource = 900
+        let session = URLSession(configuration: cfg)
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let errText = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "AutoLoop", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "MCP HTTP \(http.statusCode): \(errText.prefix(400))"])
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let msg = choices.first?["message"] as? [String: Any],
+              let content = msg["content"] as? String else {
+            let rawPreview = String(data: data, encoding: .utf8)?.prefix(300) ?? "<binary>"
+            throw NSError(domain: "AutoLoop", code: 502, userInfo: [NSLocalizedDescriptionKey: "Unexpected MCP response: \(rawPreview)"])
+        }
+
+        TerminalIO.writeOut(ANSI.style(ANSI.dim, content + "\n--- End remote MCP AI output ---\n"))
+        if let logData = (content + "\n").data(using: .utf8) {
+            try? logHandle?.write(contentsOf: logData)
+        }
+
+        let usage = json["usage"] as? [String: Any]
+        let promptTok = (usage?["prompt_tokens"] as? Int) ?? max(1, prompt.count / 4)
+        let compTok = (usage?["completion_tokens"] as? Int) ?? max(1, content.count / 4)
+        let usedModel = (json["model"] as? String) ?? modelName
+        try? database.insertTokenUsage(
+            provider: "local-mcp-autoloop",
+            model: usedModel,
+            promptTokens: promptTok,
+            completionTokens: compTok
+        )
+        return content
     }
 
     // MARK: - Report Printer (`zigvee --autoloop-report`)
@@ -1249,27 +1323,58 @@ enum AutoLoop {
             terminate(1)
         }
 
-        // Resolve local coding model
+        // Resolve inference target: remote Zigvee MCP Server (--mcp-url / --url) OR local GGUF model
+        let remoteMCPURL = options.mcpClientURL ?? options.url
         let modelURL: URL
-        if let m = options.model {
-            let candidate = expandPath(m)
-            modelURL = FileManager.default.fileExists(atPath: candidate.path)
-                ? candidate
-                : options.modelsDir.appendingPathComponent(m)
+        let activeModelLabel: String
+        if let remote = remoteMCPURL {
+            modelURL = URL(fileURLWithPath: "/dev/null")
+            activeModelLabel = (options.model?.isEmpty == false) ? options.model! : "qwen2.5-coder:7b-instruct-q5_K_M"
+            TerminalIO.writeOut("[\(timestamp())] Using Remote MCP Server for coding inference: \(remote.absoluteString) (model: \(activeModelLabel))\n")
         } else {
-            let preferred = options.modelsDir.appendingPathComponent(defaultModelFile)
-            let fallback = options.modelsDir.appendingPathComponent(fallbackModelFile)
-            if FileManager.default.fileExists(atPath: preferred.path) {
-                modelURL = preferred
-            } else if FileManager.default.fileExists(atPath: fallback.path) {
-                modelURL = fallback
+            if let m = options.model {
+                let candidate = expandPath(m)
+                modelURL = FileManager.default.fileExists(atPath: candidate.path)
+                    ? candidate
+                    : options.modelsDir.appendingPathComponent(m)
             } else {
-                modelURL = ModelStore.listGGUFModels(in: options.modelsDir).first ?? preferred
+                let preferred = options.modelsDir.appendingPathComponent(defaultModelFile)
+                let fallback = options.modelsDir.appendingPathComponent(fallbackModelFile)
+                if FileManager.default.fileExists(atPath: preferred.path) {
+                    modelURL = preferred
+                } else if FileManager.default.fileExists(atPath: fallback.path) {
+                    modelURL = fallback
+                } else {
+                    modelURL = ModelStore.listGGUFModels(in: options.modelsDir).first ?? preferred
+                }
             }
+            guard FileManager.default.fileExists(atPath: modelURL.path) else {
+                TerminalIO.writeErr("Error: Local GGUF coding model not found at \(modelURL.path) (or pass --mcp-url http://<host>:8090)\n")
+                terminate(1)
+            }
+            activeModelLabel = modelURL.lastPathComponent
         }
-        guard FileManager.default.fileExists(atPath: modelURL.path) else {
-            TerminalIO.writeErr("Error: Local GGUF coding model not found at \(modelURL.path)\n")
-            terminate(1)
+
+        func generateSwift(prompt: String, maxTokens: Int, logHandle: FileHandle?) async throws -> String {
+            if let remote = remoteMCPURL {
+                return try await generateRemoteMCPSwift(
+                    baseURL: remote,
+                    modelName: activeModelLabel,
+                    apiKey: options.mcpAPIKey,
+                    prompt: prompt,
+                    maxTokens: maxTokens,
+                    database: db,
+                    logHandle: logHandle
+                )
+            } else {
+                return try await generateLocalSwift(
+                    modelURL: modelURL,
+                    prompt: prompt,
+                    maxTokens: maxTokens,
+                    database: db,
+                    logHandle: logHandle
+                )
+            }
         }
 
         // Verify clean working tree and switch to isolated branch
@@ -1331,7 +1436,7 @@ enum AutoLoop {
         ==============================================================================\n
         """))
         TerminalIO.writeOut("  Branch          : \(branch) (main untouched)\n")
-        TerminalIO.writeOut("  Local Model     : \(modelURL.lastPathComponent)\n")
+        TerminalIO.writeOut("  Coding Model    : \(activeModelLabel)\(remoteMCPURL.map { " (Remote MCP: \($0.absoluteString))" } ?? " (Local Metal)")\n")
         TerminalIO.writeOut("  Database        : \(db.databaseURL.path)\n")
         TerminalIO.writeOut("  Episodic Memory : \(loadLessons(database: db).count) clean Swift lessons loaded\n")
         TerminalIO.writeOut("  Overnight Mode  : \(options.autoloopOvernight ? "ON (RAG Index + Benchmarks + Brainstormer)" : "OFF")\n")
@@ -1367,7 +1472,7 @@ enum AutoLoop {
                 "- **Updated:** `\(nowFmt.string(from: Date()))`",
                 "- **Branch:** `\(branch)` *(main untouched — ready for morning review & merge)*",
                 "- **Engine:** `zigvee --autoloop` (100% Swift, **$0 paid tokens**)",
-                "- **Local Model:** `\(modelURL.lastPathComponent)`",
+                "- **Local Model:** `\(activeModelLabel)`\(remoteMCPURL.map { " via Remote MCP `\($0.absoluteString)`" } ?? "")",
                 String(format: "- **Local Tokens Saved (`zigvee.db` → `token_usage`):** **%d total** (%d prompt + %d completion across %d runs — est. **~$%.2f saved** vs cloud API @ $3/$15 per 1M)",
                        savings.totalTokens, savings.promptTokens, savings.completionTokens, savings.requests, savings.estimatedUSDSaved),
                 "- **Elapsed:** `\(fmtDuration(Date().timeIntervalSince(startTime)))`",
@@ -1415,23 +1520,25 @@ enum AutoLoop {
             }
             writeBrief()
 
-            TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Overnight Phase 2: Local GGUF Model Benchmark Matrix ===\n"))
-            let models = ModelStore.listGGUFModels(in: options.modelsDir)
-            for mURL in models {
-                for ctx in [2048, 4096] {
-                    if Date() >= deadline { break }
-                    if db.hasModelBenchmark(modelPath: mURL.path, ctxSize: ctx) {
-                        TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.dim, "Skipping \(mURL.lastPathComponent) @ ctx=\(ctx) (already in zigvee.db)"))\n")
-                        continue
-                    }
-                    TerminalIO.writeOut("[\(timestamp())] Benchmarking \(mURL.lastPathComponent) @ ctx=\(ctx)…\n")
-                    do {
-                        let rec = try await ModelBenchmarker.runLocalBenchmark(modelURL: mURL, ctxSize: ctx, database: db)
-                        try? db.insertTokenUsage(provider: "local-benchmark", model: mURL.lastPathComponent, promptTokens: rec.promptTokens, completionTokens: rec.generatedTokens)
-                        TerminalIO.writeOut(String(format: "[%@] ✅ %@ @ ctx=%d: gen %.1f tok/s | prompt %.1f tok/s | TTFT %.0fms\n",
-                                                   timestamp(), rec.modelName, ctx, rec.genTokPerSec, rec.promptTokPerSec, rec.ttftMs))
-                    } catch {
-                        TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Benchmark skipped for \(mURL.lastPathComponent): \(error.localizedDescription)"))\n")
+            if remoteMCPURL == nil {
+                TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Overnight Phase 2: Local GGUF Model Benchmark Matrix ===\n"))
+                let models = ModelStore.listGGUFModels(in: options.modelsDir)
+                for mURL in models {
+                    for ctx in [2048, 4096] {
+                        if Date() >= deadline { break }
+                        if db.hasModelBenchmark(modelPath: mURL.path, ctxSize: ctx) {
+                            TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.dim, "Skipping \(mURL.lastPathComponent) @ ctx=\(ctx) (already in zigvee.db)"))\n")
+                            continue
+                        }
+                        TerminalIO.writeOut("[\(timestamp())] Benchmarking \(mURL.lastPathComponent) @ ctx=\(ctx)…\n")
+                        do {
+                            let rec = try await ModelBenchmarker.runLocalBenchmark(modelURL: mURL, ctxSize: ctx, database: db)
+                            try? db.insertTokenUsage(provider: "local-benchmark", model: mURL.lastPathComponent, promptTokens: rec.promptTokens, completionTokens: rec.generatedTokens)
+                            TerminalIO.writeOut(String(format: "[%@] ✅ %@ @ ctx=%d: gen %.1f tok/s | prompt %.1f tok/s | TTFT %.0fms\n",
+                                                       timestamp(), rec.modelName, ctx, rec.genTokPerSec, rec.promptTokPerSec, rec.ttftMs))
+                        } catch {
+                            TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Benchmark skipped for \(mURL.lastPathComponent): \(error.localizedDescription)"))\n")
+                        }
                     }
                 }
             }
@@ -1488,7 +1595,7 @@ enum AutoLoop {
 
             Output ONLY the 3 lines starting with `IDEA |`.
             """
-            guard let raw = try? await generateLocalSwift(modelURL: modelURL, prompt: prompt, maxTokens: 700, database: db, logHandle: logHandle) else {
+            guard let raw = try? await generateSwift(prompt: prompt, maxTokens: 700, logHandle: logHandle) else {
                 return
             }
             for line in stripANSI(raw).components(separatedBy: .newlines) {
@@ -1545,10 +1652,10 @@ enum AutoLoop {
 
                 for attempt in 1...attemptsPerTask {
                     let label = attempt == 1 ? "Generating" : "Self-repairing"
-                    TerminalIO.writeOut("[\(timestamp())] \(label) with \(modelURL.lastPathComponent) (attempt \(attempt)/\(attemptsPerTask))…\n")
+                    TerminalIO.writeOut("[\(timestamp())] \(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…\n")
                     let rawOut: String
                     do {
-                        rawOut = try await generateLocalSwift(modelURL: modelURL, prompt: currentPrompt, maxTokens: 1400, database: db, logHandle: logHandle)
+                        rawOut = try await generateSwift(prompt: currentPrompt, maxTokens: 1400, logHandle: logHandle)
                     } catch {
                         detailMsg = error.localizedDescription
                         try? db.insertAutoLoopError(
@@ -1557,7 +1664,7 @@ enum AutoLoop {
                             targetFile: task.file,
                             attempt: attempt,
                             stage: "generate",
-                            model: modelURL.lastPathComponent,
+                            model: activeModelLabel,
                             errorSummary: detailMsg,
                             errorDetail: String(describing: error)
                         )
@@ -1575,7 +1682,7 @@ enum AutoLoop {
                                 targetFile: task.file,
                                 attempt: attempt,
                                 stage: "parse",
-                                model: modelURL.lastPathComponent,
+                                model: activeModelLabel,
                                 errorSummary: detailMsg,
                                 errorDetail: String(stripANSI(rawOut).prefix(1800))
                             )
@@ -1596,7 +1703,7 @@ enum AutoLoop {
                                 targetFile: task.file,
                                 attempt: attempt,
                                 stage: "parse",
-                                model: modelURL.lastPathComponent,
+                                model: activeModelLabel,
                                 errorSummary: detailMsg,
                                 errorDetail: String(stripANSI(rawOut).prefix(1800))
                             )
@@ -1624,7 +1731,7 @@ enum AutoLoop {
                             targetFile: task.file,
                             attempt: attempt,
                             stage: "apply",
-                            model: modelURL.lastPathComponent,
+                            model: activeModelLabel,
                             errorSummary: applyResult.info,
                             errorDetail: applyResult.info,
                             candidateSnippet: lastCandidate
@@ -1645,7 +1752,7 @@ enum AutoLoop {
                             targetFile: task.file,
                             attempt: attempt,
                             stage: "hygiene",
-                            model: modelURL.lastPathComponent,
+                            model: activeModelLabel,
                             errorSummary: hyg.msg,
                             errorDetail: hyg.msg,
                             candidateSnippet: lastCandidate
@@ -1689,7 +1796,7 @@ enum AutoLoop {
                             targetFile: task.file,
                             attempt: attempt,
                             stage: failedStage,
-                            model: modelURL.lastPathComponent,
+                            model: activeModelLabel,
                             errorSummary: errSummary,
                             errorDetail: String(cleanTail.suffix(2200)),
                             candidateSnippet: lastCandidate
@@ -1734,7 +1841,7 @@ enum AutoLoop {
                                 targetFile: task.file,
                                 attempt: attemptsPerTask,
                                 stage: "xcode_test",
-                                model: modelURL.lastPathComponent,
+                                model: activeModelLabel,
                                 errorSummary: xcErrLines.isEmpty ? xcReason : xcErrLines.joined(separator: "\n"),
                                 errorDetail: String(xcClean.suffix(2200)),
                                 candidateSnippet: lastCandidate
