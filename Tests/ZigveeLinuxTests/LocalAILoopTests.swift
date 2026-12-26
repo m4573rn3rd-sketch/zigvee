@@ -87,5 +87,29 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(zeroed25 >= 2)
     }
 
+    func testLocalAI_DesktopValidationAndTags() throws {
+        // Test isValidConversationID
+        XCTAssertFalse(DesktopApp.isValidConversationID(""))
+        XCTAssertFalse(DesktopApp.isValidConversationID("../evil"))
+        XCTAssertFalse(DesktopApp.isValidConversationID("has space"))
+        XCTAssertFalse(DesktopApp.isValidConversationID(String(repeating: "a", count: 65)))
+        XCTAssertTrue(DesktopApp.isValidConversationID("chat-123-ABC"))
+
+        // Test normalizeTags
+        let normalizedTags = DesktopApp.normalizeTags([" #Swift ", "swift", "Zigvee#"])
+        XCTAssertEqual(normalizedTags, ["Swift", "Zigvee"])
+
+        // Test mcpEndpoints
+        if let endpoints = DesktopApp.mcpEndpoints(from: "http://127.0.0.1:8090/") {
+            XCTAssertEqual(endpoints.mcpURL.absoluteString, "http://127.0.0.1:8090/mcp")
+        } else {
+            XCTFail("Expected non-nil MCP endpoints")
+        }
+
+        if let _ = DesktopApp.mcpEndpoints(from: "ftp://evil") {
+            XCTFail("Expected nil MCP endpoints for invalid URL")
+        }
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
