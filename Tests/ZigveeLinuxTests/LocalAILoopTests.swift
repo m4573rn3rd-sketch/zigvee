@@ -128,5 +128,36 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(formattedString.contains("Path 2"))
     }
 
+    func testLocalAI_MemoryStoreTopicsAndSecurity() throws {
+        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MemoryStoreTest")
+        let store = MemoryStore(directory: tmpDir)
+
+        // Test 1: Resolve file URL with invalid topic
+        XCTAssertThrowsError(try store.resolveFileURL(topic: "../etc/passwd"))
+        XCTAssertThrowsError(try store.resolveFileURL(topic: "a/b"))
+
+        // Test 2: Append entry with empty string
+        XCTAssertThrowsError(try store.appendEntry(topic: nil, entry: "   "))
+
+        // Test 3: Append 2 entries and verify operations
+        let entry1 = "This is a note about Swift."
+        let entry2 = "Another note about Swift."
+        let url1 = try store.appendEntry(topic: "Swift Notes", entry: entry1)
+        let url2 = try store.appendEntry(topic: "Swift Notes", entry: entry2)
+
+        let fileURL = try store.resolveFileURL(topic: "Swift Notes")
+        XCTAssertEqual(fileURL.lastPathComponent, "swift-notes.md")
+
+        let content = try store.read(topic: "Swift Notes")
+        XCTAssertTrue(content.contains(entry1))
+        XCTAssertTrue(content.contains(entry2))
+
+        let count = try store.forget(topic: "Swift Notes", matching: "Swift")
+        XCTAssertEqual(count, 2)
+
+        try store.deleteFile(topic: "Swift Notes")
+        XCTAssertTrue(store.listFiles().isEmpty)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
