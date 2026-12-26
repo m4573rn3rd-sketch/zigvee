@@ -322,7 +322,22 @@ struct LocalAI {
             do {
                 let db = try ZigveeDatabase.shared()
                 let summary = try LocalRAG.rebuildIndex(database: db, folders: [ragPath])
-                TerminalIO.writeOut("Indexed zigvee.db FTS5 RAG: \(summary.memoryNotesIndexed) memory notes, \(summary.conversationsIndexed) chats, \(summary.filesIndexed) files (\(summary.totalDocuments) docs / \(summary.totalChunks) chunks, FTS5=\(summary.fts5Available)).\n")
+                if options.jsonOutput {
+                    let json = """
+                    {
+                        "memoryNotesIndexed": \(summary.memoryNotesIndexed),
+                        "conversationsIndexed": \(summary.conversationsIndexed),
+                        "filesIndexed": \(summary.filesIndexed),
+                        "totalDocuments": \(summary.totalDocuments),
+                        "totalChunks": \(summary.totalChunks),
+                        "fts5Available": \(summary.fts5Available)
+                    }
+                    """
+                    TerminalIO.writeOut(json + "\n")
+                    return
+                } else {
+                    TerminalIO.writeOut("Indexed zigvee.db FTS5 RAG: \(summary.memoryNotesIndexed) memory notes, \(summary.conversationsIndexed) chats, \(summary.filesIndexed) files (\(summary.totalDocuments) docs / \(summary.totalChunks) chunks, FTS5=\(summary.fts5Available)).\n")
+                }
             } catch {
                 TerminalIO.writeErr("RAG index failed: \(error.localizedDescription)\n")
                 exitProcess(1)
