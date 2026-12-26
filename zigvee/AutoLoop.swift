@@ -29,7 +29,8 @@ struct AutoLoopTask: Sendable {
 enum AutoLoop {
     static let lessonsTopic = "autoloop-swift-lessons.md"
     static let insertMarker = "    // AUTOLOOP_INSERT_TESTS_HERE"
-    static let defaultModelFile = "Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf"
+    static let defaultModelFile = "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
+    static let fallbackModelFile = "Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf"
     static let maxInjectedLessons = 14
 
     static let seedLessons: [String] = [
@@ -357,13 +358,13 @@ enum AutoLoop {
             prompt: """
             Write ONE Swift XCTest method named `func testLocalAI_QwenFormatterEdgeCases() throws` for `LocalAILoopTests`.
             Exact static API:
-            - `QwenChatFormatter.extractToolCalls(from raw: String) -> (visibleText: String, toolCalls: [ToolCallItem])`
-            Where `ToolCallItem` has `.name: String` and `.arguments: [String: Any]`.
+            - `QwenChatFormatter.extractToolCalls(from rawText: String) -> (visibleText: String, toolCalls: [ToolCallItem])`
+            Where `ToolCallItem` has `.name: String` and `.arguments: String` (a JSON string, NOT a dictionary!).
 
             Test:
-            1) `let plain = QwenChatFormatter.extractToolCalls(from: "Hello Zigvee!")` -> `visibleText == "Hello Zigvee!"` and `toolCalls.isEmpty`.
-            2) `let trunc = QwenChatFormatter.extractToolCalls(from: "<tool_call><function=read_file>")` -> `toolCalls.isEmpty` and `!visibleText.contains("<tool_call>")`.
-            3) `let valid = QwenChatFormatter.extractToolCalls(from: "<tool_call>\\n<function=list_dir>\\n<parameter=path>.</parameter>\\n</function>\\n</tool_call>")` -> `toolCalls.count == 1`, `toolCalls[0].name == "list_dir"`, `toolCalls[0].arguments["path"] as? String == "."`.
+            1) `let plain = QwenChatFormatter.extractToolCalls(from: "Hello Zigvee!")` -> `plain.visibleText == "Hello Zigvee!"` and `plain.toolCalls.isEmpty`.
+            2) `let trunc = QwenChatFormatter.extractToolCalls(from: "<tool_call><function=read_file>")` -> `trunc.toolCalls.isEmpty` and `!trunc.visibleText.contains("<tool_call>")`.
+            3) `let valid = QwenChatFormatter.extractToolCalls(from: "<tool_call>\\n<function=list_dir>\\n<parameter=path>.</parameter>\\n</function>\\n</tool_call>")` -> `valid.toolCalls.count == 1`, `valid.toolCalls[0].name == "list_dir"`, and `valid.toolCalls[0].arguments.contains(".")`.
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
@@ -412,7 +413,12 @@ enum AutoLoop {
             - `tracker.markRunning(id: id2, stage: "Rendering")`
             - `let snap = tracker2.snapshot()` -> dictionary with `"active_count" as? Int` and `"recent" as? [[String: Any]]`.
 
-            Create a second `MCPTaskTracker(database: db)` to simulate restart and verify `active_count == 0`, `recent.count == 2`, and the entry for `id2` has `"status" as? String == "failed"`.
+            Create a second `MCPTaskTracker(database: db)` to simulate restart and verify:
+            - `XCTAssertEqual(snap["active_count"] as? Int, 0)`
+            - `let recent = snap["recent"] as? [[String: Any]] ?? []`
+            - `XCTAssertEqual(recent.count, 2)`
+            - `let entry2 = recent.first(where: { ($0["id"] as? String) == id2 })`
+            - `XCTAssertEqual(entry2?["status"] as? String, "failed")`
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
@@ -705,6 +711,127 @@ enum AutoLoop {
             Verify `counts.count == 15`, `counts["kv_store"] == 1`, `counts["memory_notes"] == 1`, `counts["autoloop_features"] == 1`, and `counts["conversations"] == 0`.
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
+        ),
+        // MARK: Wave 3 — Additional CLI JSON Modes, Studio Presets & Core Regressions for 4h+ Q4_K_M Runs
+        AutoLoopTask(
+            id: "feat_cli_rag_index_json",
+            category: "feature",
+            mode: .searchReplace,
+            title: "Add `--json` output mode to `zigvee --rag-index`",
+            file: "zigvee/Zigvee.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "\"memoryNotesIndexed\": summary.memoryNotesIndexed",
+            prompt: """
+            In `zigvee/Zigvee.swift`, add `--json` output support to the `if let ragPath = options.ragIndexPath` block.
+
+            Exact existing lines:
+                    if let ragPath = options.ragIndexPath {
+                        do {
+                            let db = try ZigveeDatabase.shared()
+                            let summary = try LocalRAG.rebuildIndex(database: db, folders: [ragPath])
+                            TerminalIO.writeOut("Indexed zigvee.db FTS5 RAG: \\(summary.memoryNotesIndexed) memory notes, \\(summary.conversationsIndexed) chats, \\(summary.filesIndexed) files (\\(summary.totalDocuments) docs / \\(summary.totalChunks) chunks, FTS5=\\(summary.fts5Available)).\\n")
+                        } catch {
+
+            When `options.jsonOutput` is true, emit pretty-printed sorted-keys JSON via `TerminalIO.writeOut(str + "\\n")` with keys:
+            `"memoryNotesIndexed": summary.memoryNotesIndexed`, `"conversationsIndexed": summary.conversationsIndexed`, `"filesIndexed": summary.filesIndexed`, `"totalDocuments": summary.totalDocuments`, `"totalChunks": summary.totalChunks`, `"fts5Available": summary.fts5Available`, then `return`.
+            Keep the existing human-readable output when `options.jsonOutput` is false.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_chat_template_families",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: ChatTemplateFamily auto-detection across Qwen, Gemma, Phi-4 & Llama 3",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_ChatTemplateFamilyDetection(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_ChatTemplateFamilyDetection() throws` for `LocalAILoopTests`.
+            Exact APIs:
+            - `ChatTemplateFamily.detect(architecture: String?, template: String?) -> ChatTemplateFamily`
+            - Cases: `.qwenChatML`, `.gemma`, `.phi4`, `.llama3`
+            - Property: `.usesQwenThinkingPrefill: Bool`
+
+            Test:
+            1) `detect(architecture: "gemma3", template: nil) == .gemma` and `detect(architecture: nil, template: "<start_of_turn>user") == .gemma`.
+            2) `detect(architecture: "phi3", template: nil) == .phi4` and `detect(architecture: nil, template: "<|system|>hi<|end|>") == .phi4`.
+            3) `detect(architecture: "llama", template: "<|start_header_id|>user") == .llama3`.
+            4) `detect(architecture: "qwen2", template: nil) == .qwenChatML`, and `.qwenChatML.usesQwenThinkingPrefill == true` while `.gemma.usesQwenThinkingPrefill == false`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_cli_autoloop_flags",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: CLIOptions parsing for --autoloop, --overnight, --hours & --autoloop-report",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_CLIAutoLoopFlagsParsing(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_CLIAutoLoopFlagsParsing() throws` for `LocalAILoopTests`.
+            Exact APIs:
+            - `try CLIOptions.parse(_ args: [String]) -> CLIOptions`
+            - Properties: `.autoloop: Bool`, `.autoloopOvernight: Bool`, `.autoloopHours: Double`, `.autoloopMaxIterations: Int`, `.autoloopBranch: String`, `.showAutoloopReport: Bool`, `.jsonOutput: Bool`
+
+            Test:
+            1) Parsing `["zigvee", "--autoloop", "--overnight", "--hours", "4.5", "--max-iterations", "50", "--autoloop-branch", "autoloop/test"]` sets `autoloop == true`, `autoloopOvernight == true`, `autoloopHours == 4.5`, `autoloopMaxIterations == 50`, `autoloopBranch == "autoloop/test"`.
+            2) Parsing `["zigvee", "--autoloop-report", "--json"]` sets `showAutoloopReport == true` and `jsonOutput == true`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_rag_prompt_context_budget",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: LocalRAG.buildPromptContext respects empty queries & maxChars budget",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_RAGPromptContextBudget(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_RAGPromptContextBudget() throws` for `LocalAILoopTests`.
+            Exact APIs:
+            - `let db = try ZigveeDatabase(url: dbURL)`
+            - `try db.upsertMemoryNote(topic: String, content: String)`
+            - `try LocalRAG.rebuildIndex(database: db, folders: [])`
+            - `LocalRAG.buildPromptContext(query: String, database: ZigveeDatabase, limit: Int = 5, maxChars: Int = 3200) -> String?`
+
+            Test in a unique temp directory using `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` (with `createDirectory` and `defer { try? FileManager.default.removeItem(at: tmp) }`):
+            1) Insert 2 memory notes mentioning `"ZigveeMetal"` (`"note1.md"` and `"note2.md"`), call `try LocalRAG.rebuildIndex(database: db, folders: [])`.
+            2) `LocalRAG.buildPromptContext(query: "NonExistentTokenXYZ", database: db)` returns `nil`.
+            3) `LocalRAG.buildPromptContext(query: "ZigveeMetal", database: db, limit: 5, maxChars: 1200)` is non-nil, contains `"Retrieved Local Knowledge"`, and contains `"ZigveeMetal"`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
+        ),
+        AutoLoopTask(
+            id: "feat_music_studio_wave3_presets",
+            category: "feature",
+            mode: .searchReplace,
+            title: "Feature (macOS Music Studio): Add Jazz Noir, Celtic Acoustic & Electronic House presets",
+            file: "ZigveeGUI/MusicStudio.swift",
+            preserveSearch: false,
+            requireXcode: true,
+            skipIfContains: "id: \"jazz-noir\"",
+            prompt: """
+            In `ZigveeGUI/MusicStudio.swift`, append three new `MusicGenrePreset` entries at the end of `MusicStudioViewModel.presets`:
+            1. `id: "jazz-noir"`, `name: "Jazz Noir"` (`bpm: 76`, `keyScale: "D Minor"`, `timeSignature: "4/4"`, `vocalGender: "auto"`)
+            2. `id: "celtic-acoustic"`, `name: "Celtic Acoustic"` (`bpm: 104`, `keyScale: "G Major"`, `timeSignature: "6/8"`, `vocalGender: "female"`)
+            3. `id: "electronic-house"`, `name: "Electronic House"` (`bpm: 126`, `keyScale: "A Minor"`, `timeSignature: "4/4"`, `vocalGender: "auto"`)
+
+            Remember: every `MusicGenrePreset` MUST include ALL 8 arguments in exact order: `id`, `name`, `caption`, `bpm`, `keyScale`, `timeSignature`, `vocalGender`, `sampleLyrics`. Never mention `"ACE"` in any title.
+            Find the last `MusicGenrePreset(...)` entry right before the closing `]` of `static let presets: [MusicGenrePreset] = [...]`, keep it intact with a trailing comma, and insert the 3 new entries before `]`.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
             """
         )
     ]
@@ -1121,9 +1248,14 @@ enum AutoLoop {
                 : options.modelsDir.appendingPathComponent(m)
         } else {
             let preferred = options.modelsDir.appendingPathComponent(defaultModelFile)
-            modelURL = FileManager.default.fileExists(atPath: preferred.path)
-                ? preferred
-                : (ModelStore.listGGUFModels(in: options.modelsDir).first ?? preferred)
+            let fallback = options.modelsDir.appendingPathComponent(fallbackModelFile)
+            if FileManager.default.fileExists(atPath: preferred.path) {
+                modelURL = preferred
+            } else if FileManager.default.fileExists(atPath: fallback.path) {
+                modelURL = fallback
+            } else {
+                modelURL = ModelStore.listGGUFModels(in: options.modelsDir).first ?? preferred
+            }
         }
         guard FileManager.default.fileExists(atPath: modelURL.path) else {
             TerminalIO.writeErr("Error: Local GGUF coding model not found at \(modelURL.path)\n")
@@ -1378,7 +1510,7 @@ enum AutoLoop {
         var iteration = 0
         var brainstormRound = 0
 
-        for passNum in 1...3 {
+        for passNum in 1...6 {
             let pending = curatedTasks.filter { !completedIDs.contains($0.id) && !isAlreadyDone($0) }
             if pending.isEmpty || iteration >= maxIterations || Date() >= deadline { break }
             if passNum > 1 {

@@ -19,6 +19,14 @@ struct DownloadableModel: Identifiable, Equatable {
             downloadURL: URL(string: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf")!
         ),
         DownloadableModel(
+            name: "Qwen 2.5 Coder 7B Instruct (Q4_K_M)",
+            provider: "Alibaba / Bartowski",
+            filename: "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+            sizeLabel: "4.7 GB",
+            description: "High-accuracy 4-bit local coding & Swift/SQLite agent model for Zigvee AutoLoop on 8 GB+ Apple Silicon.",
+            downloadURL: URL(string: "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf")!
+        ),
+        DownloadableModel(
             name: "Qwen 2.5 Coder 7B Instruct (Q3_K_M)",
             provider: "Alibaba / Bartowski",
             filename: "Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf",
