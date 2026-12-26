@@ -1390,4 +1390,27 @@ final class ZigveeDatabase: @unchecked Sendable {
         }
         return out
     }
+
+    /// Returns row counts across every table in `zigvee.db` for diagnostics (`--db-stats`).
+    func tableCounts() -> [String: Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [:] }
+        let tables = [
+            "kv_store", "api_keys", "mcp_servers", "memory_notes", "folders",
+            "conversations", "media_items", "singer_profiles", "token_usage",
+            "tool_log", "mcp_tasks", "model_benchmarks", "rag_documents", "rag_chunks"
+        ]
+        var counts: [String: Int] = [:]
+        for table in tables {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(handle, "SELECT count(*) FROM \(table)", -1, &stmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(stmt) }
+                if sqlite3_step(stmt) == SQLITE_ROW {
+                    counts[table] = Int(sqlite3_column_int64(stmt, 0))
+                }
+            }
+        }
+        return counts
+    }
 }

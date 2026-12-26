@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
 """
-Zigvee Local AI Self-Improvement & Regression Testing Loop
-==========================================================
-Runs 100% locally using Zigvee CLI + a local GGUF coding model (e.g., Qwen2.5-Coder-7B on Metal)
-with ZERO paid API tokens. Every candidate improvement (real features, warning cleanups, docs,
-and regression tests) is compiled, regression-tested, hygiene-checked, and either committed on
-an isolated branch or automatically reverted.
+Zigvee Local AI Self-Improvement, Episodic Memory & Regression Loop
+===================================================================
+Runs 100% locally using Zigvee CLI + a local GGUF coding model (Qwen2.5-Coder-7B on Metal)
+with ZERO paid API tokens.
+
+Key capabilities:
+- Episodic Swift Memory stored directly in `~/Documents/Zigvee/zigvee.db` (`memory_notes`,
+  topic `autoloop-swift-lessons.md`): every Swift compiler/test mistake and self-repair rule
+  is recorded and injected into future prompts so the loop continuously improves across tasks.
+- Strict anti-deletion `preserve_search` guardrail for additive edits so existing code/flags
+  are never accidentally dropped.
+- Line-numbered 3-attempt self-repair + automatic SwiftPM & macOS Xcode regression testing.
+- Automatic git rollback on any failure (branch stays 100% green).
 
 Usage:
-    python3 tools/local_ai_loop.py --hours 3
-    python3 tools/local_ai_loop.py --max-iterations 25 --branch autoloop/local-ai-improvements
+    python3 -B tools/local_ai_loop.py --hours 3
 """
 
 import argparse
 import datetime
+import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -33,8 +41,11 @@ RESET = "\033[0m"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL = Path.home() / "Downloads/source/llm_modles/Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf"
 DEFAULT_ZIGVEE_BIN = REPO_ROOT / ".build/debug/zigvee"
+DEFAULT_DB_PATH = Path(os.environ.get("ZIGVEE_DB_PATH", str(Path.home() / "Documents/Zigvee/zigvee.db"))).expanduser()
 TESTS_FILE = REPO_ROOT / "Tests/ZigveeLinuxTests/LocalAILoopTests.swift"
 INSERT_MARKER = "    // AUTOLOOP_INSERT_TESTS_HERE"
+LESSONS_TOPIC = "autoloop-swift-lessons.md"
+MAX_INJECTED_LESSONS = 14
 
 FORBIDDEN_PATTERNS = [
     re.compile(r"SupperAi1!", re.I),
@@ -45,48 +56,160 @@ FORBIDDEN_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z\-_]{30,}"),
 ]
 
-# Feature & Polish Task Pack FIRST, followed by Regression Test Hardening!
+SEED_SWIFT_LESSONS = [
+    "Always explicitly annotate Float arrays in Swift (`let xs: [Float] = [...]`) because array literals with decimals default to `[Double]`.",
+    "`XCTAssertEqual(_:_:accuracy:)` works only on scalar `Float`/`Double` values, NOT arrays — iterate with `for (a, b) in zip(xs, ys)`.",
+    "In `<<<SEARCH` / `===REPLACE` edits, KEEP all existing code lines unless explicitly asked to delete or replace them — never drop existing CLI cases or options.",
+    "When adding a new method to a class/enum, place it AFTER the previous method's closing `}` (at type scope, never nested inside a `while`/`if` block).",
+    "Never delete local variables (like `let tStart = Date()`) that are referenced by downstream lines outside the edited snippet.",
+]
+
+
+# =============================================================================
+# EPISODIC SWIFT MEMORY (Persisted in zigvee.db -> memory_notes)
+# =============================================================================
+
+class EpisodicSwiftMemory:
+    """Stores & retrieves learned Swift/Zigvee lessons directly inside `zigvee.db`."""
+
+    def __init__(self, db_path: Path):
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._ensure_schema_and_seed()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        return conn
+
+    def _ensure_schema_and_seed(self):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS memory_notes (
+                    topic TEXT PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            row = conn.execute(
+                "SELECT content FROM memory_notes WHERE topic = ?", (LESSONS_TOPIC,)
+            ).fetchone()
+            if not row or not row[0].strip():
+                today = datetime.date.today().isoformat()
+                lines = ["# Zigvee Autoloop — Learned Swift Lessons", ""]
+                for rule in SEED_SWIFT_LESSONS:
+                    lines.append(f"- [{today}] {rule}")
+                content = "\n".join(lines) + "\n"
+                now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                conn.execute(
+                    "INSERT OR REPLACE INTO memory_notes (topic, content, updated_at) VALUES (?, ?, ?)",
+                    (LESSONS_TOPIC, content, now),
+                )
+                conn.commit()
+
+    def load_lessons(self, limit: int = MAX_INJECTED_LESSONS) -> list[str]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT content FROM memory_notes WHERE topic = ?", (LESSONS_TOPIC,)
+            ).fetchone()
+        if not row:
+            return []
+        lessons = []
+        for line in row[0].splitlines():
+            s = line.strip()
+            if s.startswith("- "):
+                cleaned = re.sub(r"^- \[\d{4}-\d{2}-\d{2}\]\s*", "", s).strip()
+                if cleaned:
+                    lessons.append(cleaned)
+        # Keep the 5 foundational seed lessons + most recent learned lessons
+        if len(lessons) <= limit:
+            return lessons
+        head = lessons[:5]
+        tail = lessons[-(limit - 5) :]
+        return head + [x for x in tail if x not in head]
+
+    def record_lesson(self, lesson: str) -> bool:
+        clean = " ".join(lesson.strip().split())
+        if len(clean) < 15 or len(clean) > 260:
+            return False
+        existing = self.load_lessons(limit=200)
+        low = clean.lower()
+        for prev in existing:
+            if prev.lower() == low or (len(low) > 25 and low[:40] in prev.lower()):
+                return False
+        today = datetime.date.today().isoformat()
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT content FROM memory_notes WHERE topic = ?", (LESSONS_TOPIC,)
+            ).fetchone()
+            base = row[0] if row else "# Zigvee Autoloop — Learned Swift Lessons\n\n"
+            if not base.endswith("\n"):
+                base += "\n"
+            updated = base + f"- [{today}] {clean}\n"
+            conn.execute(
+                "INSERT OR REPLACE INTO memory_notes (topic, content, updated_at) VALUES (?, ?, ?)",
+                (LESSONS_TOPIC, updated, now),
+            )
+            conn.commit()
+        return True
+
+    def prompt_block(self) -> str:
+        lessons = self.load_lessons()
+        if not lessons:
+            return ""
+        bullets = "\n".join(f"- {rule}" for rule in lessons)
+        return f"\n\n## Learned Swift & Zigvee Rules (from zigvee.db — follow strictly)\n{bullets}\n"
+
+
+def derive_lesson_from_error(task_id: str, err_summary: str) -> str | None:
+    """Extracts a reusable, crisp Swift rule from real compiler/test/guardrail errors."""
+    e = err_summary.strip()
+    if not e:
+        return None
+    if "cannot convert value of type '[Double]' to expected argument type '[Float]'" in e:
+        return "Declare Float arrays explicitly (`let a: [Float] = [...]`) before passing to Float-typed Zigvee APIs."
+    if "cannot convert value of type '[Double]' to expected argument type 'Double'" in e:
+        return "Never pass arrays to `XCTAssertEqual(_:_:accuracy:)`; compare elements one-by-one in a loop."
+    if "cannot find '" in e:
+        m = re.search(r"cannot find '([^']+)' in scope", e)
+        if m:
+            sym = m.group(1)
+            return f"Do not drop or rename `{sym}` when refactoring a snippet; keep every variable referenced below."
+    if "extra argument '" in e or "missing argument" in e:
+        m = re.search(r"((?:extra|missing) argument[^\n]+)", e)
+        if m:
+            return f"Match exact Zigvee Swift parameter labels ({m.group(1).strip()})."
+    if "preserve_search" in e:
+        return "In additive `<<<SEARCH`/`===REPLACE` tasks, keep EVERY original line from SEARCH intact inside REPLACE."
+    if "Exact SEARCH block not found" in e:
+        return "Copy the `<<<SEARCH` block verbatim (exact indentation and characters) from the prompt."
+    if "XCTAssert" in e:
+        m = re.search(r"(XCTAssert[A-Za-z]+ failed:[^\n]+)", e)
+        if m:
+            return f"Verify exact return values in `{task_id}` tests ({m.group(1)[:140]})."
+    m = re.search(r"error:\s*([^\n]{12,140})", e)
+    if m:
+        return f"Avoid Swift compile error in `{task_id}`: {m.group(1).strip()}"
+    return None
+
+
+# =============================================================================
+# CURATED TASK QUEUE: FEATURE & POLISH PACK + REGRESSION TESTS
+# =============================================================================
+
 TASKS = [
-    # =========================================================================
-    # PART 1: FEATURE & POLISH TASK PACK (Real user-facing improvements)
-    # =========================================================================
-    {
-        "id": "feat_cli_help_optimizer_rag",
-        "mode": "search_replace",
-        "file": "zigvee/CLIOptions.swift",
-        "skip_if_contains": "--inspect-model <path>",
-        "title": "Feature/Docs: Document Optimizer & FTS5 RAG flags in `zigvee --help`",
-        "prompt": """Update `CLIOptions.usageText()` in `zigvee/CLIOptions.swift` so `zigvee --help` documents the new Model Optimizer and SQLite FTS5 Local RAG flags.
-
-Exact existing lines in `zigvee/CLIOptions.swift`:
-          --gui-no-open             Start the desktop app server without opening a window
-          -v, --verbose             Show raw llama-server logs
-
-Insert lines right between `--gui-no-open` and `-v, --verbose` documenting:
-  --inspect-model <path>    Inspect GGUF header, RAM fit, and auto-tuned settings
-  --optimize-model <path>   Quantize/prune a GGUF model (use with --quantize / --prune / -o)
-  --quantize <fmt>          Target format for --optimize-model (f16, q8_0, q5_k_m, q4_k_m, q3_k_m)
-  --prune <0.0-0.5>         Magnitude weight pruning ratio for --optimize-model (default: 0.0)
-  --benchmark-model <path>  Benchmark local GGUF tok/s & TTFT and save to zigvee.db
-  --benchmark-history       List saved model benchmarks from zigvee.db
-  --rag-index <path>        Index folder/file + memory + chats into zigvee.db FTS5 RAG
-  --rag-search <query>      Run BM25 full-text RAG search across zigvee.db
-
-Output ONLY this exact format (preserve leading spaces exactly):
-<<<SEARCH
-          --gui-no-open             Start the desktop app server without opening a window
-          -v, --verbose             Show raw llama-server logs
-===REPLACE
-<updated lines>
->>>END""",
-    },
+    # --- FEATURE & POLISH PACK ---
     {
         "id": "feat_fix_swift6_warning_optimizer",
         "mode": "search_replace",
         "file": "zigvee/ModelOptimizer.swift",
+        "preserve_search": False,
         "skip_if_contains": "final class BenchmarkMetricsBox",
         "title": "Polish: Eliminate Swift 6 Sendable capture warnings in ModelOptimizer.swift",
-        "prompt": """Eliminate the Swift 6 `SendableClosureCaptures` compiler warnings in `ModelBenchmarker.runLocalBenchmark` (`zigvee/ModelOptimizer.swift`) by replacing the captured `var firstTokenDate` / `var generatedChars` locals with a thread-safe `final class BenchmarkMetricsBox: @unchecked Sendable`.
+        "prompt": """Eliminate the Swift 6 `SendableClosureCaptures` compiler warnings in `ModelBenchmarker.runLocalBenchmark` (`zigvee/ModelOptimizer.swift`).
 
 Exact existing lines in `zigvee/ModelOptimizer.swift`:
         let tStart = Date()
@@ -120,7 +243,8 @@ Exact existing lines in `zigvee/ModelOptimizer.swift`:
         let promptToks = (result.timings["prompt_n"] as? Int) ?? 32
         let genToks = (result.timings["predicted_n"] as? Int) ?? max(1, generatedChars / 4)
 
-Define a local `final class BenchmarkMetricsBox: @unchecked Sendable` with an `NSLock`, `record(_ count: Int)`, and `snapshot() -> (firstTokenDate: Date?, generatedChars: Int)` so the `@Sendable` closure only captures `let box = BenchmarkMetricsBox()` (zero warnings!).
+IMPORTANT: Keep `let tStart = Date()`, `let totalElapsed`, `let ttftMs`, `let promptToks`, and `let genToks` with the EXACT same names!
+Replace `firstTokenLock`, `firstTokenDate`, and `generatedChars` with a local `final class BenchmarkMetricsBox: @unchecked Sendable` (holding `private let lock = NSLock()`, `private var firstDate: Date?`, `private var chars = 0`, `func record(_ count: Int)`, and `func snapshot() -> (Date?, Int)`).
 
 Output ONLY this exact format:
 <<<SEARCH
@@ -130,204 +254,101 @@ Output ONLY this exact format:
 >>>END""",
     },
     {
-        "id": "feat_fix_swift6_warning_tools",
-        "mode": "search_replace",
-        "file": "zigvee/Tools.swift",
-        "skip_if_contains": "final class PipeDataBox",
-        "title": "Polish: Eliminate Swift 6 Sendable capture warnings in Tools.swift runCommand",
-        "prompt": """Eliminate the Swift 6 `SendableClosureCaptures` compiler warnings in `LocalTools.runCommand` (`zigvee/Tools.swift`) where `var outData` and `var errData` are mutated inside `DispatchQueue.global().async`.
-
-Exact existing lines in `zigvee/Tools.swift`:
-        let drained = DispatchGroup()
-        var outData = Data()
-        var errData = Data()
-        DispatchQueue.global().async(group: drained) { outData = outPipe.fileHandleForReading.readDataToEndOfFile() }
-        DispatchQueue.global().async(group: drained) { errData = errPipe.fileHandleForReading.readDataToEndOfFile() }
-
-        let deadline = Date().addingTimeInterval(120)
-        while process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        if process.isRunning {
-            process.terminate()
-            return (jsonString(["error": "Command timed out after 120 seconds"]), "timed out (120s)")
-        }
-        process.waitUntilExit()
-        // A background grandchild can keep the pipe open after the command itself has exited: don't wait for it forever.
-        guard drained.wait(timeout: .now() + 10) == .success else {
-            return (jsonString(["exit_code": Int(process.terminationStatus), "stdout": "", "stderr": "Output not captured: a background process is still holding it open."]),
-                    "exit \\(process.terminationStatus)")
-        }
-
-Wrap `outData` and `errData` inside a local `final class PipeDataBox: @unchecked Sendable` (with `var out = Data()` and `var err = Data()`), mutate `box.out` / `box.err` in the closures, and after `drained.wait(...)` bind `let outData = box.out` and `let errData = box.err` so downstream code is untouched.
-
-Output ONLY this exact format:
-<<<SEARCH
-<exact existing lines>
-===REPLACE
-<clean Swift replacement>
->>>END""",
-    },
-    {
-        "id": "feat_db_table_counts",
-        "mode": "search_replace",
-        "file": "zigvee/ZigveeDatabase.swift",
-        "skip_if_contains": "func tableCounts()",
-        "title": "Feature: Add `ZigveeDatabase.tableCounts()` & DB size diagnostics",
-        "prompt": """Add a `func tableCounts() -> [String: Int]` method at the bottom of `ZigveeDatabase` in `zigvee/ZigveeDatabase.swift` that returns row counts for all unified tables:
-`["kv_store", "api_keys", "mcp_servers", "memory_notes", "folders", "conversations", "media_items", "singer_profiles", "token_usage", "tool_log", "mcp_tasks", "model_benchmarks", "rag_documents", "rag_chunks"]`.
-Use `lock.lock(); defer { lock.unlock() }`, guard `let handle = db`, and run `SELECT count(*) FROM <table>` with `sqlite3_prepare_v2` / `sqlite3_step` / `sqlite3_column_int64` / `sqlite3_finalize`.
-
-Exact existing ending lines of `zigvee/ZigveeDatabase.swift`:
-            out.append([
-                "docId": colString(stmt, 0),
-                "sourceType": colString(stmt, 1),
-                "sourceId": colString(stmt, 2),
-                "title": colString(stmt, 3),
-                "path": colString(stmt, 4),
-                "snippet": String(content.prefix(240)),
-                "content": content,
-                "score": 1.0,
-                "engine": "like"
-            ])
-        }
-        return out
-    }
-}
-
-Output ONLY this exact format:
-<<<SEARCH
-<exact existing lines>
-===REPLACE
-<existing lines plus `func tableCounts() -> [String: Int]` before final closing brace>
->>>END""",
-    },
-    {
-        "id": "feat_cli_db_stats_and_json_flags",
-        "mode": "search_replace",
-        "file": "zigvee/CLIOptions.swift",
-        "skip_if_contains": "var showDBStats",
-        "title": "Feature: Add `--db-stats` and `--json` flags to CLIOptions",
-        "prompt": """Add two new CLI options to `CLIOptions` in `zigvee/CLIOptions.swift`:
-1. `var showDBStats: Bool = false` (parsed from `--db-stats`)
-2. `var jsonOutput: Bool = false` (parsed from `--json`)
-
-First let's add the properties AND switch cases in one exact SEARCH/REPLACE block? No, they are separate in `CLIOptions.swift`, so add `showDBStats` and `jsonOutput` to the struct properties and parsing:
-Wait — only do the struct properties + parsing if they are close; here are the exact lines around `ragSearchQuery` in `parse(_:)`:
-Actually add BOTH properties right after `var ragSearchQuery: String? = nil`? Let's do just the properties first? No — Swift won't fail if a property is unused, so let's add BOTH cleanly by doing properties in this task? Wait: better yet, look at how close they aren't (~200 lines apart). Let's add `var showDBStats: Bool = false` and `var jsonOutput: Bool = false` in THIS task, and wire parsing + handlers in the next tasks!
-
-Exact existing lines in `zigvee/CLIOptions.swift`:
-    var ragIndexPath: URL? = nil
-    var ragSearchQuery: String? = nil
-
-Output ONLY this exact format:
-<<<SEARCH
-    var ragIndexPath: URL? = nil
-    var ragSearchQuery: String? = nil
-===REPLACE
-    var ragIndexPath: URL? = nil
-    var ragSearchQuery: String? = nil
-    var showDBStats: Bool = false
-    var jsonOutput: Bool = false
->>>END""",
-    },
-    {
-        "id": "feat_cli_db_stats_parse",
-        "mode": "search_replace",
-        "file": "zigvee/CLIOptions.swift",
-        "skip_if_contains": "case \"--db-stats\":",
-        "title": "Feature: Parse `--db-stats` and `--json` flags in CLIOptions.parse",
-        "prompt": """Wire `--db-stats` and `--json` parsing inside `CLIOptions.parse` in `zigvee/CLIOptions.swift`.
-
-Exact existing lines in `zigvee/CLIOptions.swift`:
-            case "--rag-index":
-                opts.ragIndexPath = expandPath(try requireValue(arg))
-            case "--rag-search":
-                opts.ragSearchQuery = try requireValue(arg)
-            case "--":
-
-Add `case "--db-stats": opts.showDBStats = true` and `case "--json": opts.jsonOutput = true` right before `case "--":`.
-
-Output ONLY this exact format:
-<<<SEARCH
-            case "--rag-index":
-                opts.ragIndexPath = expandPath(try requireValue(arg))
-            case "--rag-search":
-                opts.ragSearchQuery = try requireValue(arg)
-            case "--":
-===REPLACE
-<updated lines>
->>>END""",
-    },
-    {
-        "id": "feat_cli_db_stats_handler",
+        "id": "feat_cli_db_stats_and_json_handler",
         "mode": "search_replace",
         "file": "zigvee/Zigvee.swift",
+        "preserve_search": True,
         "skip_if_contains": "if options.showDBStats",
-        "title": "Feature: Implement `zigvee --db-stats` & `--json` output for RAG search",
-        "prompt": """Implement `options.showDBStats` (prints `zigvee.db` path, size in KB, FTS5 status, and row counts per table using `db.tableCounts()` and `db.ragStats()`; supports `--json`!) and `--json` output for `--rag-search` inside `zigvee/Zigvee.swift`.
+        "title": "Feature: Implement `zigvee --db-stats` (with `--json` support) in Zigvee.swift",
+        "prompt": """Add `if options.showDBStats { ... return }` right BEFORE `if let ragQuery = options.ragSearchQuery` in `zigvee/Zigvee.swift`.
+It should open `let db = try ZigveeDatabase.shared()`, fetch `let counts = db.tableCounts()`, `let rag = db.ragStats()`, and file size via `FileManager.default.attributesOfItem(atPath: db.databaseURL.path)[.size] as? NSNumber`.
+- If `options.jsonOutput` is true, serialize `["database": db.databaseURL.path, "sizeBytes": sizeBytes, "fts5Available": rag.fts5Available, "tables": counts]` with `JSONSerialization.data(withJSONObject:options:[.prettyPrinted, .sortedKeys])` and print it.
+- Otherwise print a clean human-readable summary of `db.databaseURL.path`, size in KB, FTS5 status, and sorted `table: count` lines.
 
-Exact existing lines in `zigvee/Zigvee.swift`:
+Exact existing lines in `zigvee/Zigvee.swift` (KEEP all of these lines intact in REPLACE!):
         if let ragQuery = options.ragSearchQuery {
             do {
                 let db = try ZigveeDatabase.shared()
-                let hits = LocalRAG.search(query: ragQuery, database: db, limit: 10)
-                if hits.isEmpty {
-                    TerminalIO.writeOut("No matches found in zigvee.db for \"\\(ragQuery)\".\\n")
-                    return
-                }
-                for (i, h) in hits.enumerated() {
-                    TerminalIO.writeOut("[\\(i + 1)] (\\(h.sourceType)) \\(h.title) — \\(h.path)\\n    \\(h.snippet.replacingOccurrences(of: "\\n", with: " "))\\n")
-                }
-            } catch {
-                TerminalIO.writeErr("RAG search failed: \\(error.localizedDescription)\\n")
-                exitProcess(1)
-            }
-            return
-        }
-
-Add `if options.showDBStats { ... return }` right before `if let ragQuery = options.ragSearchQuery`, and inside `if let ragQuery` if `options.jsonOutput` is true, serialize `["query": ragQuery, "count": hits.count, "hits": hits.map { $0.toJSON() }]` via `JSONSerialization` and print it.
 
 Output ONLY this exact format:
 <<<SEARCH
-<exact existing lines>
+        if let ragQuery = options.ragSearchQuery {
+            do {
+                let db = try ZigveeDatabase.shared()
 ===REPLACE
-<updated Swift code>
+<new `if options.showDBStats { ... }` block followed by the exact 3 SEARCH lines unchanged>
+>>>END""",
+    },
+    {
+        "id": "feat_cli_inspect_json_mode",
+        "mode": "search_replace",
+        "file": "zigvee/Zigvee.swift",
+        "preserve_search": True,
+        "skip_if_contains": "if options.jsonOutput, let jsonData = try? JSONSerialization.data(withJSONObject: r.toJSON()",
+        "title": "Feature: Support `--json` output for `zigvee --inspect-model`",
+        "prompt": """Add `--json` output support inside `if let inspectURL = options.inspectModelPath` in `zigvee/Zigvee.swift`.
+When `options.jsonOutput` is true, print `r.toJSON()` formatted via `JSONSerialization.data(withJSONObject: r.toJSON(), options: [.prettyPrinted, .sortedKeys])` and `return`.
+
+Exact existing lines in `zigvee/Zigvee.swift` (KEEP these lines intact in REPLACE!):
+        if let inspectURL = options.inspectModelPath {
+            do {
+                let r = try GGUFInspector.inspect(url: inspectURL)
+                let sizeMB = String(format: "%.1f MB", Double(r.fileSizeBytes) / (1024.0 * 1024.0))
+
+Insert the `if options.jsonOutput` block right after `let r = try GGUFInspector.inspect(url: inspectURL)`.
+
+Output ONLY this exact format:
+<<<SEARCH
+        if let inspectURL = options.inspectModelPath {
+            do {
+                let r = try GGUFInspector.inspect(url: inspectURL)
+                let sizeMB = String(format: "%.1f MB", Double(r.fileSizeBytes) / (1024.0 * 1024.0))
+===REPLACE
+<updated lines preserving all original lines>
 >>>END""",
     },
     {
         "id": "feat_rag_citation_formatter",
         "mode": "search_replace",
         "file": "zigvee/LocalRAG.swift",
+        "preserve_search": True,
         "skip_if_contains": "static func formatCitationSummary",
         "title": "Feature: Add `LocalRAG.formatCitationSummary(_:)` helper for cited answers",
-        "prompt": """Add a `static func formatCitationSummary(_ hits: [RAGSearchHit]) -> String` method to `enum LocalRAG` in `zigvee/LocalRAG.swift` that returns `""` if `hits` is empty, or a clean numbered Markdown references list (`Sources:\n- [1] (<sourceType>) <title> — <path>`).
+        "prompt": """Add `static func formatCitationSummary(_ hits: [RAGSearchHit]) -> String` to `enum LocalRAG` in `zigvee/LocalRAG.swift`.
+- Returns `""` if `hits.isEmpty`.
+- Otherwise returns `"Sources:\\n"` followed by numbered bullets `"- [\\(i + 1)] (\\(hit.sourceType)) \\(hit.title) — \\(hit.path)"` joined by `"\\n"`.
 
-Exact existing ending lines of `zigvee/LocalRAG.swift`:
-            lines.append(block)
-            used += block.count
-        }
+Exact existing ending lines of `zigvee/LocalRAG.swift` (place the new method AFTER `buildPromptContext`'s closing `}`, right before `enum LocalRAG`'s final `}`):
         return lines.joined(separator: "\\n\\n")
     }
 }
 
 Output ONLY this exact format:
 <<<SEARCH
-<exact existing lines>
+        return lines.joined(separator: "\\n\\n")
+    }
+}
 ===REPLACE
-<existing lines plus `static func formatCitationSummary(_ hits: [RAGSearchHit]) -> String` before final closing brace>
+        return lines.joined(separator: "\\n\\n")
+    }
+
+    static func formatCitationSummary(_ hits: [RAGSearchHit]) -> String {
+        ...
+    }
+}
 >>>END""",
     },
     {
         "id": "feat_music_studio_presets",
         "mode": "search_replace",
         "file": "ZigveeGUI/MusicStudio.swift",
+        "preserve_search": True,
         "require_xcode": True,
         "skip_if_contains": "id: \"cyberpunk-rock\"",
-        "title": "Feature (macOS Music Studio): Add Cyberpunk Rock, Acoustic Folk & Ambient Space presets",
-        "prompt": """Add 3 new `MusicGenrePreset` entries (`id: "cyberpunk-rock"`, `id: "indie-folk"`, `id: "ambient-space"`) to `MusicStudioViewModel.presets` in `ZigveeGUI/MusicStudio.swift`.
+        "title": "Feature (macOS Music Studio): Add Cyberpunk Rock, Acoustic Indie Folk & Ambient Space presets",
+        "prompt": """Append 3 new `MusicGenrePreset` items (`id: "cyberpunk-rock"`, `id: "indie-folk"`, `id: "ambient-space"`) to `MusicStudioViewModel.presets` in `ZigveeGUI/MusicStudio.swift`.
 
-Exact existing tail of `presets` in `ZigveeGUI/MusicStudio.swift`:
+Exact existing lines in `ZigveeGUI/MusicStudio.swift` (KEEP the `lofi` preset unchanged!):
         MusicGenrePreset(
             id: "lofi",
             name: "Chill Lo-Fi Beats",
@@ -340,28 +361,20 @@ Exact existing tail of `presets` in `ZigveeGUI/MusicStudio.swift`:
         )
     ]
 
-Keep the `lofi` preset unchanged and append 3 well-crafted presets (`Cyberpunk Rock`, `Acoustic Indie Folk`, `Ambient Space Focus`) with valid `bpm`, `keyScale`, `timeSignature: "4/4"`, `vocalGender: "auto"`, and `sampleLyrics: ""`.
-
 Output ONLY this exact format:
 <<<SEARCH
 <exact existing lines>
 ===REPLACE
-<updated lines>
+<lofi preset followed by comma + 3 new presets + closing `]`>
 >>>END""",
     },
 
-    # =========================================================================
-    # PART 2: REGRESSION TEST HARDENING PACK
-    # =========================================================================
+    # --- REGRESSION TEST HARDENING PACK ---
     {
         "id": "test_quant_nan_inf_zeros",
         "mode": "append_test",
         "title": "Regression test: GGMLQuantMath NaN, Inf, zero & negative edge cases",
         "prompt": """Write ONE Swift XCTest method named `func testLocalAI_QuantMathEdgeCases() throws` for `LocalAILoopTests` (`@testable import zigvee` is already imported).
-IMPORTANT SWIFT RULES:
-- Always explicitly annotate Float arrays: `let xs: [Float] = [...]` (otherwise Swift infers `[Double]`).
-- `XCTAssertEqual(_:_:accuracy:)` only works on single `Float` values, NOT arrays — loop `for (a, b) in zip(xs, ys) { XCTAssertEqual(a, b, accuracy: 0.01) }`.
-
 Exact APIs:
 - `GGMLQuantMath.quantizeF16(_ input: [Float]) -> Data`
 - `GGMLQuantMath.dequantizeF16(_ data: Data, count: Int) -> [Float]`
@@ -371,9 +384,9 @@ Exact APIs:
 
 Test:
 1) `quantizeQ8_0([Float](repeating: 0, count: 32))` has `count == 34` and dequantizes to all `0.0`.
-2) `quantizeQ8_0` with `[Float.nan, Float.infinity, -Float.infinity, 1.0]` produces finite dequantized floats (`allSatisfy { $0.isFinite }`).
-3) `quantizeF16` + `dequantizeF16` round-trip `let nums: [Float] = [-1.5, -0.25, 0.0, 2.5]` element-by-element within `0.01`.
-4) `pruneMagnitude` with `ratio: 0.0` returns `zeroed == 0`, and with `ratio: 0.25` on 8 distinct non-zero `[Float]` values zeroes at least 2 weights.
+2) `quantizeQ8_0` with `let tricky: [Float] = [Float.nan, Float.infinity, -Float.infinity, 1.0]` dequantizes to all finite floats.
+3) `quantizeF16` + `dequantizeF16` round-trip `let nums: [Float] = [-1.5, -0.25, 0.0, 2.5]` element-by-element within `Float(0.01)`.
+4) `pruneMagnitude` with `ratio: 0.0` zeroes 0 weights; with `ratio: 0.25` on `var w: [Float] = [0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8]` zeroes at least 2 weights.
 
 Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.""",
     },
@@ -384,53 +397,47 @@ Output ONLY the single Swift function inside one ```swift code block. No imports
         "prompt": """Write ONE Swift XCTest method named `func testLocalAI_RAGChunkAndSanitizeEdgeCases() throws` for `LocalAILoopTests`.
 Exact APIs:
 - `LocalRAG.chunkText(_ text: String, maxChars: Int = 900, overlap: Int = 140) -> [String]`
-- `LocalRAG.extractTerms(_ raw: String) -> [String]`
-- `LocalRAG.sanitizeFTS5Query(_ raw: String) -> String` (returns quoted prefix tokens joined by ` OR `, e.g. `"foo"* OR "bar"*`, stripping stop words like `"and"` and punctuation)
+- `LocalRAG.sanitizeFTS5Query(_ raw: String) -> String` (strips punctuation & stop words, returns quoted prefix tokens joined by ` OR `, e.g. `"foo"* OR "bar"*`)
 
 Test:
-1) `LocalRAG.chunkText("   \\n\\n  ")` is empty.
-2) Long multi-paragraph text `Array(repeating: "Swift SQLite FTS5 local RAG paragraph.", count: 80).joined(separator: "\\n\\n")` splits into `>= 3` chunks, each non-empty and `<= 900` chars.
+1) `XCTAssertTrue(LocalRAG.chunkText("   \\n\\n  ").isEmpty)`
+2) `let longText = Array(repeating: "Swift SQLite FTS5 local RAG paragraph.", count: 80).joined(separator: "\\n\\n")` splits into `>= 3` chunks, each non-empty and `<= 900` chars.
 3) `let q = LocalRAG.sanitizeFTS5Query("DROP TABLE; (foo*) AND \\"bar\\" -- baz!")` is non-empty, contains `"foo"`, contains `"bar"`, contains `"baz"`, and does NOT contain `";"` or `"("`.
-4) `LocalRAG.sanitizeFTS5Query("!!! ??? ...")` is empty.
+4) `XCTAssertEqual(LocalRAG.sanitizeFTS5Query("!!! ??? ..."), "")`
 
 Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.""",
     },
     {
-        "id": "test_cli_optimizer_rag_flags",
+        "id": "test_cli_optimizer_rag_dbstats_flags",
         "mode": "append_test",
-        "title": "Regression test: CLIOptions parsing for optimizer & RAG flags",
+        "title": "Regression test: CLIOptions parsing for optimizer, RAG, --db-stats & --json",
         "prompt": """Write ONE Swift XCTest method named `func testLocalAI_CLIOptimizerAndRAGFlags() throws` for `LocalAILoopTests`.
 Exact APIs:
 - `try CLIOptions.parse(_ args: [String]) -> CLIOptions`
-Properties: `inspectModelPath: URL?`, `optimizeModelPath: URL?`, `quantizeFormat: String`, `pruneRatio: Float`, `showBenchmarkHistory: Bool`, `ragSearchQuery: String?`.
+Properties: `inspectModelPath: URL?`, `optimizeModelPath: URL?`, `quantizeFormat: String`, `pruneRatio: Float`, `showBenchmarkHistory: Bool`, `ragSearchQuery: String?`, `showDBStats: Bool`, `jsonOutput: Bool`.
 
 Test:
-1) `CLIOptions.parse(["zigvee", "--inspect-model", "/tmp/a.gguf"]).inspectModelPath?.path == "/tmp/a.gguf"`
-2) `let opt = try CLIOptions.parse(["zigvee", "--optimize-model", "/tmp/a.gguf", "--quantize", "F16", "--prune", "0.25"])` has `opt.quantizeFormat == "f16"` and `XCTAssertEqual(opt.pruneRatio, Float(0.25), accuracy: 0.0001)`
-3) `XCTAssertThrowsError(try CLIOptions.parse(["zigvee", "--prune", "0.9"]))`
-4) `let rag = try CLIOptions.parse(["zigvee", "--rag-search", "sqlite wal", "--benchmark-history"])` has `rag.ragSearchQuery == "sqlite wal"` and `rag.showBenchmarkHistory == true`.
+1) `CLIOptions.parse(["zigvee", "--inspect-model", "/tmp/a.gguf", "--json"])` sets `inspectModelPath?.path == "/tmp/a.gguf"` and `jsonOutput == true`.
+2) `CLIOptions.parse(["zigvee", "--optimize-model", "/tmp/a.gguf", "--quantize", "F16", "--prune", "0.25"])` sets `quantizeFormat == "f16"` and `XCTAssertEqual(opt.pruneRatio, Float(0.25), accuracy: 0.0001)`.
+3) `XCTAssertThrowsError(try CLIOptions.parse(["zigvee", "--prune", "0.9"]))`.
+4) `CLIOptions.parse(["zigvee", "--rag-search", "sqlite wal", "--db-stats", "--benchmark-history"])` sets `ragSearchQuery == "sqlite wal"`, `showDBStats == true`, and `showBenchmarkHistory == true`.
 
 Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.""",
     },
     {
-        "id": "test_db_concurrency_and_crud",
+        "id": "test_db_table_counts_and_crud",
         "mode": "append_test",
-        "title": "Regression test: ZigveeDatabase CRUD, update, delete & search isolation",
-        "prompt": """Write ONE Swift XCTest method named `func testLocalAI_ZigveeDatabaseUpdateDeleteSearch() throws` for `LocalAILoopTests`.
+        "title": "Regression test: ZigveeDatabase tableCounts(), CRUD & conversation search",
+        "prompt": """Write ONE Swift XCTest method named `func testLocalAI_ZigveeDatabaseTableCountsAndCRUD() throws` for `LocalAILoopTests`.
 Exact APIs on `ZigveeDatabase`:
 - `let db = try ZigveeDatabase(url: dbURL)`
-- `try db.setKV(namespace: String, key: String, json: String)`
-- `db.getKV(namespace: String, key: String) -> String?`
-- `try db.deleteKV(namespace: String, key: String)`
-- `try db.upsertAPIKey(provider: String, apiKey: String, selectedModel: String = "")`
-- `try db.deleteAPIKey(provider: String)`
-- `db.getAPIKey(provider: String) -> (apiKey: String, selectedModel: String)?`
-- `try db.upsertConversation(id: String, title: String, payloadJSON: String)`
-- `db.searchConversations(query: String, limit: Int = 50) -> [String]`
-- `try db.deleteConversation(id: String)`
+- `try db.setKV(namespace: String, key: String, json: String)` / `db.getKV(namespace:key:)` / `try db.deleteKV(namespace:key:)`
+- `try db.upsertAPIKey(provider: String, apiKey: String, selectedModel: String = "")` / `try db.deleteAPIKey(provider:)` / `db.getAPIKey(provider:)`
+- `try db.upsertConversation(id: String, title: String, payloadJSON: String)` / `db.searchConversations(query:limit:)` / `try db.deleteConversation(id:)`
+- `db.tableCounts() -> [String: Int]`
 - `db.close()`
 
-Create a temp folder in `FileManager.default.temporaryDirectory` with `defer { try? FileManager.default.removeItem(at: tmp) }`, test KV set/get/delete, API key upsert/get/delete, and conversation upsert/search/delete.
+Create a temp folder with `defer { try? FileManager.default.removeItem(at: tmp) }`, insert 1 KV entry, 1 API key, and 2 conversations, assert `db.tableCounts()["conversations"] == 2` and `db.searchConversations(query:)` finds the matching one, then delete and verify counts drop cleanly.
 
 Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.""",
     },
@@ -536,7 +543,6 @@ Exact APIs:
 - `server.routeHandler = { req, fd, srv in app.handle(request: req, fd: fd, server: srv) }`
 - `try server.start(); defer { server.stop() }`
 - Every `/desktop-api/*` URLRequest needs `req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")`.
-- Note: `app.memoryStore` and `app.database` share `zigvee.db` ONLY if you pass `databaseURL: app.databaseURL` or save via `try app.database?.upsertMemoryNote(topic: "loop.md", content: "Swift FTS5 endpoint verified")`.
 
 Test starting loopback server, calling `try app.database?.upsertMemoryNote(topic: "loop.md", content: "Swift FTS5 endpoint verified")`, calling `POST /desktop-api/rag/index`, then `GET /desktop-api/rag/search?q=FTS5` and asserting HTTP 200 and JSON `"count" as? Int ?? 0 >= 1`, plus `GET /desktop-api/optimizer/models` returning HTTP 200.
 
@@ -642,7 +648,6 @@ def extract_swift_block(output: str) -> str | None:
 
 
 def extract_search_replace(output: str) -> tuple[str, str] | None:
-    # Works whether bare or wrapped inside a ``` code fence
     m = re.search(r"<<<SEARCH\r?\n(.*?)\r?\n===REPLACE\r?\n(.*?)\r?\n>>>END", output, re.S)
     if not m:
         return None
@@ -687,7 +692,7 @@ def apply_append_test(swift_code: str) -> tuple[bool, str]:
     return True, fn_name
 
 
-def apply_search_replace(rel_path: str, search: str, replace: str) -> tuple[bool, str]:
+def apply_search_replace(rel_path: str, search: str, replace: str, preserve_search: bool = False) -> tuple[bool, str]:
     target = REPO_ROOT / rel_path
     if not target.exists():
         return False, f"Target file not found: {rel_path}"
@@ -696,6 +701,15 @@ def apply_search_replace(rel_path: str, search: str, replace: str) -> tuple[bool
         return False, f"Exact SEARCH block not found in {rel_path}"
     if content.count(search) > 1:
         return False, f"SEARCH block matched multiple places in {rel_path}"
+    if preserve_search:
+        replace_stripped = [ln.strip() for ln in replace.splitlines()]
+        for sline in search.splitlines():
+            st = sline.strip()
+            if not st or st in ("}", "]", ")"):
+                continue
+            # Allow trailing comma addition on the last array item (e.g. `)` -> `),`)
+            if st not in replace_stripped and (st + ",") not in replace_stripped:
+                return False, f"preserve_search guard rejected edit: dropped existing line `{st}`"
     target.write_text(content.replace(search, replace, 1), encoding="utf-8")
     return True, rel_path
 
@@ -754,12 +768,13 @@ def task_already_done(task: dict) -> bool:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Zigvee Local AI Self-Improvement & Regression Loop")
+    parser = argparse.ArgumentParser(description="Zigvee Local AI Self-Improvement & Episodic Memory Loop")
     parser.add_argument("--hours", type=float, default=3.0, help="Time budget in hours (default: 3.0)")
     parser.add_argument("--max-iterations", type=int, default=30, help="Max iterations (default: 30)")
     parser.add_argument("--branch", type=str, default="autoloop/local-ai-improvements", help="Isolated git branch")
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL, help="Local GGUF coding model path")
     parser.add_argument("--zigvee-bin", type=Path, default=DEFAULT_ZIGVEE_BIN, help="Path to zigvee CLI binary")
+    parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH, help="zigvee.db path for episodic Swift lessons")
     parser.add_argument("--max-tokens", type=int, default=1400, help="Max generation tokens per attempt")
     parser.add_argument("--attempts", type=int, default=3, help="Attempts per task including self-repair (default: 3)")
     parser.add_argument("--xcode-every", type=int, default=3, help="Run full Xcode macOS tests every N commits (0=off)")
@@ -777,6 +792,8 @@ def main():
             sys.exit(1)
 
     ensure_branch(args.branch)
+    memory = EpisodicSwiftMemory(args.db_path)
+    loaded_lessons = memory.load_lessons()
 
     logs_dir = REPO_ROOT / "logs"
     logs_dir.mkdir(exist_ok=True)
@@ -787,17 +804,17 @@ def main():
     start_time = time.time()
     deadline = start_time + args.hours * 3600.0
 
-    print(f"\n{BOLD}{CYAN}===================================================================={RESET}")
-    print(f"{BOLD}{CYAN}  Zigvee Local AI Feature, Polish & Regression Loop (0 Paid Tokens!){RESET}")
-    print(f"{BOLD}{CYAN}===================================================================={RESET}")
-    print(f"  Branch       : {BOLD}{args.branch}{RESET}")
-    print(f"  Local Model  : {args.model.name}")
-    print(f"  Task Pack    : {len(TASKS)} tasks (Feature & Polish + Regression Tests)")
-    print(f"  Attempts/Task: {args.attempts} (with line-numbered self-repair)")
-    print(f"  Time Budget  : {args.hours:.1f}h (max {args.max_iterations} iterations)")
-    print(f"  Xcode Audit  : every {args.xcode_every} commits + every ZigveeGUI edit" if args.xcode_every > 0 else "  Xcode Audit  : ZigveeGUI edits only")
-    print(f"  Live Log     : {log_path}")
-    print(f"  Summary MD   : {report_path}")
+    print(f"\n{BOLD}{CYAN}=========================================================================={RESET}")
+    print(f"{BOLD}{CYAN}  Zigvee Local AI Feature, Episodic Memory & Regression Loop ($0 Tokens!){RESET}")
+    print(f"{BOLD}{CYAN}=========================================================================={RESET}")
+    print(f"  Branch          : {BOLD}{args.branch}{RESET}")
+    print(f"  Local Model     : {args.model.name}")
+    print(f"  Episodic Memory : {len(loaded_lessons)} Swift lesson(s) loaded from {args.db_path} ({LESSONS_TOPIC})")
+    print(f"  Task Pack       : {len(TASKS)} tasks (Feature & Polish + Regression Tests)")
+    print(f"  Attempts/Task   : {args.attempts} (line-numbered self-repair + anti-deletion guard)")
+    print(f"  Time Budget     : {args.hours:.1f}h (max {args.max_iterations} iterations)")
+    print(f"  Live Log        : {log_path}")
+    print(f"  Summary MD      : {report_path}")
     print(f"{DIM}  Press Ctrl+C at any time to stop cleanly (failed edits always auto-revert).{RESET}\n", flush=True)
 
     print(f"[{ts()}] {CYAN}Running baseline regression test (LinuxCoreTests + LocalAILoopTests)...{RESET}", flush=True)
@@ -810,19 +827,19 @@ def main():
     accepted = 0
     repaired = 0
     reverted = 0
+    lessons_learned = 0
     completed_task_ids: set[str] = set()
     report_rows: list[str] = []
 
     with open(log_path, "w", encoding="utf-8") as log_fp:
         try:
             iteration = 0
-            # Allow up to 2 passes over the queue so any task that failed pass 1 can retry later if time remains
             for pass_num in (1, 2):
                 pending = [t for t in TASKS if t["id"] not in completed_task_ids and not task_already_done(t)]
                 if not pending or iteration >= args.max_iterations or time.time() >= deadline:
                     break
                 if pass_num == 2:
-                    print(f"\n{BOLD}{CYAN}=== Pass 2: Retrying {len(pending)} remaining task(s) ==={RESET}\n", flush=True)
+                    print(f"\n{BOLD}{CYAN}=== Pass 2: Retrying {len(pending)} remaining task(s) with updated zigvee.db Swift lessons ==={RESET}\n", flush=True)
 
                 for task in pending:
                     if iteration >= args.max_iterations or time.time() >= deadline:
@@ -833,14 +850,17 @@ def main():
                     iteration += 1
                     elapsed_str = fmt_duration(time.time() - start_time)
                     budget_str = fmt_duration(args.hours * 3600.0)
-                    print(f"\n{BOLD}{MAGENTA}▶ Iteration {iteration}/{args.max_iterations} [{elapsed_str} / {budget_str}] — {task['title']}{RESET}", flush=True)
+                    lesson_count = len(memory.load_lessons())
+                    print(f"\n{BOLD}{MAGENTA}▶ Iteration {iteration}/{args.max_iterations} [{elapsed_str} / {budget_str}] [Memory: {lesson_count} Swift lessons] — {task['title']}{RESET}", flush=True)
                     log_fp.write(f"\n=== ITERATION {iteration}: {task['id']} ({ts()}) ===\n")
 
-                    current_prompt = task["prompt"]
+                    base_prompt_with_memory = task["prompt"] + memory.prompt_block()
+                    current_prompt = base_prompt_with_memory
                     succeeded = False
                     used_repair = False
                     detail_msg = ""
                     last_candidate_code = ""
+                    last_error_for_lesson = ""
 
                     for attempt in range(1, args.attempts + 1):
                         label = "Generating" if attempt == 1 else "Self-repairing"
@@ -853,7 +873,7 @@ def main():
                                 detail_msg = "Could not extract ```swift block"
                                 print(f"[{ts()}] {YELLOW}Parse failed: {detail_msg}{RESET}", flush=True)
                                 rollback_working_tree()
-                                current_prompt = task["prompt"] + "\n\nPrevious attempt failed: output ONLY ONE Swift function inside ```swift ... ```."
+                                current_prompt = base_prompt_with_memory + "\n\nPrevious attempt failed: output ONLY ONE Swift function inside ```swift ... ```."
                                 used_repair = True
                                 continue
                             last_candidate_code = code
@@ -864,17 +884,23 @@ def main():
                                 detail_msg = "Could not extract <<<SEARCH/===REPLACE/>>>END block"
                                 print(f"[{ts()}] {YELLOW}Parse failed: {detail_msg}{RESET}", flush=True)
                                 rollback_working_tree()
-                                current_prompt = task["prompt"] + "\n\nPrevious attempt failed: you MUST output <<<SEARCH, ===REPLACE, and >>>END markers exactly."
+                                current_prompt = base_prompt_with_memory + "\n\nPrevious attempt failed: you MUST output <<<SEARCH, ===REPLACE, and >>>END markers exactly."
                                 used_repair = True
                                 continue
                             last_candidate_code = sr[1]
-                            ok, info = apply_search_replace(task["file"], sr[0], sr[1])
+                            ok, info = apply_search_replace(
+                                task["file"],
+                                sr[0],
+                                sr[1],
+                                preserve_search=bool(task.get("preserve_search", False)),
+                            )
 
                         if not ok:
                             detail_msg = info
+                            last_error_for_lesson = info
                             print(f"[{ts()}] {YELLOW}Apply failed: {info}{RESET}", flush=True)
                             rollback_working_tree()
-                            current_prompt = task["prompt"] + f"\n\nPrevious attempt failed to apply ({info}). Copy the SEARCH lines verbatim including exact spaces, then provide the replacement."
+                            current_prompt = base_prompt_with_memory + f"\n\nPrevious attempt failed to apply ({info}). Fix that exact issue and preserve all required original lines."
                             used_repair = True
                             continue
 
@@ -896,19 +922,28 @@ def main():
                         else:
                             err_lines = [ln for ln in test_tail.splitlines() if "error:" in ln or "failed" in ln or "XCTAssert" in ln][-14:]
                             err_summary = "\n".join(err_lines) if err_lines else test_tail[-900:]
+                            last_error_for_lesson = err_summary
                             print(f"[{ts()}] {YELLOW}Build/test failed on attempt {attempt}:\n{err_summary}{RESET}", flush=True)
                             rollback_working_tree()
                             if attempt < args.attempts:
                                 used_repair = True
                                 numbered = number_lines(last_candidate_code)
                                 current_prompt = (
-                                    task["prompt"]
+                                    base_prompt_with_memory
                                     + f"\n\nYour previous code was:\n```swift\n{numbered}\n```\n"
                                     + f"It failed with these exact errors:\n```\n{err_summary}\n```\n"
                                     + "Fix EVERY error carefully and output ONLY the corrected result in the required format."
                                 )
                             else:
                                 detail_msg = err_lines[0] if err_lines else "Build/test failed after repair"
+
+                    # Record episodic Swift lesson in zigvee.db whenever we hit a Swift error
+                    if last_error_for_lesson:
+                        lesson = derive_lesson_from_error(task["id"], last_error_for_lesson)
+                        if lesson and memory.record_lesson(lesson):
+                            lessons_learned += 1
+                            print(f"[{ts()}] {CYAN}🧠 Learned Swift lesson -> saved to zigvee.db: {lesson}{RESET}", flush=True)
+                            log_fp.write(f"\n[EPISODIC MEMORY SAVED] {lesson}\n")
 
                     if succeeded:
                         need_xcode = bool(task.get("require_xcode")) or (args.xcode_every > 0 and ((accepted + 1) % args.xcode_every == 0))
@@ -945,15 +980,17 @@ def main():
                     rate = (accepted / total_done * 100.0) if total_done else 0.0
                     print(
                         f"{BOLD}Scoreboard:{RESET} {GREEN}{accepted} committed{RESET} ({repaired} self-repaired) | "
-                        f"{RED}{reverted} reverted{RESET} | {rate:.0f}% pass rate | elapsed {fmt_duration(time.time() - start_time)}",
+                        f"{RED}{reverted} reverted{RESET} | {CYAN}{lessons_learned} new Swift lessons{RESET} | "
+                        f"{rate:.0f}% pass rate | elapsed {fmt_duration(time.time() - start_time)}",
                         flush=True,
                     )
 
                     report_md = [
-                        f"# Zigvee Local AI Feature, Polish & Regression Loop Report ({stamp})",
+                        f"# Zigvee Local AI Feature, Episodic Memory & Regression Loop Report ({stamp})",
                         "",
                         f"- **Branch:** `{args.branch}`",
                         f"- **Local Model:** `{args.model.name}` (0 paid tokens)",
+                        f"- **Episodic Memory:** `{args.db_path}` (`{LESSONS_TOPIC}` — {len(memory.load_lessons())} lessons, +{lessons_learned} learned this run)",
                         f"- **Elapsed:** `{fmt_duration(time.time() - start_time)}`",
                         f"- **Scoreboard:** **{accepted} committed** ({repaired} self-repaired), **{reverted} reverted** ({rate:.0f}% pass rate)",
                         "",
@@ -973,6 +1010,7 @@ def main():
     print(f"\n{BOLD}{CYAN}=== Loop Complete ==={RESET}")
     print(f"  Accepted commits : {GREEN}{accepted}{RESET} (on branch `{args.branch}`)")
     print(f"  Reverted attempts: {reverted}")
+    print(f"  Lessons learned  : {CYAN}{lessons_learned}{RESET} (stored in {args.db_path})")
     print(f"  Summary report   : {report_path}")
     print(f"  Review command   : git log --stat main..{args.branch}\n")
 

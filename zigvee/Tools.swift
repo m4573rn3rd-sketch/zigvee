@@ -447,11 +447,15 @@ enum LocalTools {
 
         // Drain both pipes while the command runs; otherwise a command that prints more than the pipe
         // buffer holds would block until the timeout.
+        final class PipeDataBox: @unchecked Sendable {
+            var out = Data()
+            var err = Data()
+        }
+
         let drained = DispatchGroup()
-        var outData = Data()
-        var errData = Data()
-        DispatchQueue.global().async(group: drained) { outData = outPipe.fileHandleForReading.readDataToEndOfFile() }
-        DispatchQueue.global().async(group: drained) { errData = errPipe.fileHandleForReading.readDataToEndOfFile() }
+        let box = PipeDataBox()
+        DispatchQueue.global().async(group: drained) { box.out = outPipe.fileHandleForReading.readDataToEndOfFile() }
+        DispatchQueue.global().async(group: drained) { box.err = errPipe.fileHandleForReading.readDataToEndOfFile() }
 
         let deadline = Date().addingTimeInterval(120)
         while process.isRunning && Date() < deadline {
@@ -467,6 +471,8 @@ enum LocalTools {
             return (jsonString(["exit_code": Int(process.terminationStatus), "stdout": "", "stderr": "Output not captured: a background process is still holding it open."]),
                     "exit \(process.terminationStatus)")
         }
+        let outData = box.out
+        let errData = box.err
 
         let stdout = truncate(String(decoding: outData, as: UTF8.self))
         let stderr = truncate(String(decoding: errData, as: UTF8.self))

@@ -75,6 +75,8 @@ struct CLIOptions: Equatable {
     var showBenchmarkHistory: Bool = false
     var ragIndexPath: URL? = nil
     var ragSearchQuery: String? = nil
+    var showDBStats: Bool = false
+    var jsonOutput: Bool = false
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -269,6 +271,10 @@ struct CLIOptions: Equatable {
                 opts.ragIndexPath = expandPath(try requireValue(arg))
             case "--rag-search":
                 opts.ragSearchQuery = try requireValue(arg)
+            case "--db-stats":
+                opts.showDBStats = true
+            case "--json":
+                opts.jsonOutput = true
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts
@@ -335,6 +341,16 @@ struct CLIOptions: Equatable {
           --gui-port <port>         Desktop app local port (default: auto)
           --gui-root <dir>          Directory containing the desktop app files (default: ./desktop next to zigvee)
           --gui-no-open             Start the desktop app server without opening a window
+          --inspect-model <path>    Inspect GGUF header, RAM fit, and auto-tuned settings
+          --optimize-model <path>   Quantize/prune a GGUF model (use with --quantize / --prune / -o)
+          --quantize <fmt>          Target format for --optimize-model (f16, q8_0, q5_k_m, q4_k_m, q3_k_m)
+          --prune <0.0-0.5>         Magnitude weight pruning ratio for --optimize-model (default: 0.0)
+          --benchmark-model <path>  Benchmark local GGUF tok/s & TTFT and save to zigvee.db
+          --benchmark-history       List saved model benchmarks from zigvee.db
+          --rag-index <path>        Index folder/file + memory + chats into zigvee.db FTS5 RAG
+          --rag-search <query>      Run BM25 full-text RAG search across zigvee.db
+          --db-stats                Show zigvee.db size, FTS5 status, and row counts per table
+          --json                    Output machine-readable JSON for --inspect-model, --rag-search, --db-stats
           -v, --verbose             Show raw llama-server logs
           -V, --version             Show version and developer info
           -h, --help                Show this help
