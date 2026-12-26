@@ -81,9 +81,9 @@ final class LocalAILoopTests: XCTestCase {
 
         // Test 4: Prune magnitude with different ratios
         var w: [Float] = [0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8]
-        let (zeroed0, threshold0) = GGMLQuantMath.pruneMagnitude(&w, ratio: 0.0)
+        let (zeroed0, _) = GGMLQuantMath.pruneMagnitude(&w, ratio: 0.0)
         XCTAssertEqual(zeroed0, 0)
-        let (zeroed25, threshold25) = GGMLQuantMath.pruneMagnitude(&w, ratio: 0.25)
+        let (zeroed25, _) = GGMLQuantMath.pruneMagnitude(&w, ratio: 0.25)
         XCTAssertTrue(zeroed25 >= 2)
     }
 
@@ -129,8 +129,10 @@ final class LocalAILoopTests: XCTestCase {
     }
 
     func testLocalAI_MemoryStoreTopicsAndSecurity() throws {
-        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MemoryStoreTest")
-        let store = MemoryStore(directory: tmpDir)
+        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("zigvee-memory-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = MemoryStore(directory: tmpDir, databaseURL: tmpDir.appendingPathComponent("zigvee.db"))
 
         // Test 1: Resolve file URL with invalid topic
         XCTAssertThrowsError(try store.resolveFileURL(topic: "../etc/passwd"))
@@ -142,8 +144,8 @@ final class LocalAILoopTests: XCTestCase {
         // Test 3: Append 2 entries and verify operations
         let entry1 = "This is a note about Swift."
         let entry2 = "Another note about Swift."
-        let url1 = try store.appendEntry(topic: "Swift Notes", entry: entry1)
-        let url2 = try store.appendEntry(topic: "Swift Notes", entry: entry2)
+        _ = try store.appendEntry(topic: "Swift Notes", entry: entry1)
+        _ = try store.appendEntry(topic: "Swift Notes", entry: entry2)
 
         let fileURL = try store.resolveFileURL(topic: "Swift Notes")
         XCTAssertEqual(fileURL.lastPathComponent, "swift-notes.md")
