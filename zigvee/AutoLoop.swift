@@ -364,10 +364,11 @@ enum AutoLoop {
             - `QwenChatFormatter.extractToolCalls(from rawText: String) -> (visibleText: String, toolCalls: [ToolCallItem])`
             Where `ToolCallItem` has `.name: String` and `.arguments: String` (a JSON string, NOT a dictionary!).
 
-            Test:
+            Test (construct the XML tag via string concatenation `"<" + "tool_call>"` and `"</" + "tool_call>"` so the tag is never stripped):
             1) `let plain = QwenChatFormatter.extractToolCalls(from: "Hello Zigvee!")` -> `plain.visibleText == "Hello Zigvee!"` and `plain.toolCalls.isEmpty`.
-            2) `let trunc = QwenChatFormatter.extractToolCalls(from: "<tool_call><function=read_file>")` -> `trunc.toolCalls.isEmpty` and `!trunc.visibleText.contains("<tool_call>")`.
-            3) `let valid = QwenChatFormatter.extractToolCalls(from: "<tool_call>\\n<function=list_dir>\\n<parameter=path>.</parameter>\\n</function>\\n</tool_call>")` -> `valid.toolCalls.count == 1`, `valid.toolCalls[0].name == "list_dir"`, and `valid.toolCalls[0].arguments.contains(".")`.
+            2) `let openTag = "<" + "tool_call>"; let closeTag = "</" + "tool_call>"`
+            3) `let trunc = QwenChatFormatter.extractToolCalls(from: openTag + "<function=read_file>")` -> `trunc.toolCalls.isEmpty` and `!trunc.visibleText.contains(openTag)`.
+            4) `let valid = QwenChatFormatter.extractToolCalls(from: openTag + "\\n<function=list_dir>\\n<parameter=path>.</parameter>\\n</function>\\n" + closeTag)` -> `valid.toolCalls.count == 1`, `valid.toolCalls[0].name == "list_dir"`, and `valid.toolCalls[0].arguments.contains(".")`.
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
@@ -1628,17 +1629,41 @@ enum AutoLoop {
         var brainstormRound = 0
 
         for passNum in 1...6 {
-            let pending = curatedTasks.filter { !completedIDs.contains($0.id) && !isAlreadyDone($0) }
+            let pending = curatedTasks.filter { task in
+                #if !os(macOS)
+                if task.requireXcode { return false }
+                #endif
+                return !completedIDs.contains(task.id) && !isAlreadyDone(task)
+            }
             if pending.isEmpty || iteration >= maxIterations || Date() >= deadline { break }
             if passNum > 1 {
                 TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold + ANSI.cyan, "=== Pass \(passNum): Retrying \(pending.count) remaining task(s) with updated zigvee.db lessons ==="))\n\n")
             }
 
+            let isoFmt = ISO8601DateFormatter()
             for task in pending {
                 if iteration >= maxIterations || Date() >= deadline { break }
                 if isAlreadyDone(task) { continue }
 
                 iteration += 1
+                let iterTaskID = "autoloop-\(UUID().uuidString.prefix(8).lowercased())"
+                let iterStarted = isoFmt.string(from: Date())
+                func updateMCPTask(status: String, stage: String, error: String = "", finished: Bool = false) {
+                    try? db.upsertMCPTask(
+                        id: iterTaskID,
+                        kind: "autoloop",
+                        label: "AutoLoop [\(iteration)/\(maxIterations)]",
+                        prompt: task.title,
+                        status: status,
+                        stage: stage,
+                        error: error,
+                        createdAt: iterStarted,
+                        startedAt: iterStarted,
+                        finishedAt: finished ? isoFmt.string(from: Date()) : ""
+                    )
+                }
+                updateMCPTask(status: "running", stage: "Starting with \(activeModelLabel)…")
+
                 let lessonCount = loadLessons(database: db).count
                 TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold, "▶ Iteration \(iteration)/\(maxIterations) [\(fmtDuration(Date().timeIntervalSince(startTime))) / \(fmtDuration(hours * 3600))] [Memory: \(lessonCount) lessons] — \(task.title)"))\n")
 
@@ -1652,6 +1677,7 @@ enum AutoLoop {
 
                 for attempt in 1...attemptsPerTask {
                     let label = attempt == 1 ? "Generating" : "Self-repairing"
+                    updateMCPTask(status: "running", stage: "\(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…")
                     TerminalIO.writeOut("[\(timestamp())] \(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…\n")
                     let rawOut: String
                     do {
@@ -1761,6 +1787,7 @@ enum AutoLoop {
                         break
                     }
 
+                    updateMCPTask(status: "running", stage: "Running SwiftPM regression tests (attempt \(attempt)/\(attemptsPerTask))…")
                     TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
                     var testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
                     var failedStage = "swift_test"
@@ -1848,6 +1875,7 @@ enum AutoLoop {
                             )
                             rollback()
                             reverted += 1
+                            updateMCPTask(status: "failed", stage: "Reverted (Xcode)", error: String(xcReason.prefix(180)), finished: true)
                             try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(xcReason.prefix(240)))
                             reportRows.append("| \(iteration) | `\(task.id)` | ↩️ REVERTED (Xcode) | \(xcReason.prefix(120)) |")
                             writeBrief()
@@ -1864,12 +1892,14 @@ enum AutoLoop {
                     if usedRepair { repaired += 1 }
                     completedIDs.insert(task.id)
                     let tag = usedRepair ? "COMMITTED (self-repaired)" : "COMMITTED"
+                    updateMCPTask(status: "completed", stage: "✅ \(tag) [\(sha)]", finished: true)
                     try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "committed", commitSHA: sha, targetFile: task.file, description: detailMsg)
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.bold + ANSI.green, "✅ \(tag) [\(sha)] — \(task.title)"))\n")
                     reportRows.append("| \(iteration) | `\(task.id)` | ✅ \(tag) (`\(sha)`) | \(detailMsg) |")
                 } else {
                     rollback()
                     reverted += 1
+                    updateMCPTask(status: "failed", stage: "Reverted after \(attemptsPerTask) attempts", error: String(detailMsg.prefix(180)), finished: true)
                     try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(detailMsg.prefix(240)))
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "↩️ REVERTED — \(task.title) (\(detailMsg.prefix(120)))"))\n")
                     reportRows.append("| \(iteration) | `\(task.id)` | ↩️ REVERTED | \(detailMsg.prefix(120)) |")
