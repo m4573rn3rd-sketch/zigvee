@@ -338,6 +338,19 @@ struct LocalAI {
                     TerminalIO.writeOut("No matches found in zigvee.db for \"\(ragQuery)\".\n")
                     return
                 }
+
+                if options.jsonOutput {
+                    let json: [String: Any] = [
+                        "query": ragQuery,
+                        "count": hits.count,
+                        "hits": hits.map { ["title": $0.title, "path": $0.path, "sourceType": $0.sourceType, "snippet": $0.snippet, "score": $0.score, "engine": $0.engine] }
+                    ]
+                    if let jsonData = try? JSONSerialization.data(withJSONObject: json, options: .prettyPrinted),
+                       let str = String(data: jsonData, encoding: .utf8) {
+                        TerminalIO.writeOut(str + "\n")
+                    }
+                    return
+                }
                 for (i, h) in hits.enumerated() {
                     TerminalIO.writeOut("[\(i + 1)] (\(h.sourceType)) \(h.title) — \(h.path)\n    \(h.snippet.replacingOccurrences(of: "\n", with: " "))\n")
                 }
