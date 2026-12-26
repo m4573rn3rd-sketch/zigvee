@@ -1597,7 +1597,15 @@ enum AutoLoop {
                     }
 
                     TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
-                    let testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+                    var testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+                    if testRes.exitCode == 0 && task.mode == .appendTest {
+                        // Idempotency guardrail: re-run LocalAILoopTests a 2nd time (~0.01s) so a new test
+                        // that leaks state to a fixed temp file can never poison subsequent iterations.
+                        let repeatRes = runProcess("swift", args: ["test", "--filter", "LocalAILoopTests"], cwd: repoRoot)
+                        if repeatRes.exitCode != 0 {
+                            testRes = (repeatRes.exitCode, "Idempotency check failed on 2nd run (use a UUID temp dir + defer cleanup!):\n" + repeatRes.output)
+                        }
+                    }
                     if testRes.exitCode == 0 {
                         succeeded = true
                         detailMsg = applyResult.info

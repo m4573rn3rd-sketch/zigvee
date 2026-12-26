@@ -229,8 +229,13 @@ final class LocalAILoopTests: XCTestCase {
     }
 
     func testLocalAI_MCPTaskTrackerPersistenceAndRecovery() throws {
-        let dbURL = try FileManager.default.temporaryDirectory.appendingPathComponent("test_db.sqlite")
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-mcp-tracker-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let dbURL = tmp.appendingPathComponent("test_db.sqlite")
         let db = try ZigveeDatabase(url: dbURL)
+        defer { db.close() }
         let tracker = MCPTaskTracker(database: db)
 
         let id1 = tracker.enqueue(kind: "music", label: "Song", prompt: "pop")
