@@ -414,7 +414,7 @@ enum NativeSwiftVideoRenderer {
             for frameIdx in 0..<totalFrames {
                 try Task.checkCancellation()
                 while !input.isReadyForMoreMediaData {
-                    Thread.sleep(forTimeInterval: 0.005)
+                    try await Task.sleep(nanoseconds: 5_000_000)
                 }
 
                 let sceneIdx = min(fittedScenes.count - 1, frameIdx / framesPerScene)
