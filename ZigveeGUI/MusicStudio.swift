@@ -348,6 +348,36 @@ final class MusicStudioViewModel: ObservableObject {
             timeSignature: "4/4",
             vocalGender: "auto",
             sampleLyrics: ""
+        ),
+        MusicGenrePreset(
+            id: "cyberpunk-rock",
+            name: "Cyberpunk Rock",
+            caption: "Retro-futuristic rock with distorted guitar, synthesized bass, and atmospheric effects, ideal for video games and sci-fi projects",
+            bpm: 120,
+            keyScale: "D Minor",
+            timeSignature: "4/4",
+            vocalGender: "male",
+            sampleLyrics: "In the neon city, we ignite the night"
+        ),
+        MusicGenrePreset(
+            id: "indie-folk",
+            name: "Indie Folk",
+            caption: "Simple acoustic folk with acoustic guitar, banjo, and harmonica, perfect for storytelling and introspection",
+            bpm: 70,
+            keyScale: "A Major",
+            timeSignature: "4/4",
+            vocalGender: "female",
+            sampleLyrics: "Underneath the old oak tree, we'll sit and sing"
+        ),
+        MusicGenrePreset(
+            id: "ambient-space",
+            name: "Ambient Space",
+            caption: "Spacey, atmospheric soundscapes with synths, ambient pads, and subtle drones, ideal for sci-fi and fantasy environments",
+            bpm: 80,
+            keyScale: "C Major",
+            timeSignature: "4/4",
+            vocalGender: "auto",
+            sampleLyrics: "Whispers in the void, distant celestial bodies"
         )
     ]
 

@@ -1024,6 +1024,25 @@ struct ModelBenchmarkRecord: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
+private final class BenchmarkMetricsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var firstDate: Date? = nil
+    private var chars = 0
+
+    func record(_ n: Int) {
+        lock.lock()
+        if firstDate == nil { firstDate = Date() }
+        chars += n
+        lock.unlock()
+    }
+
+    func snapshot() -> (Date?, Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (firstDate, chars)
+    }
+}
+
 enum ModelBenchmarker {
     static let standardPrompt = "Explain in three concise bullet points how SQLite WAL mode improves concurrency for desktop applications."
 
@@ -1047,16 +1066,10 @@ enum ModelBenchmarker {
         defer { actor.releaseResourcesSync() }
 
         let tStart = Date()
-        let firstTokenLock = NSLock()
-        var firstTokenDate: Date? = nil
-        var generatedChars = 0
-
+        let box = BenchmarkMetricsBox()
         let callbacks = StreamCallbacks(
             onContent: { tok in
-                firstTokenLock.lock()
-                if firstTokenDate == nil { firstTokenDate = Date() }
-                generatedChars += tok.count
-                firstTokenLock.unlock()
+                box.record(tok.count)
             }
         )
 
@@ -1073,6 +1086,7 @@ enum ModelBenchmarker {
         )
 
         let totalElapsed = max(0.001, Date().timeIntervalSince(tStart))
+        let (firstTokenDate, generatedChars) = box.snapshot()
         let ttftMs = (firstTokenDate?.timeIntervalSince(tStart) ?? totalElapsed) * 1000.0
         let promptToks = (result.timings["prompt_n"] as? Int) ?? 32
         let genToks = (result.timings["predicted_n"] as? Int) ?? max(1, generatedChars / 4)

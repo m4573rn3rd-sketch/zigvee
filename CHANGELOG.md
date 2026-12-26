@@ -11,6 +11,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** Added a **100% Swift Local AI Self-Improvement & Overnight AutoLoop** (`zigvee/AutoLoop.swift`) built directly into the `zigvee` CLI (`--autoloop`, `--overnight`, `--hours`, `--max-iterations`, `--autoloop-branch`, `--autoloop-report`) with isolated branch guardrails, episodic Swift memory in `zigvee.db` (`autoloop-swift-lessons.md`), feature/proposal tracking (`autoloop_features`), local token savings ledger (`localTokenSavingsSummary()`), multi-model benchmark matrix, and automated SwiftPM + macOS Xcode regression gates.
+- **[All]** Added `--json` output mode for `zigvee --inspect-model` (`zigvee/Zigvee.swift`), `LocalRAG.formatCitationSummary(_:)` (`zigvee/LocalRAG.swift`), and expanded local-AI regression tests (`Tests/ZigveeLinuxTests/LocalAILoopTests.swift`).
+- **[macOS]** Added three new **Music Studio** presets (**Cyberpunk Rock**, **Indie Folk**, and **Ambient Space**) in `ZigveeGUI/MusicStudio.swift`.
 - **[All]** Added the **AI Model Optimizer Suite** (`zigvee/ModelOptimizer.swift`) across CLI (`--inspect-model`, `--optimize-model --quantize <f16|q8_0|q4_k_m|q5_k_m|q3_k_m> --prune <0-0.5>`, `--benchmark-model`, `--benchmark-history`), macOS `Zigvee.app` (`LLM → Model Optimizer & Local RAG…` / `⇧⌘O`), and Windows/Linux Desktop (`Optimize & RAG` modal + `/desktop-api/optimizer/*`): streaming GGUF v2/v3 header inspector, Hardware Fit & Auto-Tuning recommendations, pure-Swift F16 & GGML Q8_0 quantization + magnitude weight pruning, `llama-quantize` bridge for K-quants, `zigvee.db` benchmark history (`model_benchmarks`), and Trainer pruning + quantized GGUF export (`F32`/`F16`/`Q8_0`).
 - **[All]** Added **SQLite FTS5 + Local RAG Search across `zigvee.db`** (`zigvee/LocalRAG.swift`, `rag_documents`/`rag_chunks`/`rag_fts` BM25 virtual table with `SQLITE_ENABLE_FTS5` enabled on Windows as well): indexes Markdown memory notes, past conversations, and local folders, exposed via CLI (`--rag-index`, `--rag-search`), agent tool (`search_knowledge`), macOS `Model Optimizer & Local RAG` window, and Windows/Linux Desktop API (`/desktop-api/rag/{stats,index,search}`).
 - **[All]** Unified all app persistence into a single cross-platform SQLite WAL database (`zigvee.db` via `ZigveeDatabase.swift`, with `0600` POSIX permissions and automatic one-time migration from legacy JSON and Markdown files): settings, conversations & folders, API keys, MCP servers, Markdown memory notes (`MemoryStore`), Picture/Music/Video Studio library indexes, singer profiles, token usage ledgers, tool logs, workspace state, and MCP server task queue history across macOS, Windows, Linux, CLI, and MCP Server.
@@ -27,6 +30,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
+- **[All]** Eliminated Swift 6 `Sendable` capture warnings in `ModelBenchmarker.runLocalBenchmark` (`zigvee/ModelOptimizer.swift`) via `BenchmarkMetricsBox`, and fixed `AutoLoop.swift` target compatibility in macOS `zigveeTests`.
 - **[All]** Enabled tiled VAE decoding (`--vae-chunk 256 --vae-overlap 32`) in `BuiltInMCPServer` for songs over 60 seconds to prevent peak RAM spikes on 8 GB ARM/Linux hosts, and increased the CLI remote MCP media timeout to 2 hours (`7200s`).
 
 ---
