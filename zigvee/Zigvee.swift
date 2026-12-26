@@ -159,10 +159,33 @@ struct LocalAI {
             return
         }
 
+        if options.showAutoloopReport {
+            do {
+                let db = try ZigveeDatabase.shared()
+                AutoLoop.printReport(database: db, jsonOutput: options.jsonOutput)
+            } catch {
+                TerminalIO.writeErr("AutoLoop report failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if options.autoloop {
+            await AutoLoop.run(options: options)
+            return
+        }
+
         if let inspectURL = options.inspectModelPath {
             do {
                 let r = try GGUFInspector.inspect(url: inspectURL)
                 let sizeMB = String(format: "%.1f MB", Double(r.fileSizeBytes) / (1024.0 * 1024.0))
+                
+                if options.jsonOutput,
+                   let jsonData = try? JSONSerialization.data(withJSONObject: r.toJSON(), options: [.prettyPrinted, .sortedKeys]),
+                   let jsonStr = String(data: jsonData, encoding: .utf8) {
+                    TerminalIO.writeOut(jsonStr + "\n")
+                    return
+                }
                 let estRAM = String(format: "%.2f GB", Double(r.estimatedTotalRAMBytes) / (1024.0 * 1024.0 * 1024.0))
                 let hostGB = String(format: "%.1f GB", Double(r.hostRAMBytes) / (1024.0 * 1024.0 * 1024.0))
                 TerminalIO.writeOut("""

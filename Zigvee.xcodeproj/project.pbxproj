@@ -30,6 +30,7 @@
 		A10000140000000000000001 /* MusicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* MusicModels.swift */; };
 		A10000150000000000000001 /* ModelOptimizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000160000000000000001 /* ModelOptimizer.swift */; };
 		A10000160000000000000001 /* LocalRAG.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000170000000000000001 /* LocalRAG.swift */; };
+		A10000170000000000000001 /* AutoLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* AutoLoop.swift */; };
 		A10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		B10000020000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		B10000030000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -59,6 +60,7 @@
 		B10000330000000000000001 /* MusicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* MusicModels.swift */; };
 		B10000340000000000000001 /* ModelOptimizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000160000000000000001 /* ModelOptimizer.swift */; };
 		B10000350000000000000001 /* LocalRAG.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000170000000000000001 /* LocalRAG.swift */; };
+		B10000360000000000000001 /* AutoLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* AutoLoop.swift */; };
 		B10000250000000000000001 /* AceStepTokenizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000180000000000000001 /* AceStepTokenizer.swift */; };
 		B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000190000000000000001 /* AceStepMLXEngine.swift */; };
 		B10000270000000000000001 /* MusicStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* MusicStudio.swift */; };
@@ -104,6 +106,7 @@
 		C10000320000000000000001 /* MusicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* MusicModels.swift */; };
 		C10000330000000000000001 /* ModelOptimizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000160000000000000001 /* ModelOptimizer.swift */; };
 		C10000340000000000000001 /* LocalRAG.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000170000000000000001 /* LocalRAG.swift */; };
+		C10000360000000000000001 /* AutoLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* AutoLoop.swift */; };
 		C10000350000000000000001 /* ModelOptimizerWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000230000000000000001 /* ModelOptimizerWindowView.swift */; };
 		C10000980000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000990000000000000001 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -162,6 +165,7 @@
 		A20000150000000000000001 /* MusicModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicModels.swift; sourceTree = "<group>"; };
 		A20000160000000000000001 /* ModelOptimizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelOptimizer.swift; sourceTree = "<group>"; };
 		A20000170000000000000001 /* LocalRAG.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalRAG.swift; sourceTree = "<group>"; };
+		A20000180000000000000001 /* AutoLoop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoLoop.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* zigveeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = zigveeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000110000000000000001 /* CLIOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIOptionsTests.swift; sourceTree = "<group>"; };
 		B20000120000000000000001 /* ToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolsTests.swift; sourceTree = "<group>"; };
@@ -269,6 +273,7 @@
 				A20000150000000000000001 /* MusicModels.swift */,
 				A20000160000000000000001 /* ModelOptimizer.swift */,
 				A20000170000000000000001 /* LocalRAG.swift */,
+				A20000180000000000000001 /* AutoLoop.swift */,
 				A20000040000000000000001 /* LlamaServer.swift */,
 				A20000050000000000000001 /* ChatClient.swift */,
 			);
@@ -484,6 +489,7 @@
 				A10000140000000000000001 /* MusicModels.swift in Sources */,
 				A10000150000000000000001 /* ModelOptimizer.swift in Sources */,
 				A10000160000000000000001 /* LocalRAG.swift in Sources */,
+				A10000170000000000000001 /* AutoLoop.swift in Sources */,
 				A10000040000000000000001 /* LlamaServer.swift in Sources */,
 				A10000050000000000000001 /* ChatClient.swift in Sources */,
 			);
@@ -520,6 +526,7 @@
 				B10000330000000000000001 /* MusicModels.swift in Sources */,
 				B10000340000000000000001 /* ModelOptimizer.swift in Sources */,
 				B10000350000000000000001 /* LocalRAG.swift in Sources */,
+				B10000360000000000000001 /* AutoLoop.swift in Sources */,
 				B10000250000000000000001 /* AceStepTokenizer.swift in Sources */,
 				B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */,
 				B10000270000000000000001 /* MusicStudio.swift in Sources */,
@@ -565,6 +572,7 @@
 				C10000320000000000000001 /* MusicModels.swift in Sources */,
 				C10000330000000000000001 /* ModelOptimizer.swift in Sources */,
 				C10000340000000000000001 /* LocalRAG.swift in Sources */,
+				C10000360000000000000001 /* AutoLoop.swift in Sources */,
 				C10000350000000000000001 /* ModelOptimizerWindowView.swift in Sources */,
 				C10000140000000000000001 /* LlamaServer.swift in Sources */,
 				C10000150000000000000001 /* ChatClient.swift in Sources */,
