@@ -313,5 +313,22 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertFalse(ChatTemplateFamily.gemma.usesQwenThinkingPrefill)
     }
 
+    func testLocalAI_CLIAutoLoopFlagsParsing() throws {
+        // Test case 1
+        let args1 = ["zigvee", "--autoloop", "--overnight", "--hours", "4.5", "--max-iterations", "50", "--autoloop-branch", "autoloop/test"]
+        let options1 = try CLIOptions.parse(args1)
+        XCTAssertEqual(options1.autoloop, true)
+        XCTAssertEqual(options1.autoloopOvernight, true)
+        XCTAssertEqual(options1.autoloopHours, 4.5)
+        XCTAssertEqual(options1.autoloopMaxIterations, 50)
+        XCTAssertEqual(options1.autoloopBranch, "autoloop/test")
+
+        // Test case 2
+        let args2 = ["zigvee", "--autoloop-report", "--json"]
+        let options2 = try CLIOptions.parse(args2)
+        XCTAssertEqual(options2.showAutoloopReport, true)
+        XCTAssertEqual(options2.jsonOutput, true)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
