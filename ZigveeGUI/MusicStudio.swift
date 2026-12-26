@@ -700,14 +700,14 @@ final class MusicStudioViewModel: ObservableObject {
         let reqCopy = req
 
         generationTask = Task { [weak self] in
-            let progressCB: @Sendable (AceStepMusicProgress) -> Void = { prog in
-                Task { @MainActor [weak self] in
+            guard let self else { return }
+            let progressCB: @Sendable (AceStepMusicProgress) -> Void = { [weak self] prog in
+                Task { @MainActor in
                     self?.progressStage = prog.stage
                     self?.progressFraction = prog.fraction
                     self?.progressDetail = prog.detail
                 }
             }
-            guard let self else { return }
             do {
                 let res: AceStepMusicResult
                 switch chosenModel {
