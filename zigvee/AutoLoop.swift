@@ -31,7 +31,7 @@ enum AutoLoop {
     static let insertMarker = "    // AUTOLOOP_INSERT_TESTS_HERE"
     static let defaultModelFile = "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
     static let fallbackModelFile = "Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf"
-    static let maxInjectedLessons = 14
+    static let maxInjectedLessons = 16
 
     static let seedLessons: [String] = [
         "Always explicitly annotate Float arrays in Swift (`let xs: [Float] = [...]`) because decimal literals default to `[Double]`.",
@@ -876,8 +876,9 @@ enum AutoLoop {
             if !rule.isEmpty { rules.append(rule) }
         }
         if rules.count <= limit { return rules }
-        let head = Array(rules.prefix(5))
-        let tail = Array(rules.suffix(max(0, limit - 5)))
+        let headCount = min(seedLessons.count, limit)
+        let head = Array(rules.prefix(headCount))
+        let tail = Array(rules.suffix(max(0, limit - headCount)))
         return head + tail.filter { t in !head.contains(t) }
     }
 
@@ -917,6 +918,9 @@ enum AutoLoop {
     static func deriveLessonFromError(taskID: String, errorSummary: String) -> String? {
         let e = stripANSI(errorSummary).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !e.isEmpty else { return nil }
+        if e.contains("TemporaryDirectory") {
+            return "Swift Foundation has NO `TemporaryDirectory` type — use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)`."
+        }
         if e.contains("cannot convert value of type '[Double]' to expected argument type '[Float]'") {
             return "Declare Float arrays explicitly (`let a: [Float] = [...]`) before passing to Float-typed Zigvee APIs."
         }
