@@ -111,5 +111,22 @@ final class LocalAILoopTests: XCTestCase {
         }
     }
 
+    func testLocalAI_RAGCitationSummaryFormatting() throws {
+        // Test with an empty array
+        XCTAssertEqual(LocalRAG.formatCitationSummary([]), "")
+
+        // Test with two RAGSearchHit entries
+        let hit1 = RAGSearchHit(id: "1", docId: "doc1", sourceType: "source1", sourceId: "source1", title: "Title 1", path: "Path 1", snippet: "Snippet 1", content: "Content 1", score: 0.9, engine: "engine1")
+        let hit2 = RAGSearchHit(id: "2", docId: "doc2", sourceType: "source2", sourceId: "source2", title: "Title 2", path: "Path 2", snippet: "Snippet 2", content: "Content 2", score: 0.8, engine: "engine2")
+        let formattedString = LocalRAG.formatCitationSummary([hit1, hit2])
+        XCTAssertTrue(formattedString.contains("Sources:"))
+        XCTAssertTrue(formattedString.contains("[1]"))
+        XCTAssertTrue(formattedString.contains("[2]"))
+        XCTAssertTrue(formattedString.contains("Title 1"))
+        XCTAssertTrue(formattedString.contains("Path 1"))
+        XCTAssertTrue(formattedString.contains("Title 2"))
+        XCTAssertTrue(formattedString.contains("Path 2"))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
