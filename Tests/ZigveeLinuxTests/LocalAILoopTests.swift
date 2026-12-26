@@ -330,5 +330,27 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(options2.jsonOutput, true)
     }
 
+    func testLocalAI_RAGPromptContextBudget() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("test.db")
+        let db = try ZigveeDatabase(url: dbURL)
+
+        try db.upsertMemoryNote(topic: "ZigveeMetal", content: "note1.md")
+        try db.upsertMemoryNote(topic: "ZigveeMetal", content: "note2.md")
+
+        try LocalRAG.rebuildIndex(database: db, folders: [])
+
+        let promptContext1 = LocalRAG.buildPromptContext(query: "NonExistentTokenXYZ", database: db)
+        XCTAssertNil(promptContext1)
+
+        let promptContext2 = LocalRAG.buildPromptContext(query: "ZigveeMetal", database: db, limit: 5, maxChars: 1200)
+        XCTAssertNotNil(promptContext2)
+        XCTAssertTrue(promptContext2!.contains("Retrieved Local Knowledge"))
+        XCTAssertTrue(promptContext2!.contains("ZigveeMetal"))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
