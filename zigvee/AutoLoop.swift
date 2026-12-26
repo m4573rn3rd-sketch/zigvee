@@ -483,6 +483,226 @@ enum AutoLoop {
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
+        ),
+        // MARK: Wave 2 — CLI JSON Modes, Swift 6 Concurrency Polish, Studio Presets & Deep Regressions
+        AutoLoopTask(
+            id: "feat_cli_rag_search_json",
+            category: "feature",
+            mode: .searchReplace,
+            title: "Add `--json` output mode to `zigvee --rag-search`",
+            file: "zigvee/Zigvee.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "\"hits\": hits.map",
+            prompt: """
+            In `zigvee/Zigvee.swift`, add `--json` output support to the `if let ragQuery = options.ragSearchQuery` block.
+
+            Exact existing lines:
+                    if let ragQuery = options.ragSearchQuery {
+                        do {
+                            let db = try ZigveeDatabase.shared()
+                            let hits = LocalRAG.search(query: ragQuery, database: db, limit: 10)
+                            if hits.isEmpty {
+                                TerminalIO.writeOut("No matches found in zigvee.db for \\"\\(ragQuery)\\".\\n")
+                                return
+                            }
+
+            When `options.jsonOutput` is true, emit pretty-printed sorted-keys JSON via `TerminalIO.writeOut(str + "\\n")` with keys:
+            `"query": ragQuery`, `"count": hits.count`, and `"hits": hits.map { ["title": $0.title, "path": $0.path, "sourceType": $0.sourceType, "snippet": $0.snippet, "score": $0.score, "engine": $0.engine] }`, then `return`.
+            Keep the existing human-readable branch untouched when `options.jsonOutput` is false.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "feat_cli_list_models_json",
+            category: "feature",
+            mode: .searchReplace,
+            title: "Add `--json` output mode to `zigvee --list-models`",
+            file: "zigvee/Zigvee.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "\"modelsDir\": options.modelsDir.path",
+            prompt: """
+            In `zigvee/Zigvee.swift`, add `--json` output support to the `if options.listModels` block.
+
+            Exact existing lines:
+                    if options.listModels {
+                        let models = ModelStore.listGGUFModels(in: options.modelsDir)
+                        if models.isEmpty {
+                            TerminalIO.writeOut("No .gguf models found in \\(options.modelsDir.path)\\n")
+                            exitProcess(1)
+                        }
+
+            Before the `if models.isEmpty` check, if `options.jsonOutput` is true, build a JSON dictionary with:
+            `"modelsDir": options.modelsDir.path`, `"count": models.count`, and `"models"` as an array of dictionaries `["name": m.lastPathComponent, "path": m.path, "sizeBytes": (try? m.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0]`.
+            Write pretty-printed sorted-keys JSON with `TerminalIO.writeOut(str + "\\n")` and `return`.
+            Keep the existing non-JSON output completely intact.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "feat_fix_swift6_sendable_music_studio",
+            category: "polish",
+            mode: .searchReplace,
+            title: "Eliminate Swift 6 Sendable capture warning in MusicStudio.swift",
+            file: "ZigveeGUI/MusicStudio.swift",
+            preserveSearch: false,
+            requireXcode: true,
+            skipIfContains: "let progressCB: @Sendable (AceStepMusicProgress) -> Void = { [weak self] prog in",
+            prompt: """
+            In `ZigveeGUI/MusicStudio.swift`, eliminate the Swift 6 `SendableClosureCaptures` compiler warning on `progressCB`.
+
+            Exact existing lines:
+                    generationTask = Task { [weak self] in
+                        let progressCB: @Sendable (AceStepMusicProgress) -> Void = { prog in
+                            Task { @MainActor [weak self] in
+                                self?.progressStage = prog.stage
+                                self?.progressFraction = prog.fraction
+                                self?.progressDetail = prog.detail
+                            }
+                        }
+                        guard let self else { return }
+
+            Move `guard let self else { return }` BEFORE `let progressCB`, capture `[weak self]` directly on `progressCB` (`{ [weak self] prog in`), and remove `[weak self]` from the inner `Task { @MainActor in`.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "feat_fix_swift6_sendable_video_studio",
+            category: "polish",
+            mode: .searchReplace,
+            title: "Eliminate Swift 6 Sendable capture warning in VideoStudio.swift",
+            file: "ZigveeGUI/VideoStudio.swift",
+            preserveSearch: false,
+            requireXcode: true,
+            skipIfContains: "let progressCB: @Sendable (VideoGenerationProgress) -> Void = { [weak self] prog in",
+            prompt: """
+            In `ZigveeGUI/VideoStudio.swift`, eliminate the Swift 6 `SendableClosureCaptures` compiler warning on `progressCB`.
+
+            Exact existing lines:
+                    generationTask = Task { [weak self] in
+                        let progressCB: @Sendable (VideoGenerationProgress) -> Void = { prog in
+                            Task { @MainActor [weak self] in
+                                self?.progressStage = prog.stage
+                                self?.progressFraction = prog.fraction
+                                self?.progressDetail = prog.detail
+                            }
+                        }
+                        guard let self else { return }
+
+            Move `guard let self else { return }` BEFORE `let progressCB`, capture `[weak self]` directly on `progressCB` (`{ [weak self] prog in`), and remove `[weak self]` from the inner `Task { @MainActor in`.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "feat_music_studio_wave2_presets",
+            category: "feature",
+            mode: .searchReplace,
+            title: "Feature (macOS Music Studio): Add Lo-Fi Chillhop, Orchestral Trailer & Synthwave Outrun presets",
+            file: "ZigveeGUI/MusicStudio.swift",
+            preserveSearch: false,
+            requireXcode: true,
+            skipIfContains: "id: \"lofi-chillhop\"",
+            prompt: """
+            In `ZigveeGUI/MusicStudio.swift`, append three new `MusicGenrePreset` entries to `MusicStudioViewModel.presets`:
+            1. `id: "lofi-chillhop"`, `name: "Lo-Fi Chillhop"` (`bpm: 82`, `keyScale: "F Major"`, `vocalGender: "auto"`)
+            2. `id: "orchestral-trailer"`, `name: "Orchestral Trailer"` (`bpm: 110`, `keyScale: "D Minor"`, `vocalGender: "auto"`)
+            3. `id: "synthwave-outrun"`, `name: "Synthwave Outrun"` (`bpm: 118`, `keyScale: "A Minor"`, `vocalGender: "male"`)
+
+            Exact tail of `MusicStudioViewModel.presets`:
+                    MusicGenrePreset(
+                        id: "ambient-space",
+                        name: "Ambient Space",
+                        caption: "Spacey, atmospheric soundscapes with synths, ambient pads, and subtle drones, ideal for sci-fi and fantasy environments",
+                        bpm: 80,
+                        keyScale: "C Major",
+                        timeSignature: "4/4",
+                        vocalGender: "auto",
+                        sampleLyrics: "Whispers in the void, distant celestial bodies"
+                    )
+                ]
+
+            Keep `ambient-space` intact, add a trailing comma after it, and insert the 3 new `MusicGenrePreset` entries before the closing `]`. Never mention `"ACE"` in any title.
+
+            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_autoloop_strip_ansi_and_extractors",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: AutoLoop ANSI stripping, Swift block & SEARCH/REPLACE extractors",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_AutoLoopExtractorsAndANSI(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_AutoLoopExtractorsAndANSI() throws` for `LocalAILoopTests`.
+            Exact STATIC APIs on `enum AutoLoop`:
+            - `AutoLoop.stripANSI(_ text: String) -> String`
+            - `AutoLoop.extractSwiftBlock(_ text: String) -> String?`
+            - `AutoLoop.extractSearchReplace(_ text: String) -> (search: String, replace: String)?`
+            - `AutoLoop.numberLines(_ code: String) -> String`
+
+            Test:
+            1) `AutoLoop.stripANSI("\\u{001B}[32mPASS\\u{001B}[0m") == "PASS"`.
+            2) `AutoLoop.extractSwiftBlock("Here:\\n```swift\\nlet x = 1\\n```")` equals `"let x = 1"`.
+            3) `AutoLoop.extractSearchReplace("<<<SEARCH\\nold\\n===REPLACE\\nnew\\n>>>END")` returns `search == "old"` and `replace == "new"`.
+            4) `AutoLoop.numberLines("a\\nb")` contains `"1 | a"` and `"2 | b"`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_local_token_savings_math",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: ZigveeDatabase.localTokenSavingsSummary() local-only accounting",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_LocalTokenSavingsAccounting(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_LocalTokenSavingsAccounting() throws` for `LocalAILoopTests`.
+            Exact APIs:
+            - `let db = try ZigveeDatabase(url: dbURL)`
+            - `try db.insertTokenUsage(provider: String, model: String, promptTokens: Int, completionTokens: Int)`
+            - `let s = db.localTokenSavingsSummary()` -> tuple `(requests: Int, promptTokens: Int, completionTokens: Int, totalTokens: Int, estimatedUSDSaved: Double)`
+
+            Test in a unique temp directory (cleaned up with `defer`):
+            1) Insert one `"local-autoloop"` row (`promptTokens: 1_000_000`, `completionTokens: 100_000`) and one `"openai"` row (`promptTokens: 500_000`, `completionTokens: 500_000`).
+            2) Verify `s.requests == 1`, `s.promptTokens == 1_000_000`, `s.completionTokens == 100_000`, `s.totalTokens == 1_100_000`, and `XCTAssertEqual(s.estimatedUSDSaved, 4.5, accuracy: 0.001)`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
+        ),
+        AutoLoopTask(
+            id: "test_db_stats_table_counts_all_tables",
+            category: "test",
+            mode: .appendTest,
+            title: "Regression test: ZigveeDatabase.tableCounts() covers all 15 unified tables",
+            file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+            preserveSearch: false,
+            requireXcode: false,
+            skipIfContains: "func testLocalAI_DatabaseTableCountsCoverage(",
+            prompt: """
+            Write ONE Swift XCTest method named `func testLocalAI_DatabaseTableCountsCoverage() throws` for `LocalAILoopTests`.
+            Exact APIs:
+            - `let db = try ZigveeDatabase(url: dbURL)`
+            - `try db.setKV(namespace: "ns", key: "k", json: "1")`
+            - `try db.upsertMemoryNote(topic: "note.md", content: "hello")`
+            - `try db.upsertAutoLoopFeature(id: "f1", title: "Test", category: "feature", status: "proposed")`
+            - `let counts = db.tableCounts()` -> `[String: Int]`
+
+            Test in a unique temp directory (cleaned up with `defer`):
+            Verify `counts.count == 15`, `counts["kv_store"] == 1`, `counts["memory_notes"] == 1`, `counts["autoloop_features"] == 1`, and `counts["conversations"] == 0`.
+
+            Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+            """
         )
     ]
 

@@ -246,9 +246,67 @@ struct LocalAI {
             return
         }
 
+        if options.showDBStats {
+            do {
+                let db = try ZigveeDatabase.shared()
+                let counts = db.tableCounts()
+                let rag = db.ragStats()
+                let savings = db.localTokenSavingsSummary()
+                let attrs = try? FileManager.default.attributesOfItem(atPath: db.databaseURL.path)
+                let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                if options.jsonOutput {
+                    let payload: [String: Any] = [
+                        "path": db.databaseURL.path,
+                        "sizeBytes": sizeBytes,
+                        "tables": counts,
+                        "rag": [
+                            "documents": rag.documents,
+                            "chunks": rag.chunks,
+                            "fts5Available": rag.fts5Available
+                        ],
+                        "localTokenSavings": [
+                            "requests": savings.requests,
+                            "promptTokens": savings.promptTokens,
+                            "completionTokens": savings.completionTokens,
+                            "totalTokens": savings.totalTokens,
+                            "estimatedUSDSaved": Double(String(format: "%.4f", savings.estimatedUSDSaved)) ?? savings.estimatedUSDSaved
+                        ]
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+                       let str = String(data: data, encoding: .utf8) {
+                        TerminalIO.writeOut(str + "\n")
+                    }
+                } else {
+                    let sizeMB = Double(sizeBytes) / (1024.0 * 1024.0)
+                    TerminalIO.writeOut("Zigvee Unified SQLite Database (`zigvee.db`):\n")
+                    TerminalIO.writeOut(String(format: "  Path          : %@ (%.2f MB)\n", db.databaseURL.path, sizeMB))
+                    TerminalIO.writeOut("  FTS5 Local RAG: \(rag.documents) docs / \(rag.chunks) chunks (FTS5=\(rag.fts5Available))\n")
+                    TerminalIO.writeOut(String(format: "  Local Savings : %d tokens across %d runs (est. ~$%.2f saved)\n",
+                                               savings.totalTokens, savings.requests, savings.estimatedUSDSaved))
+                    TerminalIO.writeOut("  Table Row Counts:\n")
+                    for key in counts.keys.sorted() {
+                        TerminalIO.writeOut(String(format: "    %-20@ : %d\n", key, counts[key] ?? 0))
+                    }
+                }
+            } catch {
+                TerminalIO.writeErr("Database stats failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
         if options.showBenchmarkHistory {
             let db = try? ZigveeDatabase.shared()
             let list = db?.listModelBenchmarks(limit: 30) ?? []
+
+            if options.jsonOutput {
+                let json: [String: Any] = ["count": list.count, "benchmarks": list.map { $0.toJSON() }]
+                if let jsonData = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]),
+                   let jsonString = String(data: jsonData, encoding: .utf8) {
+                    TerminalIO.writeOut(jsonString + "\n")
+                }
+                return
+            }
             if list.isEmpty {
                 TerminalIO.writeOut("No benchmark runs recorded in zigvee.db yet. Run `zigvee --benchmark-model <path.gguf>`.\n")
                 return

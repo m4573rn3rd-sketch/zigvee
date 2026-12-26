@@ -57,5 +57,109 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(opt4.showBenchmarkHistory)
     }
 
+    func testLocalAI_QuantMathEdgeCases() throws {
+        // Test 1: Quantize and dequantize a block of 32 zeros using quantizeQ8_0
+        let zeros = [Float](repeating: 0, count: 32)
+        let quantizedZeros = GGMLQuantMath.quantizeQ8_0(zeros)
+        XCTAssertEqual(quantizedZeros.count, 34)
+        let dequantizedZeros = GGMLQuantMath.dequantizeQ8_0(quantizedZeros, count: 32)
+        XCTAssertTrue(dequantizedZeros.allSatisfy { $0.isZero })
+
+        // Test 2: Quantize and dequantize a tricky array with NaN, Inf, -Inf, and 1.0
+        let tricky: [Float] = [Float.nan, Float.infinity, -Float.infinity, 1.0]
+        let quantizedTricky = GGMLQuantMath.quantizeQ8_0(tricky)
+        let dequantizedTricky = GGMLQuantMath.dequantizeQ8_0(quantizedTricky, count: tricky.count)
+        XCTAssertTrue(dequantizedTricky.allSatisfy { $0.isFinite })
+
+        // Test 3: Round-trip quantizeF16 and dequantizeF16 with a small set of numbers
+        let nums: [Float] = [-1.5, -0.25, 0.0, 2.5]
+        let quantizedNums = GGMLQuantMath.quantizeF16(nums)
+        let dequantizedNums = GGMLQuantMath.dequantizeF16(quantizedNums, count: nums.count)
+        for (a, b) in zip(nums, dequantizedNums) {
+            XCTAssertEqual(a, b, accuracy: Float(0.01))
+        }
+
+        // Test 4: Prune magnitude with different ratios
+        var w: [Float] = [0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8]
+        let (zeroed0, _) = GGMLQuantMath.pruneMagnitude(&w, ratio: 0.0)
+        XCTAssertEqual(zeroed0, 0)
+        let (zeroed25, _) = GGMLQuantMath.pruneMagnitude(&w, ratio: 0.25)
+        XCTAssertTrue(zeroed25 >= 2)
+    }
+
+    func testLocalAI_DesktopValidationAndTags() throws {
+        // Test isValidConversationID
+        XCTAssertFalse(DesktopApp.isValidConversationID(""))
+        XCTAssertFalse(DesktopApp.isValidConversationID("../evil"))
+        XCTAssertFalse(DesktopApp.isValidConversationID("has space"))
+        XCTAssertFalse(DesktopApp.isValidConversationID(String(repeating: "a", count: 65)))
+        XCTAssertTrue(DesktopApp.isValidConversationID("chat-123-ABC"))
+
+        // Test normalizeTags
+        let normalizedTags = DesktopApp.normalizeTags([" #Swift ", "swift", "Zigvee#"])
+        XCTAssertEqual(normalizedTags, ["Swift", "Zigvee"])
+
+        // Test mcpEndpoints
+        if let endpoints = DesktopApp.mcpEndpoints(from: "http://127.0.0.1:8090/") {
+            XCTAssertEqual(endpoints.mcpURL.absoluteString, "http://127.0.0.1:8090/mcp")
+        } else {
+            XCTFail("Expected non-nil MCP endpoints")
+        }
+
+        if let _ = DesktopApp.mcpEndpoints(from: "ftp://evil") {
+            XCTFail("Expected nil MCP endpoints for invalid URL")
+        }
+    }
+
+    func testLocalAI_RAGCitationSummaryFormatting() throws {
+        // Test with an empty array
+        XCTAssertEqual(LocalRAG.formatCitationSummary([]), "")
+
+        // Test with two RAGSearchHit entries
+        let hit1 = RAGSearchHit(id: "1", docId: "doc1", sourceType: "source1", sourceId: "source1", title: "Title 1", path: "Path 1", snippet: "Snippet 1", content: "Content 1", score: 0.9, engine: "engine1")
+        let hit2 = RAGSearchHit(id: "2", docId: "doc2", sourceType: "source2", sourceId: "source2", title: "Title 2", path: "Path 2", snippet: "Snippet 2", content: "Content 2", score: 0.8, engine: "engine2")
+        let formattedString = LocalRAG.formatCitationSummary([hit1, hit2])
+        XCTAssertTrue(formattedString.contains("Sources:"))
+        XCTAssertTrue(formattedString.contains("[1]"))
+        XCTAssertTrue(formattedString.contains("[2]"))
+        XCTAssertTrue(formattedString.contains("Title 1"))
+        XCTAssertTrue(formattedString.contains("Path 1"))
+        XCTAssertTrue(formattedString.contains("Title 2"))
+        XCTAssertTrue(formattedString.contains("Path 2"))
+    }
+
+    func testLocalAI_MemoryStoreTopicsAndSecurity() throws {
+        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("zigvee-memory-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = MemoryStore(directory: tmpDir, databaseURL: tmpDir.appendingPathComponent("zigvee.db"))
+
+        // Test 1: Resolve file URL with invalid topic
+        XCTAssertThrowsError(try store.resolveFileURL(topic: "../etc/passwd"))
+        XCTAssertThrowsError(try store.resolveFileURL(topic: "a/b"))
+
+        // Test 2: Append entry with empty string
+        XCTAssertThrowsError(try store.appendEntry(topic: nil, entry: "   "))
+
+        // Test 3: Append 2 entries and verify operations
+        let entry1 = "This is a note about Swift."
+        let entry2 = "Another note about Swift."
+        _ = try store.appendEntry(topic: "Swift Notes", entry: entry1)
+        _ = try store.appendEntry(topic: "Swift Notes", entry: entry2)
+
+        let fileURL = try store.resolveFileURL(topic: "Swift Notes")
+        XCTAssertEqual(fileURL.lastPathComponent, "swift-notes.md")
+
+        let content = try store.read(topic: "Swift Notes")
+        XCTAssertTrue(content.contains(entry1))
+        XCTAssertTrue(content.contains(entry2))
+
+        let count = try store.forget(topic: "Swift Notes", matching: "Swift")
+        XCTAssertEqual(count, 2)
+
+        try store.deleteFile(topic: "Swift Notes")
+        XCTAssertTrue(store.listFiles().isEmpty)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
