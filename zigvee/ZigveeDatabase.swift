@@ -266,6 +266,19 @@ final class ZigveeDatabase: @unchecked Sendable {
         );
 
         CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc ON rag_chunks(doc_id);
+
+        CREATE TABLE IF NOT EXISTS autoloop_features (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL,
+            status TEXT NOT NULL,
+            commit_sha TEXT NOT NULL DEFAULT '',
+            target_file TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            rationale TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         """)
         // Enable SQLite FTS5 virtual table for instant BM25 full-text RAG search (graceful if unavailable)
         try? execRaw("""
@@ -1399,7 +1412,8 @@ final class ZigveeDatabase: @unchecked Sendable {
         let tables = [
             "kv_store", "api_keys", "mcp_servers", "memory_notes", "folders",
             "conversations", "media_items", "singer_profiles", "token_usage",
-            "tool_log", "mcp_tasks", "model_benchmarks", "rag_documents", "rag_chunks"
+            "tool_log", "mcp_tasks", "model_benchmarks", "rag_documents",
+            "rag_chunks", "autoloop_features"
         ]
         var counts: [String: Int] = [:]
         for table in tables {
@@ -1412,5 +1426,119 @@ final class ZigveeDatabase: @unchecked Sendable {
             }
         }
         return counts
+    }
+
+    // MARK: - AutoLoop Feature Tracker & Local Token Savings
+
+    func hasModelBenchmark(modelPath: String, ctxSize: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return false }
+        let sql = "SELECT 1 FROM model_benchmarks WHERE model_path = ? AND ctx_size = ? LIMIT 1"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, modelPath, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int(stmt, 2, Int32(ctxSize))
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
+    func upsertAutoLoopFeature(
+        id: String,
+        title: String,
+        category: String,
+        status: String,
+        commitSHA: String = "",
+        targetFile: String = "",
+        description: String = "",
+        rationale: String = ""
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let now = isoNow()
+        var existingCreated = now
+        var checkStmt: OpaquePointer?
+        if sqlite3_prepare_v2(handle, "SELECT created_at FROM autoloop_features WHERE id = ?", -1, &checkStmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(checkStmt) }
+            sqlite3_bind_text(checkStmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+            if sqlite3_step(checkStmt) == SQLITE_ROW {
+                let c = colString(checkStmt, 0)
+                if !c.isEmpty { existingCreated = c }
+            }
+        }
+        let sql = """
+        INSERT OR REPLACE INTO autoloop_features
+        (id, title, category, status, commit_sha, target_file, description, rationale, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, String(title.prefix(160)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, category, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, status, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, commitSHA, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 6, String(targetFile.prefix(200)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, String(description.prefix(600)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 8, String(rationale.prefix(400)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 9, existingCreated, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 10, now, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listAutoLoopFeatures(limit: Int = 100) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = """
+        SELECT id, title, category, status, commit_sha, target_file, description, rationale, created_at, updated_at
+        FROM autoloop_features ORDER BY updated_at DESC LIMIT ?
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "id": colString(stmt, 0),
+                "title": colString(stmt, 1),
+                "category": colString(stmt, 2),
+                "status": colString(stmt, 3),
+                "commitSHA": colString(stmt, 4),
+                "targetFile": colString(stmt, 5),
+                "description": colString(stmt, 6),
+                "rationale": colString(stmt, 7),
+                "createdAt": colString(stmt, 8),
+                "updatedAt": colString(stmt, 9)
+            ])
+        }
+        return out
+    }
+
+    /// Sums all `local*` rows in `token_usage` and estimates cloud API dollar savings ($3/1M in, $15/1M out).
+    func localTokenSavingsSummary() -> (requests: Int, promptTokens: Int, completionTokens: Int, totalTokens: Int, estimatedUSDSaved: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return (0, 0, 0, 0, 0) }
+        let sql = """
+        SELECT count(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0)
+        FROM token_usage WHERE provider LIKE 'local%'
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return (0, 0, 0, 0, 0) }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return (0, 0, 0, 0, 0) }
+        let reqs = Int(sqlite3_column_int64(stmt, 0))
+        let pTok = Int(sqlite3_column_int64(stmt, 1))
+        let cTok = Int(sqlite3_column_int64(stmt, 2))
+        let estUSD = (Double(pTok) / 1_000_000.0) * 3.0 + (Double(cTok) / 1_000_000.0) * 15.0
+        return (reqs, pTok, cTok, pTok + cTok, estUSD)
     }
 }

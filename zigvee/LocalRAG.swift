@@ -350,4 +350,15 @@ enum LocalRAG {
         }
         return lines.joined(separator: "\n\n")
     }
+
+    static func formatCitationSummary(_ hits: [RAGSearchHit]) -> String {
+        if hits.isEmpty {
+            return ""
+        }
+        var lines: [String] = []
+        for (i, hit) in hits.enumerated() {
+            lines.append("- [\(i + 1)] (\(hit.sourceType)) \(hit.title) — \(hit.path)")
+        }
+        return "Sources:\n" + lines.joined(separator: "\n")
+    }
 }

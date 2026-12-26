@@ -22,13 +22,13 @@ final class LinuxCoreTests: XCTestCase {
 
         let mediaOpts = try CLIOptions.parse([
             "zigvee", "--generate-music", "synthwave anthem", "--duration", "30",
-            "--audio-format", "mp3", "--mcp-url", "http://192.168.1.205:8090",
+            "--audio-format", "mp3", "--mcp-url", "http://127.0.0.1:8090",
             "--out", "~/Downloads/song.mp3"
         ])
         XCTAssertEqual(mediaOpts.generateMusicPrompt, "synthwave anthem")
         XCTAssertEqual(mediaOpts.mediaDuration, 30)
         XCTAssertEqual(mediaOpts.audioFormat, "mp3")
-        XCTAssertEqual(mediaOpts.mcpClientURL?.absoluteString, "http://192.168.1.205:8090")
+        XCTAssertEqual(mediaOpts.mcpClientURL?.absoluteString, "http://127.0.0.1:8090")
         XCTAssertTrue(mediaOpts.outputPath?.path.hasSuffix("Downloads/song.mp3") == true)
     }
 
@@ -772,8 +772,8 @@ final class LinuxCoreTests: XCTestCase {
             try db.upsertAPIKey(provider: "gemini", apiKey: "gem-secret", selectedModel: "gemini-2.5-flash")
             XCTAssertEqual(db.getAPIKey(provider: "gemini")?.apiKey, "gem-secret")
 
-            try db.upsertMCPServer(id: "srv-1", name: "Parvus", url: "http://192.168.1.205:8090/mcp", apiKey: "k1", modelName: "qwen", enabled: true)
-            XCTAssertEqual(db.listMCPServers().first?["name"] as? String, "Parvus")
+            try db.upsertMCPServer(id: "srv-1", name: "Local MCP", url: "http://127.0.0.1:8090/mcp", apiKey: "k1", modelName: "qwen", enabled: true)
+            XCTAssertEqual(db.listMCPServers().first?["name"] as? String, "Local MCP")
 
             try db.upsertMemoryNote(topic: "MEMORY.md", content: "# Zigvee Memory\n\n- Likes Swift\n")
             XCTAssertTrue(db.getMemoryNote(topic: "MEMORY.md")?.content.contains("Likes Swift") == true)
@@ -918,6 +918,45 @@ final class LinuxCoreTests: XCTestCase {
 
         let (toolRes, _) = LocalTools.execute(name: "search_knowledge", args: ["query": "BM25 offline retrieval"], memoryStore: memStore)
         XCTAssertTrue(toolRes.contains("architecture.md"))
+        db.close()
+    }
+
+    func testSwiftAutoLoopDatabaseFeatureTrackerSavingsAndGuardrails() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-autoloop-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // 1. CLI flags parse cleanly
+        let opts = try CLIOptions.parse(["zigvee", "--autoloop", "--overnight", "--hours", "8", "--max-iterations", "25", "--autoloop-branch", "autoloop/test"])
+        XCTAssertTrue(opts.autoloop)
+        XCTAssertTrue(opts.autoloopOvernight)
+        XCTAssertEqual(opts.autoloopHours, 8.0, accuracy: 0.001)
+        XCTAssertEqual(opts.autoloopMaxIterations, 25)
+        XCTAssertEqual(opts.autoloopBranch, "autoloop/test")
+
+        // 2. autoloop_features + localTokenSavingsSummary + Episodic Swift Memory in zigvee.db
+        let db = try ZigveeDatabase(url: tmp.appendingPathComponent("zigvee.db"))
+        try db.upsertAutoLoopFeature(id: "idea_1", title: "Fast Search", category: "feature", status: "proposed", targetFile: "zigvee/LocalRAG.swift")
+        XCTAssertEqual(db.listAutoLoopFeatures().first?["title"] as? String, "Fast Search")
+
+        try db.insertTokenUsage(provider: "local-autoloop", model: "qwen", promptTokens: 100_000, completionTokens: 20_000)
+        let savings = db.localTokenSavingsSummary()
+        XCTAssertEqual(savings.requests, 1)
+        XCTAssertEqual(savings.totalTokens, 120_000)
+        XCTAssertEqual(savings.estimatedUSDSaved, 0.60, accuracy: 0.01)
+
+        AutoLoop.ensureSeedLessons(database: db)
+        XCTAssertGreaterThanOrEqual(AutoLoop.loadLessons(database: db).count, 5)
+        let derived = try XCTUnwrap(AutoLoop.deriveLessonFromError(taskID: "t1", errorSummary: "cannot convert value of type '[Double]' to expected argument type '[Float]'"))
+        XCTAssertTrue(derived.contains("[Float]"))
+
+        // 3. preserve_search anti-deletion guardrail rejects accidental line drops
+        let sampleURL = tmp.appendingPathComponent("sample.swift")
+        try "lineA\nlineB\n".write(to: sampleURL, atomically: true, encoding: .utf8)
+        let blocked = AutoLoop.applySearchReplace(fileURL: sampleURL, search: "lineA\nlineB", replace: "lineA\nlineC", preserveSearch: true)
+        XCTAssertFalse(blocked.ok)
+        let allowed = AutoLoop.applySearchReplace(fileURL: sampleURL, search: "lineA\nlineB", replace: "lineA\nlineB\nlineC", preserveSearch: true)
+        XCTAssertTrue(allowed.ok)
         db.close()
     }
 }
