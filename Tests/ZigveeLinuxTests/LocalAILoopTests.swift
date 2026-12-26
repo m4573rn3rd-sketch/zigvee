@@ -352,5 +352,27 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(promptContext2!.contains("ZigveeMetal"))
     }
 
+    func testLocalAI_QwenFormatterEdgeCases() throws {
+        // Test case 1
+        let plain = QwenChatFormatter.extractToolCalls(from: "Hello Zigvee!")
+        XCTAssertEqual(plain.visibleText, "Hello Zigvee!")
+        XCTAssertTrue(plain.toolCalls.isEmpty)
+
+        // Test case 2
+        let openTag = "<" + "tool_call>"
+        let closeTag = "</" + "tool_call>"
+
+        // Test case 3
+        let trunc = QwenChatFormatter.extractToolCalls(from: openTag + "<function=read_file>")
+        XCTAssertTrue(trunc.toolCalls.isEmpty)
+        XCTAssertFalse(trunc.visibleText.contains(openTag))
+
+        // Test case 4
+        let valid = QwenChatFormatter.extractToolCalls(from: openTag + "\n<function=list_dir>\n<parameter=path>.</parameter>\n</function>\n" + closeTag)
+        XCTAssertEqual(valid.toolCalls.count, 1)
+        XCTAssertEqual(valid.toolCalls[0].name, "list_dir")
+        XCTAssertTrue(valid.toolCalls[0].arguments.contains("."))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
