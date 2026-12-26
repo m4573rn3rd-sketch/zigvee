@@ -37,7 +37,10 @@ enum AutoLoop {
         "`XCTAssertEqual(_:_:accuracy:)` works only on scalar `Float`/`Double`, NOT arrays — compare elements inside `for (a, b) in zip(xs, ys)`.",
         "In `<<<SEARCH` / `===REPLACE` edits, KEEP all existing lines unless explicitly asked to replace them — never drop existing CLI flags or options.",
         "Place new methods AFTER the previous method's closing `}` at class/enum scope, never nested inside a loop or `if` block.",
-        "Never delete local variables (like `let tStart = Date()`) that downstream lines reference, and call `static` methods on the type (`DesktopApp.isValidConversationID(...)`, `GGUFInspector.inspect(...)`), never on an instance."
+        "Never delete local variables (like `let tStart = Date()`) that downstream lines reference, and call `static` methods on the type (`DesktopApp.isValidConversationID(...)`, `GGUFInspector.inspect(...)`), never on an instance.",
+        "Swift Foundation has NO `TemporaryDirectory` type — always create temp folders with `let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString); try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: tmp) }`.",
+        "`MusicGenrePreset` requires ALL 8 arguments in exact order: `id`, `name`, `caption`, `bpm`, `keyScale`, `timeSignature`, `vocalGender`, `sampleLyrics`.",
+        "When editing a Swift closure or `Task` block with `<<<SEARCH`/`===REPLACE`, keep every opening `{` and closing `}` balanced — never add or drop a `}`."
     ]
 
     static let forbiddenPatterns: [String] = [
@@ -244,7 +247,7 @@ enum AutoLoop {
             file: "README.md",
             preserveSearch: true,
             requireXcode: false,
-            skipIfContains: "AI Model Optimizer & SQLite FTS5 Local RAG",
+            skipIfContains: "Unified Cross-Platform SQLite Database",
             prompt: """
             Add two concise feature bullets to the `## Features` section of `README.md` covering:
             1. **Unified Cross-Platform SQLite Database (`zigvee.db`)** — Stores chats, folders, tags, API keys, MCP servers, Markdown memory, media studio indexes, token usage & local savings, benchmarks, and MCP task history across macOS, Windows, Linux, CLI, and MCP Server with automatic legacy migration.
@@ -1465,9 +1468,15 @@ enum AutoLoop {
                         break
                     } else {
                         let cleanTail = stripANSI(testRes.output)
-                        let errLines = cleanTail.components(separatedBy: .newlines).filter {
-                            $0.contains("error:") || $0.contains("failed") || $0.contains("XCTAssert")
-                        }.suffix(14)
+                        let rawErrLines = cleanTail.components(separatedBy: .newlines).filter { line in
+                            let lower = line.lowercased()
+                            guard line.contains("error:") || lower.contains("xctassert") || lower.contains("test case '") && lower.contains("failed") else { return false }
+                            return !line.contains("SwiftCompile normal") && !line.contains("SwiftDriver") && !line.contains("Command SwiftCompile")
+                        }
+                        let errLines = (rawErrLines.isEmpty
+                            ? cleanTail.components(separatedBy: .newlines).filter { $0.contains("error:") || $0.contains("failed") || $0.contains("XCTAssert") }
+                            : rawErrLines
+                        ).suffix(14)
                         let errSummary = errLines.isEmpty ? String(cleanTail.suffix(900)) : errLines.joined(separator: "\n")
                         lastErrorForLesson = errSummary
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Build/test failed on attempt \(attempt):\n\(errSummary)"))\n")
