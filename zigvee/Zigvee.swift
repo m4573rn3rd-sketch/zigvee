@@ -350,6 +350,22 @@ struct LocalAI {
 
         if options.listModels {
             let models = ModelStore.listGGUFModels(in: options.modelsDir)
+            if options.jsonOutput {
+                var jsonDict: [String: Any] = [:]
+                jsonDict["modelsDir"] = options.modelsDir.path
+                jsonDict["count"] = models.count
+                jsonDict["models"] = models.map { m in
+                    [
+                        "name": m.lastPathComponent,
+                        "path": m.path,
+                        "sizeBytes": (try? m.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    ]
+                }
+                let jsonData = try! JSONSerialization.data(withJSONObject: jsonDict, options: .prettyPrinted)
+                let str = String(data: jsonData, encoding: .utf8)!
+                TerminalIO.writeOut(str + "\n")
+                return
+            }
             if models.isEmpty {
                 TerminalIO.writeOut("No .gguf models found in \(options.modelsDir.path)\n")
                 exitProcess(1)
