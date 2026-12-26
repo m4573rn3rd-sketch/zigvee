@@ -272,5 +272,27 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(s.estimatedUSDSaved, 4.5, accuracy: 0.001)
     }
 
+    func testLocalAI_DatabaseTableCountsCoverage() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("test.db")
+        let db = try ZigveeDatabase(url: dbURL)
+
+        try db.setKV(namespace: "ns", key: "k", json: "1")
+        try db.upsertMemoryNote(topic: "note.md", content: "hello")
+        try db.upsertAutoLoopFeature(id: "f1", title: "Test", category: "feature", status: "proposed")
+
+        let counts = db.tableCounts()
+
+        XCTAssertEqual(counts.count, 16)
+        XCTAssertEqual(counts["kv_store"], 1)
+        XCTAssertEqual(counts["memory_notes"], 1)
+        XCTAssertEqual(counts["autoloop_features"], 1)
+        XCTAssertEqual(counts["autoloop_errors"], 0)
+        XCTAssertEqual(counts["conversations"], 0)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
