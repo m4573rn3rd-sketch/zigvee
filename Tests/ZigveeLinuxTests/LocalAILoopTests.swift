@@ -390,5 +390,28 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(BuiltInWebServer.mimeType(for: jsonURL).contains("application/json"))
     }
 
+    func testLocalAI_AutoLoopErrorLoggingDB() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("test.db")
+        let db = try ZigveeDatabase(url: dbURL)
+
+        try db.insertAutoLoopError(taskID: "task_a", taskTitle: "Task A", targetFile: "file1.swift", attempt: 1, stage: "swift_test", model: "model1", errorSummary: "Summary1", errorDetail: "Detail1", candidateSnippet: "Snippet1")
+        try db.insertAutoLoopError(taskID: "task_a", taskTitle: "Task A", targetFile: "file2.swift", attempt: 2, stage: "swift_test", model: "model2", errorSummary: "Summary2", errorDetail: "Detail2", candidateSnippet: "Snippet2")
+        try db.insertAutoLoopError(taskID: "task_b", taskTitle: "Task B", targetFile: "file3.swift", attempt: 1, stage: "apply", model: "model3", errorSummary: "Summary3", errorDetail: "Detail3", candidateSnippet: "Snippet3")
+
+        let errors = db.listAutoLoopErrors(limit: 10, taskID: nil)
+        XCTAssertEqual(errors.count, 3)
+
+        let errorsForTaskA = db.listAutoLoopErrors(limit: 10, taskID: "task_a")
+        XCTAssertEqual(errorsForTaskA.count, 2)
+
+        let errorCountsByStage = db.autoLoopErrorCountsByStage()
+        XCTAssertEqual(errorCountsByStage["swift_test"], 2)
+        XCTAssertEqual(errorCountsByStage["apply"], 1)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
