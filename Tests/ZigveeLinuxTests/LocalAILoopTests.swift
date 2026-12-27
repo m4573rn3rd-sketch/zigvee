@@ -374,5 +374,21 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(valid.toolCalls[0].arguments.contains("."))
     }
 
+    func testLocalAI_WebServerMimeTypes() throws {
+        let htmlURL = URL(fileURLWithPath: "/a/index.html")
+        let cssURL = URL(fileURLWithPath: "/a/app.css")
+        let jsURL = URL(fileURLWithPath: "/a/app.js")
+        let svgURL = URL(fileURLWithPath: "/a/logo.svg")
+        let dmgURL = URL(fileURLWithPath: "/a/Zigvee.dmg")
+        let jsonURL = URL(fileURLWithPath: "/a/data.json")
+
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: htmlURL).components(separatedBy: ";")[0], "text/html")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: cssURL).components(separatedBy: ";")[0], "text/css")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: jsURL).components(separatedBy: ";")[0], "application/javascript")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: svgURL), "image/svg+xml")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: dmgURL), "application/x-apple-diskimage")
+        XCTAssertTrue(BuiltInWebServer.mimeType(for: jsonURL).contains("application/json"))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
