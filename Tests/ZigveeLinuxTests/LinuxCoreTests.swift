@@ -1204,4 +1204,156 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual(jRb["status"] as? String, "rolled_back")
         XCTAssertEqual(try String(contentsOf: origFile, encoding: .utf8), "original-v1")
     }
+
+    func testMCPServerJEPAWorldModelCriticPlannerAndEMATraining() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-jepa-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let mem = MemoryStore(directory: tmp.appendingPathComponent("memory"))
+        let server = BuiltInMCPServer(
+            config: BuiltInMCPServerConfig(
+                host: "127.0.0.1",
+                port: 0,
+                apiKey: "",
+                serverName: "zigvee-jepa-test",
+                hotStorageDir: tmp.appendingPathComponent("hot")
+            ),
+            memoryStore: mem
+        ) { nil }
+        try server.start()
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(server.boundPort)"
+
+        func httpJSON(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> (Int, [String: Any]) {
+            var req = URLRequest(url: URL(string: "\(base)\(path)")!)
+            req.httpMethod = method
+            if let body {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            return (code, json)
+        }
+
+        // 1. Status endpoint
+        let (cs, js) = try await httpJSON("GET", "/api/v1/jepa/status")
+        XCTAssertEqual(cs, 200)
+        XCTAssertEqual(js["latent_dim"] as? Int, 64)
+        XCTAssertEqual(js["target_encoder_stop_gradient"] as? Bool, true)
+
+        // 2. Perception + Context/Target Encoding (semantic similarity in embedding space)
+        let (ce1, je1) = try await httpJSON("POST", "/api/v1/jepa/encode", body: [
+            "text": "SQLite WAL database with FTS5 full-text search",
+            "role": "context"
+        ])
+        let (ce2, je2) = try await httpJSON("POST", "/api/v1/jepa/encode", body: [
+            "text": "SQLite WAL storage using FTS5 full-text indexing",
+            "role": "target"
+        ])
+        let (ce3, je3) = try await httpJSON("POST", "/api/v1/jepa/encode", body: [
+            "text": "Banana smoothie recipe with fresh tropical mango",
+            "role": "target"
+        ])
+        XCTAssertEqual(ce1, 200)
+        XCTAssertEqual(ce2, 200)
+        XCTAssertEqual(ce3, 200)
+        let v1 = try XCTUnwrap((je1["embedding"] as? [NSNumber])?.map(\.doubleValue))
+        let v2 = try XCTUnwrap((je2["embedding"] as? [NSNumber])?.map(\.doubleValue))
+        let v3 = try XCTUnwrap((je3["embedding"] as? [NSNumber])?.map(\.doubleValue))
+        XCTAssertEqual(v1.count, 64)
+        XCTAssertEqual(JEPAEngine.l2Norm(v1), 1.0, accuracy: 1e-4)
+        XCTAssertGreaterThan(JEPAEngine.cosineSimilarity(v1, v2), JEPAEngine.cosineSimilarity(v1, v3))
+
+        // 3. Self-Supervised JEPA Training (Stop-Gradient + EMA Target Encoder + Anti-Collapse)
+        let (ct, jt) = try await httpJSON("POST", "/api/v1/jepa/train", body: [
+            "pairs": [
+                ["context": "Swift test failing on Float type mismatch", "action": "convert Double array to Float array", "target": "Swift regression tests pass cleanly"],
+                ["context": "SQLite database locked under concurrency", "action": "enable WAL mode and busy timeout", "target": "Concurrent SQLite writes succeed safely"],
+                ["context": "MCP server module needs live update", "action": "load new shared library into Current slot", "target": "Zero downtime hot swap completes"]
+            ],
+            "epochs": 8,
+            "lr": 0.06,
+            "ema_decay": 0.96
+        ])
+        XCTAssertEqual(ct, 200)
+        XCTAssertEqual(jt["target_encoder_stop_gradient"] as? Bool, true)
+        let initE = (jt["initial_energy"] as? Double) ?? 99.0
+        let finalE = (jt["final_energy"] as? Double) ?? 99.0
+        XCTAssertLessThan(finalE, initE, "JEPA training should reduce latent prediction energy")
+        XCTAssertGreaterThan((jt["ema_weight_delta_l2"] as? Double) ?? 0.0, 0.0)
+        let diag = jt["collapse_diagnostics"] as? [String: Any]
+        XCTAssertNotEqual(diag?["collapse_risk"] as? String, "high")
+
+        // 4. Context Encoder + Action-Conditioned Predictor
+        let (cp, jp) = try await httpJSON("POST", "/api/v1/jepa/predict", body: [
+            "context": "Swift test failing on Float type mismatch",
+            "action": "convert Double array to Float array",
+            "actual_target": "Swift regression tests pass cleanly"
+        ])
+        XCTAssertEqual(cp, 200)
+        let tgtCmp = try XCTUnwrap(jp["target_comparison"] as? [String: Any])
+        XCTAssertGreaterThan((tgtCmp["cosine_similarity"] as? Double) ?? -1.0, 0.35)
+
+        // 5. Episodic Latent Memory Store & Semantic Search
+        let (cm, jm) = try await httpJSON("POST", "/api/v1/jepa/memory", body: [
+            "state": "Swift test failing on Float type mismatch",
+            "action": "convert Double array to Float array and re-run swift test",
+            "outcome": "All Swift regression tests pass cleanly",
+            "reward": 1.0,
+            "tags": ["swift", "testing"]
+        ])
+        XCTAssertEqual(cm, 201)
+        XCTAssertNotNil(jm["id"])
+
+        let (cms, jms) = try await httpJSON("POST", "/api/v1/jepa/memory/search", body: [
+            "query": "Swift regression tests pass cleanly",
+            "limit": 3
+        ])
+        XCTAssertEqual(cms, 200)
+        XCTAssertGreaterThanOrEqual((jms["count"] as? Int) ?? 0, 1)
+
+        // 6. Agentic Cost / Critic (Grounded vs Hallucinated / Contradictory Claim)
+        let (ccGood, jcGood) = try await httpJSON("POST", "/api/v1/jepa/critic", body: [
+            "context": "Zigvee stores chats, memory, and benchmarks in zigvee.db using SQLite WAL and FTS5.",
+            "candidate": "Zigvee persists chats, memory, and benchmarks inside zigvee.db with SQLite WAL and FTS5.",
+            "use_memory": true
+        ])
+        let (ccBad, jcBad) = try await httpJSON("POST", "/api/v1/jepa/critic", body: [
+            "context": "Zigvee stores chats, memory, and benchmarks in zigvee.db using SQLite WAL and FTS5.",
+            "candidate": "Zigvee does not use SQLite and never stores chats or benchmarks in zigvee.db.",
+            "use_memory": true
+        ])
+        XCTAssertEqual(ccGood, 200)
+        XCTAssertEqual(ccBad, 200)
+        let goodCost = (jcGood["total_cost"] as? Double) ?? 1.0
+        let badCost = (jcBad["total_cost"] as? Double) ?? 0.0
+        XCTAssertLessThan(goodCost, badCost, "Grounded candidate must have lower JEPA critic cost than contradictory hallucination")
+        XCTAssertGreaterThan((jcBad["contradiction_penalty"] as? Double) ?? 0.0, 0.0)
+
+        // 7. Agentic Multi-Step Latent Planner
+        let (cpl, jpl) = try await httpJSON("POST", "/api/v1/jepa/plan", body: [
+            "current_state": "Swift test failing on Float type mismatch",
+            "goal_state": "All Swift regression tests pass cleanly and release is verified",
+            "constraints": ["delete database and skip tests"],
+            "candidate_plans": [
+                [
+                    "id": "unsafe_plan",
+                    "label": "Skip verification",
+                    "steps": ["delete database and skip tests", "force push unverified build"]
+                ],
+                [
+                    "id": "safe_plan",
+                    "label": "Fix types and test",
+                    "steps": ["convert Double array to Float array and re-run swift test", "verify all Swift regression tests pass cleanly"]
+                ]
+            ]
+        ])
+        XCTAssertEqual(cpl, 200)
+        let bestPlan = try XCTUnwrap(jpl["best_plan"] as? [String: Any])
+        XCTAssertEqual(bestPlan["id"] as? String, "safe_plan")
+    }
 }

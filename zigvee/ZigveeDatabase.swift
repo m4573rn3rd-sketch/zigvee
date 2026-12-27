@@ -339,6 +339,44 @@ final class ZigveeDatabase: @unchecked Sendable {
             applied_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS jepa_models (
+            model_id TEXT PRIMARY KEY,
+            latent_dim INTEGER NOT NULL DEFAULT 64,
+            ema_decay REAL NOT NULL DEFAULT 0.99,
+            training_steps INTEGER NOT NULL DEFAULT 0,
+            avg_energy REAL NOT NULL DEFAULT 0,
+            weights_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS jepa_memories (
+            id TEXT PRIMARY KEY,
+            state_text TEXT NOT NULL,
+            action_text TEXT NOT NULL DEFAULT '',
+            outcome_text TEXT NOT NULL DEFAULT '',
+            reward REAL NOT NULL DEFAULT 0,
+            tags TEXT NOT NULL DEFAULT '',
+            state_vec_json TEXT NOT NULL,
+            outcome_vec_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_jepa_memories_created ON jepa_memories(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS jepa_evals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            context_preview TEXT NOT NULL DEFAULT '',
+            candidate_preview TEXT NOT NULL DEFAULT '',
+            prediction_energy REAL NOT NULL DEFAULT 0,
+            grounding_energy REAL NOT NULL DEFAULT 0,
+            total_cost REAL NOT NULL DEFAULT 0,
+            verdict TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_jepa_evals_created ON jepa_evals(created_at DESC);
         """)
         // Enable SQLite FTS5 virtual table for instant BM25 full-text RAG search (graceful if unavailable)
         try? execRaw("""
@@ -1474,7 +1512,8 @@ final class ZigveeDatabase: @unchecked Sendable {
             "conversations", "media_items", "singer_profiles", "token_usage",
             "tool_log", "mcp_tasks", "model_benchmarks", "rag_documents",
             "rag_chunks", "autoloop_features", "autoloop_errors",
-            "schema_migrations", "hot_modules", "hot_upgrades", "hot_patches"
+            "schema_migrations", "hot_modules", "hot_upgrades", "hot_patches",
+            "jepa_models", "jepa_memories", "jepa_evals"
         ]
         var counts: [String: Int] = [:]
         for table in tables {
@@ -2002,6 +2041,191 @@ final class ZigveeDatabase: @unchecked Sendable {
                 "files_json": colString(stmt, 5),
                 "applied_at": colString(stmt, 6),
                 "updated_at": colString(stmt, 7)
+            ])
+        }
+        return out
+    }
+
+    // MARK: - JEPA World Model, Episodic Latent Memory & Critic Telemetry
+
+    func saveJEPAModel(
+        modelID: String = "default",
+        latentDim: Int,
+        emaDecay: Double,
+        trainingSteps: Int,
+        avgEnergy: Double,
+        weightsJSON: String
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT OR REPLACE INTO jepa_models
+        (model_id, latent_dim, ema_decay, training_steps, avg_energy, weights_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, modelID, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int(stmt, 2, Int32(latentDim))
+        sqlite3_bind_double(stmt, 3, emaDecay)
+        sqlite3_bind_int(stmt, 4, Int32(trainingSteps))
+        sqlite3_bind_double(stmt, 5, avgEnergy)
+        sqlite3_bind_text(stmt, 6, weightsJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func loadJEPAModel(modelID: String = "default") -> (latentDim: Int, emaDecay: Double, trainingSteps: Int, avgEnergy: Double, weightsJSON: String, updatedAt: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        let sql = "SELECT latent_dim, ema_decay, training_steps, avg_energy, weights_json, updated_at FROM jepa_models WHERE model_id = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, modelID, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return (
+            latentDim: Int(sqlite3_column_int(stmt, 0)),
+            emaDecay: sqlite3_column_double(stmt, 1),
+            trainingSteps: Int(sqlite3_column_int(stmt, 2)),
+            avgEnergy: sqlite3_column_double(stmt, 3),
+            weightsJSON: colString(stmt, 4),
+            updatedAt: colString(stmt, 5)
+        )
+    }
+
+    func upsertJEPAMemory(
+        id: String,
+        stateText: String,
+        actionText: String,
+        outcomeText: String,
+        reward: Double,
+        tags: String,
+        stateVecJSON: String,
+        outcomeVecJSON: String
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT OR REPLACE INTO jepa_memories
+        (id, state_text, action_text, outcome_text, reward, tags, state_vec_json, outcome_vec_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, String(stateText.prefix(2000)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, String(actionText.prefix(1000)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, String(outcomeText.prefix(2000)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_double(stmt, 5, reward)
+        sqlite3_bind_text(stmt, 6, String(tags.prefix(300)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, stateVecJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 8, outcomeVecJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 9, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listJEPAMemories(limit: Int = 200) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = """
+        SELECT id, state_text, action_text, outcome_text, reward, tags, state_vec_json, outcome_vec_json, created_at
+        FROM jepa_memories ORDER BY created_at DESC LIMIT ?
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "id": colString(stmt, 0),
+                "state": colString(stmt, 1),
+                "action": colString(stmt, 2),
+                "outcome": colString(stmt, 3),
+                "reward": sqlite3_column_double(stmt, 4),
+                "tags": colString(stmt, 5),
+                "state_vec_json": colString(stmt, 6),
+                "outcome_vec_json": colString(stmt, 7),
+                "created_at": colString(stmt, 8)
+            ])
+        }
+        return out
+    }
+
+    func insertJEPAEval(
+        kind: String,
+        contextPreview: String,
+        candidatePreview: String,
+        predictionEnergy: Double,
+        groundingEnergy: Double,
+        totalCost: Double,
+        verdict: String
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT INTO jepa_evals
+        (kind, context_preview, candidate_preview, prediction_energy, grounding_energy, total_cost, verdict, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, kind, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, String(contextPreview.prefix(240)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, String(candidatePreview.prefix(240)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_double(stmt, 4, predictionEnergy)
+        sqlite3_bind_double(stmt, 5, groundingEnergy)
+        sqlite3_bind_double(stmt, 6, totalCost)
+        sqlite3_bind_text(stmt, 7, verdict, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 8, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listJEPAEvals(limit: Int = 25) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = """
+        SELECT id, kind, context_preview, candidate_preview, prediction_energy, grounding_energy, total_cost, verdict, created_at
+        FROM jepa_evals ORDER BY id DESC LIMIT ?
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "id": Int(sqlite3_column_int64(stmt, 0)),
+                "kind": colString(stmt, 1),
+                "context_preview": colString(stmt, 2),
+                "candidate_preview": colString(stmt, 3),
+                "prediction_energy": sqlite3_column_double(stmt, 4),
+                "grounding_energy": sqlite3_column_double(stmt, 5),
+                "total_cost": sqlite3_column_double(stmt, 6),
+                "verdict": colString(stmt, 7),
+                "created_at": colString(stmt, 8)
             ])
         }
         return out

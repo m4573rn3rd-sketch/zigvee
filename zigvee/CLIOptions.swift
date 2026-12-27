@@ -42,6 +42,10 @@ struct CLIOptions: Equatable {
     var hotStorageDir: URL? = nil
     var patchApplyPath: URL? = nil
     var runSanityCheck: Bool = false
+    var showJEPAStatus: Bool = false
+    var jepaCriticCandidate: String? = nil
+    var jepaContextText: String? = nil
+    var jepaTrainPath: URL? = nil
     var imageModelPath: URL? = nil
     var imageModelsDir: URL? = nil
     var musicEngineDir: URL? = nil
@@ -185,6 +189,14 @@ struct CLIOptions: Equatable {
                 opts.patchApplyPath = expandPath(try requireValue(arg))
             case "--sanity-check":
                 opts.runSanityCheck = true
+            case "--jepa-status":
+                opts.showJEPAStatus = true
+            case "--jepa-critic":
+                opts.jepaCriticCandidate = try requireValue(arg)
+            case "--jepa-context":
+                opts.jepaContextText = try requireValue(arg)
+            case "--jepa-train":
+                opts.jepaTrainPath = expandPath(try requireValue(arg))
             case "--image-model":
                 opts.imageModelPath = expandPath(try requireValue(arg))
             case "--image-models-dir":
@@ -367,6 +379,10 @@ struct CLIOptions: Equatable {
           --mcp-inherit-fd <fd>     Adopt an already-bound listening socket FD for zero-downtime execv handoff
           --patch-apply <path>      Apply a Level 3 runtime patch bundle (patch.json or dir) with sanity_check()
           --sanity-check            Run system_information:sanity_check() (SQLite, FTS5, modules, patches)
+          --jepa-status             Show JEPA World Model architecture, EMA steps & collapse diagnostics
+          --jepa-critic <text>      Score a candidate claim against --jepa-context & zigvee.db memory in embedding space
+          --jepa-context <text>     Context/state input for --jepa-critic
+          --jepa-train <file.json>  Train JEPA Context Encoder + Predictor (stop-gradient EMA Target Encoder) from JSON pairs
           --image-model <path>      Optional diffusion model (.gguf/.safetensors) for MCP image generation
           --image-models-dir <dir>  Optional directory containing image diffusion models
           --music-engine-dir <dir>  Optional directory containing music engine (ace-lm / ace-synth)
