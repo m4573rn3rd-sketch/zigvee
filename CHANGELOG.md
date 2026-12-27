@@ -40,6 +40,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
+- **[All]** Fixed an unescaped newline inside the embedded JEPA Planner JavaScript (`split("\\n")`) in `BuiltInMCPServer.renderLandingPageHTML()` (`zigvee/MCPServer.swift`) that caused a browser `SyntaxError` on the `/` MCP Web Console, and added a regression assertion in `Tests/ZigveeLinuxTests/LinuxCoreTests.swift`.
 - **[macOS]** Eliminated Swift 6 async and `Sendable` closure capture warnings in `ZigveeGUI/VideoStudio.swift` (`Thread.sleep` → `try await Task.sleep` + `[weak self]` capture) and `ZigveeGUI/MusicStudio.swift`.
 - **[All]** Eliminated Swift 6 `Sendable` capture warnings in `ModelBenchmarker.runLocalBenchmark` (`zigvee/ModelOptimizer.swift`) via `BenchmarkMetricsBox`, and fixed `AutoLoop.swift` target compatibility in macOS `zigveeTests`.
 - **[All]** Enabled tiled VAE decoding (`--vae-chunk 256 --vae-overlap 32`) in `BuiltInMCPServer` for songs over 60 seconds to prevent peak RAM spikes on 8 GB ARM/Linux hosts, and increased the CLI remote MCP media timeout to 2 hours (`7200s`).

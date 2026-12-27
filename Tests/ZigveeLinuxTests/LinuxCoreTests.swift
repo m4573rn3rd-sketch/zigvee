@@ -122,6 +122,8 @@ final class LinuxCoreTests: XCTestCase {
         let landingHTML = String(data: landingData, encoding: .utf8) ?? ""
         XCTAssertTrue(landingHTML.contains("Zigvee MCP Server"))
         XCTAssertTrue(landingHTML.contains("/api/v1/status"))
+        XCTAssertTrue(landingHTML.contains("split(\"\\n\")"))
+        XCTAssertFalse(landingHTML.contains("split(\"\n\")"), "Embedded JS must escape newlines inside string literals")
 
         var jsonRootReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!)
         jsonRootReq.setValue("application/json", forHTTPHeaderField: "Accept")

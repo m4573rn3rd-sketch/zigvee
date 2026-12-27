@@ -4582,7 +4582,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             document.getElementById("jepa-plan-btn").addEventListener("click", async () => {
               const out = document.getElementById("jepa-output");
               out.textContent = "Rolling out candidate plans in JEPA latent space…";
-              const lines = document.getElementById("jepa-plans").value.split("\n").map((s) => s.trim()).filter(Boolean);
+              const lines = document.getElementById("jepa-plans").value.split("\\n").map((s) => s.trim()).filter(Boolean);
               const candidate_plans = lines.map((line, idx) => ({
                 id: "plan-" + (idx + 1),
                 label: line,
