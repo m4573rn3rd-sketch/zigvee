@@ -1639,6 +1639,19 @@ final class ZigveeDatabase: @unchecked Sendable {
         return out
     }
 
+    func autoLoopErrorCount(taskID: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return 0 }
+        let sql = "SELECT count(*) FROM autoloop_errors WHERE task_id = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, taskID, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
+
     /// Sums all `local*` rows in `token_usage` and estimates cloud API dollar savings ($3/1M in, $15/1M out).
     func localTokenSavingsSummary() -> (requests: Int, promptTokens: Int, completionTokens: Int, totalTokens: Int, estimatedUSDSaved: Double) {
         lock.lock()

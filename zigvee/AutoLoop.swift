@@ -29,6 +29,41 @@ struct AutoLoopTask: Sendable {
     let prompt: String
 }
 
+private final class LiveStreamSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private let database: ZigveeDatabase
+    private var buffer: String = ""
+    private var lastFlush: Date = .distantPast
+
+    init(database: ZigveeDatabase) {
+        self.database = database
+    }
+
+    func append(_ chunk: String, flushNow: Bool = false) {
+        lock.lock()
+        buffer.append(chunk)
+        if buffer.count > 12_000 {
+            buffer = String(buffer.suffix(12_000))
+        }
+        let now = Date()
+        let shouldFlush = flushNow || now.timeIntervalSince(lastFlush) >= 0.6
+        let snap = shouldFlush ? buffer : nil
+        if shouldFlush { lastFlush = now }
+        lock.unlock()
+        if let snap {
+            try? database.setKV(namespace: "autoloop", key: "live_stream", json: snap)
+        }
+    }
+
+    func reset(header: String) {
+        lock.lock()
+        buffer = header
+        lastFlush = Date()
+        lock.unlock()
+        try? database.setKV(namespace: "autoloop", key: "live_stream", json: header)
+    }
+}
+
 enum AutoLoop {
     static let lessonsTopic = "autoloop-swift-lessons.md"
     static let insertMarker = "    // AUTOLOOP_INSERT_TESTS_HERE"
@@ -978,16 +1013,16 @@ enum AutoLoop {
             skipIfContains: "func testLocalAI_SQLiteStorePasswordHashing(",
             prompt: """
             Write ONE Swift XCTest method named `func testLocalAI_SQLiteStorePasswordHashing() throws` for `LocalAILoopTests`.
-            Exact STATIC APIs on `SQLiteStore`:
-            - `SQLiteStore.hashPassword(_ password: String) -> String`
-            - `SQLiteStore.verifyPassword(_ password: String, storedHash: String) -> Bool`
+            Exact STATIC APIs on `enum ZigveeCrypto` (defined in `SQLiteStore.swift`):
+            - `ZigveeCrypto.hashPassword(_ password: String) -> String`
+            - `ZigveeCrypto.verifyPassword(_ password: String, storedHash: String) -> Bool`
 
             Test:
-            1) `let h1 = SQLiteStore.hashPassword("CorrectHorseBattery1!")`
-            2) `let h2 = SQLiteStore.hashPassword("CorrectHorseBattery1!")`
+            1) `let h1 = ZigveeCrypto.hashPassword("CorrectHorseBattery1!")`
+            2) `let h2 = ZigveeCrypto.hashPassword("CorrectHorseBattery1!")`
             3) Verify `h1 != h2` (random per-password salt) and `!h1.contains("CorrectHorseBattery1!")`.
-            4) Verify `SQLiteStore.verifyPassword("CorrectHorseBattery1!", storedHash: h1) == true`.
-            5) Verify `SQLiteStore.verifyPassword("WrongPassword", storedHash: h1) == false`.
+            4) Verify `ZigveeCrypto.verifyPassword("CorrectHorseBattery1!", storedHash: h1) == true`.
+            5) Verify `ZigveeCrypto.verifyPassword("WrongPassword", storedHash: h1) == false`.
 
             Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
             """
@@ -1286,7 +1321,8 @@ enum AutoLoop {
         prompt: String,
         maxTokens: Int,
         database: ZigveeDatabase,
-        logHandle: FileHandle?
+        logHandle: FileHandle?,
+        onToken: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         #if canImport(llama)
         let actor = try NativeLlamaActor(modelPath: modelURL, ctxSize: 4096, gpuLayers: 99, verbose: false)
@@ -1298,6 +1334,7 @@ enum AutoLoop {
             if let data = tok.data(using: .utf8) {
                 try? logHandle?.write(contentsOf: data)
             }
+            onToken?(tok)
         })
         let result = try await actor.generate(
             messages: [
@@ -1333,23 +1370,15 @@ enum AutoLoop {
         prompt: String,
         maxTokens: Int,
         database: ZigveeDatabase,
-        logHandle: FileHandle?
+        logHandle: FileHandle?,
+        onToken: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         var normalized = baseURL.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
         while normalized.hasSuffix("/") { normalized.removeLast() }
         if normalized.hasSuffix("/mcp") { normalized = String(normalized.dropLast(4)) }
-        guard let endpoint = URL(string: "\(normalized)/v1/chat/completions") else {
-            throw NSError(domain: "AutoLoop", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid MCP URL: \(baseURL.absoluteString)"])
-        }
+        let endpoint = "\(normalized)/v1/chat/completions"
 
-        TerminalIO.writeOut(ANSI.style(ANSI.dim, "--- Remote MCP AI (\(modelName) @ \(normalized)) generating… ---\n"))
-        var req = URLRequest(url: endpoint)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 900
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !apiKey.isEmpty {
-            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
+        TerminalIO.writeOut(ANSI.style(ANSI.dim, "--- Remote MCP AI (\(modelName) @ \(normalized)) streaming… ---\n"))
         let bodyObj: [String: Any] = [
             "model": modelName,
             "messages": [
@@ -1358,43 +1387,254 @@ enum AutoLoop {
             ],
             "temperature": 0.35,
             "max_tokens": maxTokens,
-            "stream": false
+            "stream": true
         ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+        let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
 
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 900
-        cfg.timeoutIntervalForResource = 900
-        let session = URLSession(configuration: cfg)
-        let (data, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let errText = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
-            throw NSError(domain: "AutoLoop", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "MCP HTTP \(http.statusCode): \(errText.prefix(400))"])
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        var curlArgs = [
+            "curl", "-sS", "-N", "--max-time", "900",
+            "-X", "POST",
+            "-H", "Content-Type: application/json"
+        ]
+        if !apiKey.isEmpty {
+            curlArgs += ["-H", "Authorization: Bearer \(apiKey)"]
         }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
-              let msg = choices.first?["message"] as? [String: Any],
-              let content = msg["content"] as? String else {
-            let rawPreview = String(data: data, encoding: .utf8)?.prefix(300) ?? "<binary>"
-            throw NSError(domain: "AutoLoop", code: 502, userInfo: [NSLocalizedDescriptionKey: "Unexpected MCP response: \(rawPreview)"])
+        curlArgs += ["--data-binary", "@-", endpoint]
+        proc.arguments = curlArgs
+
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardInput = inPipe
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        try proc.run()
+        inPipe.fileHandleForWriting.write(bodyData)
+        try? inPipe.fileHandleForWriting.close()
+
+        let fh = outPipe.fileHandleForReading
+        var buffer = Data()
+        var fullContent = ""
+        var promptTok = 0
+        var compTok = 0
+        var usedModel = modelName
+
+        while true {
+            let chunk = fh.availableData
+            if chunk.isEmpty { break }
+            buffer.append(chunk)
+            while let nlRange = buffer.firstRange(of: Data([0x0A])) {
+                let lineData = buffer.subdata(in: buffer.startIndex..<nlRange.lowerBound)
+                buffer.removeSubrange(buffer.startIndex...nlRange.lowerBound)
+                var line = String(data: lineData, encoding: .utf8) ?? ""
+                if line.hasSuffix("\r") { line.removeLast() }
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("data:") else { continue }
+                let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" || payload.isEmpty { continue }
+                guard let d = payload.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+                if let m = obj["model"] as? String, !m.isEmpty { usedModel = m }
+                if let usage = obj["usage"] as? [String: Any] {
+                    if let p = usage["prompt_tokens"] as? Int { promptTok = p }
+                    if let c = usage["completion_tokens"] as? Int { compTok = c }
+                }
+                if let choices = obj["choices"] as? [[String: Any]],
+                   let delta = choices.first?["delta"] as? [String: Any],
+                   let tok = delta["content"] as? String, !tok.isEmpty {
+                    fullContent.append(tok)
+                    TerminalIO.writeOut(ANSI.style(ANSI.dim, tok))
+                    if let td = tok.data(using: .utf8) {
+                        try? logHandle?.write(contentsOf: td)
+                    }
+                    onToken?(tok)
+                }
+            }
+        }
+        proc.waitUntilExit()
+        TerminalIO.writeOut(ANSI.style(ANSI.dim, "\n--- End remote MCP AI output ---\n"))
+
+        if fullContent.isEmpty {
+            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            throw NSError(domain: "AutoLoop", code: 502, userInfo: [NSLocalizedDescriptionKey: "Empty MCP stream (exit \(proc.terminationStatus)): \(errText.prefix(300))"])
         }
 
-        TerminalIO.writeOut(ANSI.style(ANSI.dim, content + "\n--- End remote MCP AI output ---\n"))
-        if let logData = (content + "\n").data(using: .utf8) {
-            try? logHandle?.write(contentsOf: logData)
-        }
-
-        let usage = json["usage"] as? [String: Any]
-        let promptTok = (usage?["prompt_tokens"] as? Int) ?? max(1, prompt.count / 4)
-        let compTok = (usage?["completion_tokens"] as? Int) ?? max(1, content.count / 4)
-        let usedModel = (json["model"] as? String) ?? modelName
+        if promptTok == 0 { promptTok = max(1, prompt.count / 4) }
+        if compTok == 0 { compTok = max(1, fullContent.count / 4) }
         try? database.insertTokenUsage(
             provider: "local-mcp-autoloop",
             model: usedModel,
             promptTokens: promptTok,
             completionTokens: compTok
         )
-        return content
+        return fullContent
+    }
+
+    // MARK: - Smart Autonomous Discovery (Compiler Warning Fixes, New Features & Edge-Case Tests)
+
+    private static let autonomousTargetFiles: [String] = [
+        "zigvee/LocalRAG.swift",
+        "zigvee/ModelOptimizer.swift",
+        "zigvee/ZigveeDatabase.swift",
+        "zigvee/WebServer.swift",
+        "zigvee/MemoryStore.swift",
+        "zigvee/QwenChatFormatter.swift",
+        "zigvee/CLIOptions.swift",
+        "zigvee/SQLiteStore.swift",
+        "zigvee/Tools.swift"
+    ]
+
+    private static func discoverCompilerWarningTask(
+        repoRoot: URL,
+        retiredIDs: Set<String>
+    ) -> AutoLoopTask? {
+        let build = runProcess("swift", args: ["build", "--build-tests"], cwd: repoRoot)
+        let lines = stripANSI(build.output).components(separatedBy: .newlines)
+        for line in lines {
+            guard line.contains(": warning:"),
+                  let m = firstRegexMatch(#"(/[^\s:]+\.swift):(\d+):\d+:\s*warning:\s*(.+)$"#, in: line),
+                  m.count >= 4 else { continue }
+            let absPath = m[1]
+            guard let lineNum = Int(m[2]) else { continue }
+            let warningMsg = m[3].trimmingCharacters(in: .whitespacesAndNewlines)
+            let prefix = repoRoot.path.hasSuffix("/") ? repoRoot.path : repoRoot.path + "/"
+            guard absPath.hasPrefix(prefix) else { continue }
+            let relPath = String(absPath.dropFirst(prefix.count))
+            guard relPath.hasPrefix("zigvee/") else { continue }
+            let slug = relPath.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
+            let tid = "autofix_\(slug)_L\(lineNum)"
+            if retiredIDs.contains(tid) { continue }
+            guard let content = try? String(contentsOfFile: absPath, encoding: .utf8) else { continue }
+            let fileLines = content.components(separatedBy: .newlines)
+            let startIdx = max(0, lineNum - 8)
+            let endIdx = min(fileLines.count - 1, lineNum + 8)
+            guard startIdx <= endIdx else { continue }
+            let snippet = fileLines[startIdx...endIdx].joined(separator: "\n")
+            return AutoLoopTask(
+                id: tid,
+                category: "polish",
+                mode: .searchReplace,
+                title: "Fix compiler warning in \(relPath):\(lineNum) (\(String(warningMsg.prefix(70))))",
+                file: relPath,
+                preserveSearch: false,
+                requireXcode: false,
+                skipIfContains: nil,
+                prompt: """
+                Fix this real Swift compiler warning in `\(relPath)` at line \(lineNum) before it becomes a bug or Swift 6 error:
+                Warning: `\(warningMsg)`
+
+                Exact verbatim context from `\(relPath)`:
+                \(snippet)
+
+                Make the smallest, safest Swift fix that eliminates this warning without changing public behavior.
+                Output ONLY one <<<SEARCH / ===REPLACE / >>>END block with verbatim lines from `\(relPath)`.
+                """
+            )
+        }
+        return nil
+    }
+
+    private static func discoverAutonomousFeatureTask(
+        repoRoot: URL,
+        cycle: Int,
+        database: ZigveeDatabase,
+        retiredIDs: Set<String>
+    ) -> AutoLoopTask? {
+        let count = autonomousTargetFiles.count
+        for offset in 0..<count {
+            let relPath = autonomousTargetFiles[(cycle + offset) % count]
+            let fullURL = repoRoot.appendingPathComponent(relPath)
+            guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
+            let allLines = text.components(separatedBy: .newlines)
+            guard allLines.count >= 20 else { continue }
+            let tailLines = allLines.suffix(28).joined(separator: "\n")
+            let existingFuncs = allLines.filter { $0.contains("func ") }
+                .prefix(40)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: "\n")
+            let slug = relPath.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
+            let tid = "autofeat_\(slug)_c\(cycle)"
+            if retiredIDs.contains(tid) { continue }
+            let proposals = database.listAutoLoopFeatures(limit: 20)
+                .filter { ($0["status"] as? String) == "proposed" }
+                .prefix(5)
+                .compactMap { $0["title"] as? String }
+                .joined(separator: ", ")
+            return AutoLoopTask(
+                id: tid,
+                category: "feature",
+                mode: .searchReplace,
+                title: "Autonomous feature improvement in \(relPath) (cycle \(cycle))",
+                file: relPath,
+                preserveSearch: true,
+                requireXcode: false,
+                skipIfContains: nil,
+                prompt: """
+                You are autonomously improving Zigvee's cross-platform Swift core (`\(relPath)`).
+                Add ONE genuinely useful, practical, self-contained Swift helper method or defensive improvement to `\(relPath)` (for example: better formatting, validation, diagnostics, stats, sanitization, or summary helper — NOT duplicating any existing method below).
+                \(proposals.isEmpty ? "" : "Recent feature themes for inspiration: \(proposals)")
+
+                Existing methods already in `\(relPath)` (DO NOT duplicate):
+                \(existingFuncs)
+
+                Exact verbatim last 28 lines of `\(relPath)` (you MUST keep ALL existing lines intact and insert your new method cleanly before the final closing `}`):
+                \(tailLines)
+
+                Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+                """
+            )
+        }
+        return nil
+    }
+
+    private static func discoverAutonomousTestTask(
+        repoRoot: URL,
+        cycle: Int,
+        retiredIDs: Set<String>
+    ) -> AutoLoopTask? {
+        let testsURL = repoRoot.appendingPathComponent("Tests/ZigveeLinuxTests/LocalAILoopTests.swift")
+        let existingTests = (try? String(contentsOf: testsURL, encoding: .utf8)) ?? ""
+        let count = autonomousTargetFiles.count
+        for offset in 0..<count {
+            let relPath = autonomousTargetFiles[(cycle + offset + 3) % count]
+            let fullURL = repoRoot.appendingPathComponent(relPath)
+            guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
+            let sigs = text.components(separatedBy: .newlines).filter { line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                return (t.hasPrefix("static func ") || t.hasPrefix("func ")) && !t.contains("private ")
+            }.prefix(25).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard !sigs.isEmpty else { continue }
+            let baseName = URL(fileURLWithPath: relPath).deletingPathExtension().lastPathComponent
+            let fnName = "testLocalAI_Auto_\(baseName)_C\(cycle)"
+            let tid = "autotest_\(baseName.lowercased())_c\(cycle)"
+            if retiredIDs.contains(tid) || existingTests.contains("func \(fnName)(") { continue }
+            return AutoLoopTask(
+                id: tid,
+                category: "test",
+                mode: .appendTest,
+                title: "Autonomous edge-case regression test for \(baseName) (cycle \(cycle))",
+                file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
+                preserveSearch: false,
+                requireXcode: false,
+                skipIfContains: "func \(fnName)(",
+                prompt: """
+                Write ONE brand-new Swift XCTest method named `func \(fnName)() throws` for `LocalAILoopTests` that tests real edge cases (empty inputs, invalid inputs, boundary values, Unicode, or error handling) of APIs in `\(relPath)` so bugs are caught before they happen.
+
+                Available methods in `\(relPath)`:
+                \(sigs.joined(separator: "\n"))
+
+                Rules:
+                - Use ONLY verified APIs from the list above (check parameter labels carefully!).
+                - If you need temporary files or SQLite DBs, ALWAYS use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` + `createDirectory` + `defer { try? FileManager.default.removeItem(at: tmp) }`.
+                - Test must be 100% deterministic and pass twice in a row.
+
+                Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+                """
+            )
+        }
+        return nil
     }
 
     // MARK: - Report Printer (`zigvee --autoloop-report`)
@@ -1510,28 +1750,6 @@ enum AutoLoop {
             activeModelLabel = modelURL.lastPathComponent
         }
 
-        func generateSwift(prompt: String, maxTokens: Int, logHandle: FileHandle?) async throws -> String {
-            if let remote = remoteMCPURL {
-                return try await generateRemoteMCPSwift(
-                    baseURL: remote,
-                    modelName: activeModelLabel,
-                    apiKey: options.mcpAPIKey,
-                    prompt: prompt,
-                    maxTokens: maxTokens,
-                    database: db,
-                    logHandle: logHandle
-                )
-            } else {
-                return try await generateLocalSwift(
-                    modelURL: modelURL,
-                    prompt: prompt,
-                    maxTokens: maxTokens,
-                    database: db,
-                    logHandle: logHandle
-                )
-            }
-        }
-
         // Verify clean working tree and switch to isolated branch
         let dirty = runProcess("git", args: ["status", "--porcelain"], cwd: repoRoot).output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard dirty.isEmpty else {
@@ -1557,6 +1775,42 @@ enum AutoLoop {
         }
         ensureSeedLessons(database: db)
 
+        let liveSink = LiveStreamSink(database: db)
+        func appendLiveStream(_ chunk: String, flushNow: Bool = false) {
+            liveSink.append(chunk, flushNow: flushNow)
+        }
+
+        func generateSwift(prompt: String, maxTokens: Int, logHandle: FileHandle?) async throws -> String {
+            let sink = liveSink
+            let tokenSink: @Sendable (String) -> Void = { tok in
+                sink.append(tok, flushNow: false)
+            }
+            let out: String
+            if let remote = remoteMCPURL {
+                out = try await generateRemoteMCPSwift(
+                    baseURL: remote,
+                    modelName: activeModelLabel,
+                    apiKey: options.mcpAPIKey,
+                    prompt: prompt,
+                    maxTokens: maxTokens,
+                    database: db,
+                    logHandle: logHandle,
+                    onToken: tokenSink
+                )
+            } else {
+                out = try await generateLocalSwift(
+                    modelURL: modelURL,
+                    prompt: prompt,
+                    maxTokens: maxTokens,
+                    database: db,
+                    logHandle: logHandle,
+                    onToken: tokenSink
+                )
+            }
+            sink.append("\n", flushNow: true)
+            return out
+        }
+
         // Sync any existing autoloop commits already on this branch into `autoloop_features`
         let priorLog = runProcess("git", args: ["log", "--format=%h|%s", "main..\(branch)"], cwd: repoRoot).output
         for line in priorLog.components(separatedBy: .newlines) {
@@ -1575,14 +1829,15 @@ enum AutoLoop {
         let stamp = df.string(from: Date())
         let logURL = logsDir.appendingPathComponent("autoloop-swift-\(stamp).log")
         let briefURL = logsDir.appendingPathComponent("overnight-morning-brief.md")
-        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        _ = FileManager.default.createFile(atPath: logURL.path, contents: nil)
         let logHandle = try? FileHandle(forWritingTo: logURL)
         defer { try? logHandle?.close() }
 
         let startTime = Date()
+        let isForever = options.autoloopForever
         let hours = max(0.05, options.autoloopHours)
-        let deadline = startTime.addingTimeInterval(hours * 3600.0)
-        let maxIterations = max(1, options.autoloopMaxIterations)
+        let deadline = isForever ? Date.distantFuture : startTime.addingTimeInterval(hours * 3600.0)
+        let maxIterations = isForever ? Int.max : max(1, options.autoloopMaxIterations)
         let attemptsPerTask = 3
 
         TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, """
@@ -1595,7 +1850,7 @@ enum AutoLoop {
         TerminalIO.writeOut("  Database        : \(db.databaseURL.path)\n")
         TerminalIO.writeOut("  Episodic Memory : \(loadLessons(database: db).count) clean Swift lessons loaded\n")
         TerminalIO.writeOut("  Overnight Mode  : \(options.autoloopOvernight ? "ON (RAG Index + Benchmarks + Brainstormer)" : "OFF")\n")
-        TerminalIO.writeOut("  Time Budget     : \(String(format: "%.1fh", hours)) (max \(maxIterations) iterations)\n")
+        TerminalIO.writeOut("  Time Budget     : \(isForever ? "FOREVER (Pause/Resume via MCP Web Console)" : "\(String(format: "%.1fh", hours)) (max \(maxIterations) iterations)")\n")
         TerminalIO.writeOut("  Morning Brief   : \(briefURL.path)\n\n")
 
         var accepted = 0
@@ -1778,36 +2033,130 @@ enum AutoLoop {
             }
         }
 
-        // Phase 3: Multi-pass Feature, Polish, Docs & Regression Loop
+        // Phase 3: Smart Continuous Cycle (Curated -> Compiler Warning/Bug Fixer -> Autonomous Feature -> Autonomous Test -> Brainstorm)
         var iteration = 0
+        var cycle = 0
         var brainstormRound = 0
+        var retiredIDs: Set<String> = []
+        var taskFailures: [String: Int] = [:]
+        let isoFmt = ISO8601DateFormatter()
 
-        for passNum in 1...6 {
-            let pending = curatedTasks.filter { task in
+        // Retire curated tasks that already hit repeated failures across prior runs so we never repeat stale work
+        for t in curatedTasks {
+            if isAlreadyDone(t) {
+                completedIDs.insert(t.id)
+                retiredIDs.insert(t.id)
+            } else if db.autoLoopErrorCount(taskID: t.id) >= 6 {
+                retiredIDs.insert(t.id)
+            }
+        }
+
+        func isPausedInDB() -> Bool {
+            let raw = (db.getKV(namespace: "autoloop", key: "paused") ?? "false").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return raw == "true" || raw == "\"true\"" || raw == "1"
+        }
+
+        func publishLiveState(
+            running: Bool,
+            mode: String,
+            taskTitle: String,
+            targetFile: String,
+            attempt: Int,
+            stage: String
+        ) {
+            let obj: [String: Any] = [
+                "running": running,
+                "forever": isForever,
+                "cycle": cycle,
+                "iteration": iteration,
+                "mode": mode,
+                "taskTitle": taskTitle,
+                "targetFile": targetFile,
+                "attempt": attempt,
+                "stage": stage,
+                "model": activeModelLabel,
+                "committed": accepted,
+                "reverted": reverted,
+                "updatedAt": isoFmt.string(from: Date())
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: obj),
+               let str = String(data: data, encoding: .utf8) {
+                try? db.setKV(namespace: "autoloop", key: "live_state", json: str)
+            }
+        }
+
+        func waitWhilePaused(mode: String, taskTitle: String, targetFile: String, taskID: String?, startedAt: String) async {
+            var announced = false
+            while isPausedInDB() {
+                if !announced {
+                    announced = true
+                    TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "⏸ Paused via MCP Web Console — waiting for Resume…"))\n")
+                    appendLiveStream("\n[PAUSED via MCP Web Console — click Resume to continue]\n", flushNow: true)
+                    publishLiveState(running: false, mode: mode, taskTitle: taskTitle, targetFile: targetFile, attempt: 0, stage: "Paused from MCP Web Console")
+                    if let tid = taskID {
+                        try? db.upsertMCPTask(
+                            id: tid, kind: "autoloop",
+                            label: "AutoLoop [\(iteration)\(isForever ? "" : "/\(maxIterations)")]",
+                            prompt: taskTitle, status: "queued",
+                            stage: "⏸ Paused from MCP Web Console — click Resume",
+                            error: "", createdAt: startedAt, startedAt: startedAt, finishedAt: ""
+                        )
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            if announced {
+                TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.green, "▶ Resumed via MCP Web Console!"))\n")
+                appendLiveStream("[RESUMED]\n", flushNow: true)
+            }
+        }
+
+        while iteration < maxIterations && Date() < deadline {
+            cycle += 1
+            await waitWhilePaused(mode: "cycle", taskTitle: "Cycle \(cycle)", targetFile: "", taskID: nil, startedAt: isoFmt.string(from: Date()))
+
+            // Build this cycle's smart queue: remaining unretired curated tasks + real warning fix + autonomous feature + autonomous test
+            var cycleQueue: [(mode: String, task: AutoLoopTask)] = []
+            for t in curatedTasks {
                 #if !os(macOS)
-                if task.requireXcode { return false }
+                if t.requireXcode { continue }
                 #endif
-                return !completedIDs.contains(task.id) && !isAlreadyDone(task)
+                if completedIDs.contains(t.id) || retiredIDs.contains(t.id) || isAlreadyDone(t) { continue }
+                cycleQueue.append(("Curated", t))
             }
-            if pending.isEmpty || iteration >= maxIterations || Date() >= deadline { break }
-            if passNum > 1 {
-                TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold + ANSI.cyan, "=== Pass \(passNum): Retrying \(pending.count) remaining task(s) with updated zigvee.db lessons ==="))\n\n")
+            if let warnTask = discoverCompilerWarningTask(repoRoot: repoRoot, retiredIDs: retiredIDs) {
+                cycleQueue.append(("Bug & Warning Fixer", warnTask))
+            }
+            if let featTask = discoverAutonomousFeatureTask(repoRoot: repoRoot, cycle: cycle, database: db, retiredIDs: retiredIDs) {
+                cycleQueue.append(("Autonomous Feature", featTask))
+            }
+            if let testTask = discoverAutonomousTestTask(repoRoot: repoRoot, cycle: cycle, retiredIDs: retiredIDs) {
+                cycleQueue.append(("Autonomous Regression Test", testTask))
             }
 
-            let isoFmt = ISO8601DateFormatter()
-            for task in pending {
+            if cycleQueue.isEmpty {
+                if !isForever { break }
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                continue
+            }
+
+            TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold + ANSI.cyan, "=== Cycle \(cycle): \(cycleQueue.count) smart task(s) queued (never repeating completed/retired work) ==="))\n\n")
+
+            for (modeLabel, task) in cycleQueue {
                 if iteration >= maxIterations || Date() >= deadline { break }
-                if isAlreadyDone(task) { continue }
+                if isAlreadyDone(task) || retiredIDs.contains(task.id) { continue }
+
+                let iterStarted = isoFmt.string(from: Date())
+                await waitWhilePaused(mode: modeLabel, taskTitle: task.title, targetFile: task.file, taskID: nil, startedAt: iterStarted)
 
                 iteration += 1
                 let iterTaskID = "autoloop-\(UUID().uuidString.prefix(8).lowercased())"
-                let iterStarted = isoFmt.string(from: Date())
                 func updateMCPTask(status: String, stage: String, error: String = "", finished: Bool = false) {
                     try? db.upsertMCPTask(
                         id: iterTaskID,
                         kind: "autoloop",
-                        label: "AutoLoop [\(iteration)/\(maxIterations)]",
-                        prompt: task.title,
+                        label: "AutoLoop [\(iteration)\(isForever ? "" : "/\(maxIterations)")]",
+                        prompt: "[\(modeLabel)] \(task.title)",
                         status: status,
                         stage: stage,
                         error: error,
@@ -1816,10 +2165,14 @@ enum AutoLoop {
                         finishedAt: finished ? isoFmt.string(from: Date()) : ""
                     )
                 }
+                liveSink.reset(header: "=== [\(timestamp())] Cycle \(cycle) · #\(iteration) · \(modeLabel) ===\nTask   : \(task.title)\nTarget : \(task.file)\nModel  : \(activeModelLabel)\n\n")
+                publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: 1, stage: "Starting…")
                 updateMCPTask(status: "running", stage: "Starting with \(activeModelLabel)…")
 
                 let lessonCount = loadLessons(database: db).count
-                TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold, "▶ Iteration \(iteration)/\(maxIterations) [\(fmtDuration(Date().timeIntervalSince(startTime))) / \(fmtDuration(hours * 3600))] [Memory: \(lessonCount) lessons] — \(task.title)"))\n")
+                let iterCapStr = isForever ? "∞" : "\(maxIterations)"
+                let budgetStr = isForever ? "FOREVER" : fmtDuration(hours * 3600)
+                TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold, "▶ Iteration \(iteration)/\(iterCapStr) [\(fmtDuration(Date().timeIntervalSince(startTime))) / \(budgetStr)] [\(modeLabel)] [Memory: \(lessonCount) lessons] — \(task.title)"))\n")
 
                 let basePrompt = task.prompt + lessonsPromptBlock(database: db)
                 var currentPrompt = basePrompt
@@ -1830,14 +2183,18 @@ enum AutoLoop {
                 var lastErrorForLesson = ""
 
                 for attempt in 1...attemptsPerTask {
+                    await waitWhilePaused(mode: modeLabel, taskTitle: task.title, targetFile: task.file, taskID: iterTaskID, startedAt: iterStarted)
                     let label = attempt == 1 ? "Generating" : "Self-repairing"
+                    publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attempt, stage: "\(label) (attempt \(attempt)/\(attemptsPerTask))")
                     updateMCPTask(status: "running", stage: "\(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…")
+                    appendLiveStream("\n--- \(label) (attempt \(attempt)/\(attemptsPerTask)) ---\n", flushNow: true)
                     TerminalIO.writeOut("[\(timestamp())] \(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…\n")
                     let rawOut: String
                     do {
                         rawOut = try await generateSwift(prompt: currentPrompt, maxTokens: 1400, logHandle: logHandle)
                     } catch {
                         detailMsg = error.localizedDescription
+                        appendLiveStream("\n[GENERATE ERROR] \(detailMsg)\n", flushNow: true)
                         try? db.insertAutoLoopError(
                             taskID: task.id,
                             taskTitle: task.title,
@@ -1941,6 +2298,8 @@ enum AutoLoop {
                         break
                     }
 
+                    publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attempt, stage: "Running SwiftPM tests (attempt \(attempt)/\(attemptsPerTask))")
+                    appendLiveStream("\n[Running swift test (LinuxCoreTests + LocalAILoopTests)…]\n", flushNow: true)
                     updateMCPTask(status: "running", stage: "Running SwiftPM regression tests (attempt \(attempt)/\(attemptsPerTask))…")
                     TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
                     var testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
@@ -1971,6 +2330,7 @@ enum AutoLoop {
                         ).suffix(14)
                         let errSummary = errLines.isEmpty ? String(cleanTail.suffix(900)) : errLines.joined(separator: "\n")
                         lastErrorForLesson = errSummary
+                        appendLiveStream("\n[BUILD/TEST FAILED]\n\(errSummary)\n", flushNow: true)
                         try? db.insertAutoLoopError(
                             taskID: task.id,
                             taskTitle: task.title,
@@ -2046,6 +2406,9 @@ enum AutoLoop {
                     if usedRepair { repaired += 1 }
                     completedIDs.insert(task.id)
                     let tag = usedRepair ? "COMMITTED (self-repaired)" : "COMMITTED"
+                    retiredIDs.insert(task.id)
+                    appendLiveStream("\n✅ \(tag) [\(sha)] — \(task.title)\n", flushNow: true)
+                    publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attemptsPerTask, stage: "✅ Committed [\(sha)]")
                     updateMCPTask(status: "completed", stage: "✅ \(tag) [\(sha)]", finished: true)
                     try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "committed", commitSHA: sha, targetFile: task.file, description: detailMsg)
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.bold + ANSI.green, "✅ \(tag) [\(sha)] — \(task.title)"))\n")
@@ -2053,6 +2416,13 @@ enum AutoLoop {
                 } else {
                     rollback()
                     reverted += 1
+                    taskFailures[task.id, default: 0] += 1
+                    // Retire autonomous tasks after 1 attempt and curated tasks after 2 failures so it NEVER loops endlessly on stuck tasks
+                    if modeLabel != "Curated" || (taskFailures[task.id] ?? 0) >= 2 {
+                        retiredIDs.insert(task.id)
+                    }
+                    appendLiveStream("\n↩️ REVERTED — \(task.title) (\(detailMsg.prefix(160)))\n", flushNow: true)
+                    publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attemptsPerTask, stage: "Reverted — moving to next smart task")
                     updateMCPTask(status: "failed", stage: "Reverted after \(attemptsPerTask) attempts", error: String(detailMsg.prefix(180)), finished: true)
                     try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(detailMsg.prefix(240)))
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "↩️ REVERTED — \(task.title) (\(detailMsg.prefix(120)))"))\n")
@@ -2067,12 +2437,21 @@ enum AutoLoop {
                 writeBrief()
             }
 
-            if options.autoloopOvernight && Date() < deadline && brainstormRound < 4 {
+            if options.autoloopOvernight && Date() < deadline && (isForever || brainstormRound < 4) {
                 brainstormRound += 1
+                await waitWhilePaused(mode: "Brainstorm", taskTitle: "Brainstorm Round #\(brainstormRound)", targetFile: "zigvee.db", taskID: nil, startedAt: isoFmt.string(from: Date()))
                 await runBrainstormRound(brainstormRound)
                 writeBrief()
             }
+
+            if !isForever && cycle >= 3 { break }
+            if isForever {
+                publishLiveState(running: true, mode: "Cooldown", taskTitle: "Preparing Cycle \(cycle + 1)", targetFile: "", attempt: 0, stage: "Short 10s breather before next autonomous cycle…")
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            }
         }
+
+        publishLiveState(running: false, mode: "Idle", taskTitle: "Completed", targetFile: "", attempt: 0, stage: "AutoLoop finished (\(accepted) committed)")
 
         if options.autoloopOvernight && Date() < deadline && brainstormRound < 3 {
             brainstormRound += 1

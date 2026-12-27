@@ -79,6 +79,7 @@ struct CLIOptions: Equatable {
     var jsonOutput: Bool = false
     var autoloop: Bool = false
     var autoloopOvernight: Bool = false
+    var autoloopForever: Bool = false
     var autoloopHours: Double = 3.0
     var autoloopMaxIterations: Int = 40
     var autoloopBranch: String = "autoloop/local-ai-improvements"
@@ -285,12 +286,18 @@ struct CLIOptions: Equatable {
                 opts.autoloop = true
             case "--overnight":
                 opts.autoloopOvernight = true
+            case "--forever":
+                opts.autoloopForever = true
             case "--hours":
                 let val = try requireValue(arg)
-                guard let h = Double(val), h > 0 else {
+                guard let h = Double(val), h >= 0 else {
                     throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --hours: \(val)"])
                 }
-                opts.autoloopHours = h
+                if h == 0 {
+                    opts.autoloopForever = true
+                } else {
+                    opts.autoloopHours = h
+                }
             case "--max-iterations":
                 let val = try requireValue(arg)
                 guard let n = Int(val), n > 0 else {
@@ -379,7 +386,8 @@ struct CLIOptions: Equatable {
           --json                    Output machine-readable JSON for --inspect-model, --rag-search, --db-stats, --autoloop-report
           --autoloop                Run 100% Swift local-AI improvement, episodic memory & regression loop
           --overnight               Include full FTS5 RAG index, model benchmark matrix & feature brainstormer
-          --hours <n>               Time budget in hours for --autoloop (default: 3.0)
+          --forever                 Loop continuously forever (with autonomous warning-fixing, feature & test discovery; pause/resume from MCP Web Console)
+          --hours <n>               Time budget in hours for --autoloop (default: 3.0; 0 = forever)
           --max-iterations <n>      Max task iterations for --autoloop (default: 40)
           --autoloop-branch <name>  Isolated git branch for --autoloop (default: autoloop/local-ai-improvements)
           --autoloop-report         Show tracked autoloop features, benchmarks & local token savings from zigvee.db

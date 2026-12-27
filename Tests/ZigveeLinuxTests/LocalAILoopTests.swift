@@ -1,9 +1,12 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import zigvee
 
-/// Regression test suite automatically expanded and verified by `tools/local_ai_loop.py`
-/// using the local `Qwen2.5-Coder-7B` model on Metal.
+/// Regression test suite automatically expanded and verified by `zigvee --autoloop`
+/// using local Apple Silicon Metal or remote Raspberry Pi MCP coding models.
 final class LocalAILoopTests: XCTestCase {
     func testLoopHarnessBaseline() throws {
         XCTAssertFalse(AppMetadata.appName.isEmpty)
