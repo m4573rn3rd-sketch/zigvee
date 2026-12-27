@@ -22,6 +22,8 @@ struct BuiltInMCPServerConfig: Equatable {
     var imageModelsDir: URL? = nil
     var musicEngineDir: URL? = nil
     var musicModelsDir: URL? = nil
+    var inheritedListenFD: Int32? = nil
+    var hotStorageDir: URL? = nil
 }
 
 /// Serializes on-host image/music/video runs so concurrent requests don't exhaust memory.
@@ -302,6 +304,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private let clientQueue = DispatchQueue(label: "com.zigvee.mcp.client", qos: .userInitiated, attributes: .concurrent)
     private let imageGenGate = MCPImageGenerationGate()
     private let taskTracker: MCPTaskTracker
+    let hotSwap: HotCodeSwapCoordinator
     private let startedAt = Date()
 
     var isRunning: Bool {
@@ -326,7 +329,30 @@ final class BuiltInMCPServer: @unchecked Sendable {
         self.config = config
         self.memoryStore = memoryStore
         self.engineProvider = engineProvider
-        self.taskTracker = MCPTaskTracker(database: try? ZigveeDatabase.shared(at: memoryStore.databaseURL))
+        let db = try? ZigveeDatabase.shared(at: memoryStore.databaseURL)
+        self.taskTracker = MCPTaskTracker(database: db)
+        self.hotSwap = HotCodeSwapCoordinator(
+            storageDir: config.hotStorageDir ?? HotSwapRuntimeInfo.defaultStorageDir(),
+            database: db
+        )
+        self.hotSwap.releaseHandler.onScheduleZeroDowntimeExec = { [weak self] executablePath in
+            guard let self else { return false }
+            self.stateLock.lock()
+            let fd = self.listenFD
+            self.stateLock.unlock()
+            guard fd >= 0 else { return false }
+            let args = CommandLine.arguments
+            let dbRef = db
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) {
+                dbRef?.checkpointWAL()
+                _ = HotCodeSwapCoordinator.performZeroDowntimeExec(
+                    executablePath: executablePath,
+                    listenFD: fd,
+                    originalArgs: args
+                )
+            }
+            return true
+        }
     }
 
     deinit {
@@ -344,6 +370,25 @@ final class BuiltInMCPServer: @unchecked Sendable {
         #if !os(Windows)
         signal(SIGPIPE, SIG_IGN)
         #endif
+
+        // Zero-downtime Level 2 binary handoff: adopt an already-bound listening socket FD if passed
+        if let inheritedFD = config.inheritedListenFD, inheritedFD >= 0 {
+            var boundAddr = sockaddr_in()
+            var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &boundAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    getsockname(inheritedFD, $0, &addrLen)
+                }
+            }
+            self.listenFD = inheritedFD
+            self.actualPort = UInt16(bigEndian: boundAddr.sin_port)
+            self.running = true
+            stateLock.unlock()
+            acceptQueue.async { [weak self] in
+                self?.acceptLoop(serverFD: inheritedFD)
+            }
+            return
+        }
 
         #if os(Windows)
         let fd = zvTCPSocket()
@@ -726,6 +771,39 @@ final class BuiltInMCPServer: @unchecked Sendable {
         case ("POST", "/api/v1/autoloop/resume"):
             handleAutoLoopPauseControl(fd: fd, paused: false)
 
+        case ("GET", "/api/v1/hot/status"):
+            sendJSON(fd: fd, object: hotSwap.statusSnapshot())
+
+        case ("GET", "/api/v1/hot/modules"):
+            let mods = hotSwap.moduleManager.inspectModules()
+            sendJSON(fd: fd, object: [
+                "count": mods.count,
+                "in_flight_calls": hotSwap.moduleManager.totalInFlightCalls(),
+                "swiftc_available": HotSwapRuntimeInfo.findSwiftc() != nil,
+                "modules": mods
+            ])
+
+        case ("POST", "/api/v1/hot/load"):
+            handleHotModuleLoad(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/hot/invoke"):
+            handleHotModuleInvoke(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/hot/purge"):
+            handleHotModulePurge(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/hot/upgrade"):
+            handleHotAppUpgrade(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/hot/patch"):
+            handleHotSystemPatch(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/hot/rollback"):
+            handleHotPatchRollback(fd: fd, body: req.body)
+
+        case ("GET", "/api/v1/hot/sanity"):
+            sendJSON(fd: fd, object: hotSwap.patchManager.sanityCheck())
+
         case ("GET", "/api/v1/models"):
             let models = await availableModelNames()
             let imgModels = availableImageModelURLs()
@@ -924,6 +1002,82 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     ],
                     "required": ["prompt"]
                 ]
+            ],
+            [
+                "name": "hot_status",
+                "description": "Inspect the 3-level OTP hot-code-swap state: Level 1 Current/Old modules, Level 2 stateful release upgrades, and Level 3 system patches & sanity check.",
+                "inputSchema": ["type": "object", "properties": [:], "required": []]
+            ],
+            [
+                "name": "hot_load_module",
+                "description": "Level 1 BEAM-style hot code swap: load a .dylib/.so or live-compile Swift source into Current, demoting prior Current to Old (with optional code_change/3).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "name": ["type": "string", "description": "Module name (alphanumeric, _, -)."],
+                        "version": ["type": "string", "description": "Optional version string."],
+                        "library_path": ["type": "string", "description": "Path to compiled .dylib/.so."],
+                        "swift_source": ["type": "string", "description": "Optional Swift source exporting @_cdecl(\"zigvee_module_invoke\") to compile & load live."],
+                        "auto_purge_old": ["type": "boolean", "description": "If true, purge drained Old version automatically when loading a 3rd version."]
+                    ],
+                    "required": ["name"]
+                ]
+            ],
+            [
+                "name": "hot_invoke_module",
+                "description": "Invoke the Current version of a hot-loaded module (tracks active in-flight calls for safe transitions).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "module": ["type": "string", "description": "Loaded module name."],
+                        "action": ["type": "string", "description": "Action name passed to zigvee_module_invoke."],
+                        "payload": ["type": "string", "description": "Optional JSON/text payload."]
+                    ],
+                    "required": ["module", "action"]
+                ]
+            ],
+            [
+                "name": "hot_purge_module",
+                "description": "BEAM-style code:purge: unload the Old version of a hot-loaded module once in-flight calls drain.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "module": ["type": "string", "description": "Loaded module name."],
+                        "force": ["type": "boolean", "description": "Detach Old even if calls are in-flight."]
+                    ],
+                    "required": ["module"]
+                ]
+            ],
+            [
+                "name": "hot_upgrade",
+                "description": "Level 2 .appup/.relup stateful application upgrade: suspend/drain, transactional SQLite migrations + KV state transforms + module code_change/3, optional zero-downtime execv, resume.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "release_id": ["type": "string"],
+                        "to_version": ["type": "string"],
+                        "sql_migrations": ["type": "array"],
+                        "kv_state_transforms": ["type": "array"],
+                        "module_upgrades": ["type": "array"]
+                    ],
+                    "required": ["to_version"]
+                ]
+            ],
+            [
+                "name": "hot_patch_apply",
+                "description": "Level 3 otp_patch_apply: verify runtime_dependencies & SHA-256 checksums, snapshot backup, apply patch bundle atomically, and run sanity_check().",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "bundle_path": ["type": "string", "description": "Path to patch directory or patch.json."]
+                    ],
+                    "required": ["bundle_path"]
+                ]
+            ],
+            [
+                "name": "hot_sanity_check",
+                "description": "Level 3 system_information:sanity_check(): verify SQLite integrity, FTS5, loaded hot modules, and applied patch checksums.",
+                "inputSchema": ["type": "object", "properties": [:], "required": []]
             ]
         ]
     }
@@ -1251,6 +1405,72 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 return "Saved entry to \(url.lastPathComponent)."
             } catch {
                 return "Error writing memory: \(error.localizedDescription)"
+            }
+
+        case "hot_status":
+            return Self.prettyJSONString(hotSwap.statusSnapshot())
+
+        case "hot_sanity_check":
+            return Self.prettyJSONString(hotSwap.patchManager.sanityCheck())
+
+        case "hot_load_module":
+            do {
+                let name = (args["name"] as? String) ?? ""
+                let version = args["version"] as? String
+                let autoPurge = (args["auto_purge_old"] as? Bool) ?? false
+                let extra = args["code_change_extra"] as? String
+                let res: [String: Any]
+                if let src = args["swift_source"] as? String, !src.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    res = try hotSwap.moduleManager.compileAndLoadModule(name: name, version: version, swiftSource: src, autoPurgeOld: autoPurge, codeChangeExtra: extra)
+                } else if let lib = args["library_path"] as? String, !lib.isEmpty {
+                    res = try hotSwap.moduleManager.loadModule(name: name, version: version, libraryPath: lib, autoPurgeOld: autoPurge, codeChangeExtra: extra)
+                } else {
+                    return "Error: provide 'library_path' or 'swift_source'."
+                }
+                return Self.prettyJSONString(res)
+            } catch {
+                return "Error: \(error.localizedDescription)"
+            }
+
+        case "hot_invoke_module":
+            do {
+                let mod = (args["module"] as? String) ?? (args["name"] as? String) ?? ""
+                let action = (args["action"] as? String) ?? "default"
+                let payload = (args["payload"] as? String) ?? "{}"
+                let res = try hotSwap.moduleManager.invokeModule(name: mod, action: action, payload: payload)
+                return Self.prettyJSONString(res)
+            } catch {
+                return "Error: \(error.localizedDescription)"
+            }
+
+        case "hot_purge_module":
+            do {
+                let mod = (args["module"] as? String) ?? (args["name"] as? String) ?? ""
+                let force = (args["force"] as? Bool) ?? false
+                let res = try hotSwap.moduleManager.purgeOld(name: mod, force: force)
+                return Self.prettyJSONString(res)
+            } catch {
+                return "Error: \(error.localizedDescription)"
+            }
+
+        case "hot_upgrade":
+            do {
+                let manifest = try AppUpgradeManifest.parse(from: args)
+                let res = try hotSwap.releaseHandler.applyUpgrade(manifest)
+                return Self.prettyJSONString(res)
+            } catch {
+                return "Error: \(error.localizedDescription)"
+            }
+
+        case "hot_patch_apply":
+            do {
+                guard let path = (args["bundle_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
+                    return "Error: 'bundle_path' is required."
+                }
+                let res = try hotSwap.patchManager.applyPatchBundle(bundleDir: expandPath(path))
+                return Self.prettyJSONString(res)
+            } catch {
+                return "Error: \(error.localizedDescription)"
             }
 
         default:
@@ -2815,6 +3035,222 @@ final class BuiltInMCPServer: @unchecked Sendable {
         }
     }
 
+    private static func prettyJSONString(_ object: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return str
+    }
+
+    // MARK: - 3-Level Hot Code Swap HTTP Handlers
+
+    private func handleHotModuleLoad(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let name = ((obj["name"] as? String) ?? (obj["module"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = obj["version"] as? String
+        let autoPurge = (obj["auto_purge_old"] as? Bool) ?? false
+        let extraStr: String?
+        if let s = obj["code_change_extra"] as? String {
+            extraStr = s
+        } else if let eObj = obj["code_change_extra"] as? [String: Any],
+                  let d = try? JSONSerialization.data(withJSONObject: eObj, options: [.sortedKeys]) {
+            extraStr = String(data: d, encoding: .utf8)
+        } else {
+            extraStr = nil
+        }
+
+        let taskID = taskTracker.enqueue(kind: "hot_swap", label: "Hot Load: \(name)", prompt: version ?? "live")
+        taskTracker.markRunning(id: taskID, stage: "Loading hot module '\(name)' into Current slot…")
+        do {
+            let res: [String: Any]
+            if let src = obj["swift_source"] as? String, !src.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                taskTracker.updateStage(id: taskID, stage: "Compiling Swift module '\(name)' with swiftc…")
+                res = try hotSwap.moduleManager.compileAndLoadModule(
+                    name: name,
+                    version: version,
+                    swiftSource: src,
+                    autoPurgeOld: autoPurge,
+                    codeChangeExtra: extraStr
+                )
+            } else if let lib = obj["library_path"] as? String, !lib.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                res = try hotSwap.moduleManager.loadModule(
+                    name: name,
+                    version: version,
+                    libraryPath: lib,
+                    autoPurgeOld: autoPurge,
+                    codeChangeExtra: extraStr
+                )
+            } else {
+                taskTracker.fail(id: taskID, error: "Missing library_path or swift_source")
+                sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                    "error": ["message": "Provide either 'library_path' (.dylib/.so) or 'swift_source'."]
+                ])
+                return
+            }
+            let curVer = ((res["current"] as? [String: Any])?["version"] as? String) ?? ""
+            taskTracker.finish(id: taskID, summary: "Swapped '\(name)' -> Current v\(curVer)")
+            sendJSON(fd: fd, object: res)
+        } catch let err as HotSwapError {
+            taskTracker.fail(id: taskID, error: err.localizedDescription)
+            let code: Int
+            let text: String
+            switch err {
+            case .purgeRequired, .oldModuleBusy:
+                code = 409; text = "Conflict"
+            case .invalidArgument:
+                code = 400; text = "Bad Request"
+            default:
+                code = 500; text = "Internal Server Error"
+            }
+            sendJSON(fd: fd, status: code, statusText: text, object: ["ok": false, "error": ["message": err.localizedDescription]])
+        } catch {
+            taskTracker.fail(id: taskID, error: error.localizedDescription)
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleHotModuleInvoke(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let mod = ((obj["module"] as? String) ?? (obj["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let action = ((obj["action"] as? String) ?? "default").trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload: String
+        if let s = obj["payload"] as? String {
+            payload = s
+        } else if let pObj = obj["payload"],
+                  JSONSerialization.isValidJSONObject(pObj),
+                  let d = try? JSONSerialization.data(withJSONObject: pObj, options: [.sortedKeys]) {
+            payload = String(data: d, encoding: .utf8) ?? "{}"
+        } else {
+            payload = "{}"
+        }
+        do {
+            let res = try hotSwap.moduleManager.invokeModule(name: mod, action: action, payload: payload)
+            sendJSON(fd: fd, object: res)
+        } catch let err as HotSwapError {
+            let code = (err.localizedDescription.contains("not loaded")) ? 404 : 400
+            sendJSON(fd: fd, status: code, statusText: code == 404 ? "Not Found" : "Bad Request", object: [
+                "ok": false,
+                "error": ["message": err.localizedDescription]
+            ])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
+                "ok": false,
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
+    private func handleHotModulePurge(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let mod = ((obj["module"] as? String) ?? (obj["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let force = (obj["force"] as? Bool) ?? false
+        do {
+            let res = try hotSwap.moduleManager.purgeOld(name: mod, force: force)
+            sendJSON(fd: fd, object: res)
+        } catch let err as HotSwapError {
+            let status: Int
+            let text: String
+            switch err {
+            case .oldModuleBusy: status = 409; text = "Conflict"
+            case .moduleNotFound: status = 404; text = "Not Found"
+            default: status = 400; text = "Bad Request"
+            }
+            sendJSON(fd: fd, status: status, statusText: text, object: ["ok": false, "error": ["message": err.localizedDescription]])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleHotAppUpgrade(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let taskID = taskTracker.enqueue(kind: "app_upgrade", label: "Release Upgrade (.appup)", prompt: (obj["to_version"] as? String) ?? "")
+        taskTracker.markRunning(id: taskID, stage: "Suspending, migrating state & swapping release…")
+        do {
+            let manifest = try AppUpgradeManifest.parse(from: obj)
+            let res = try hotSwap.releaseHandler.applyUpgrade(manifest)
+            taskTracker.finish(id: taskID, summary: "Upgraded -> \(manifest.toVersion)")
+            sendJSON(fd: fd, object: res)
+        } catch {
+            taskTracker.fail(id: taskID, error: error.localizedDescription)
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "ok": false,
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
+    private func handleHotSystemPatch(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let taskID = taskTracker.enqueue(kind: "system_patch", label: "System Patch (otp_patch_apply)", prompt: (obj["bundle_path"] as? String) ?? (obj["patch_id"] as? String) ?? "")
+        taskTracker.markRunning(id: taskID, stage: "Verifying runtime_dependencies, SHA-256 & applying patch…")
+        do {
+            let res: [String: Any]
+            let targetOverride = (obj["target_root"] as? String).flatMap { $0.isEmpty ? nil : expandPath($0) }
+            if let bundlePath = (obj["bundle_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !bundlePath.isEmpty {
+                res = try hotSwap.patchManager.applyPatchBundle(bundleDir: expandPath(bundlePath), targetRootOverride: targetOverride)
+            } else if let manifestDict = obj["manifest"] as? [String: Any],
+                      let sourceDir = obj["source_dir"] as? String {
+                let manifest = try SystemPatchManifest.parse(from: manifestDict)
+                res = try hotSwap.patchManager.applyPatch(
+                    manifest: manifest,
+                    sourceBundleDir: expandPath(sourceDir),
+                    targetRootOverride: targetOverride
+                )
+            } else {
+                taskTracker.fail(id: taskID, error: "Missing bundle_path")
+                sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                    "error": ["message": "Provide 'bundle_path' (directory or patch.json) or {'manifest': ..., 'source_dir': ...}."]
+                ])
+                return
+            }
+            let pid = (res["patch_id"] as? String) ?? "patch"
+            taskTracker.finish(id: taskID, summary: "Applied \(pid) (sanity_check=OK)")
+            sendJSON(fd: fd, object: res)
+        } catch {
+            taskTracker.fail(id: taskID, error: error.localizedDescription)
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "ok": false,
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
+    private func handleHotPatchRollback(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let patchID = (obj["patch_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !patchID.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Field 'patch_id' is required."]
+            ])
+            return
+        }
+        do {
+            let res = try hotSwap.patchManager.rollbackPatch(patchID: patchID)
+            sendJSON(fd: fd, object: res)
+        } catch {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "ok": false,
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
     private func buildOpenAPISpec() -> [String: Any] {
         [
             "openapi": "3.0.3",
@@ -2836,6 +3272,15 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 ],
                 "/api/v1/memory/{topic}": ["get": ["summary": "Read MEMORY.md (topic=default) or a named topic file"]],
                 "/api/v1/openapi.json": ["get": ["summary": "OpenAPI 3.0 machine-readable schema"]],
+                "/api/v1/hot/status": ["get": ["summary": "3-level OTP hot-code-swap overview (modules, upgrades, patches, sanity)"]],
+                "/api/v1/hot/modules": ["get": ["summary": "List Level 1 Current/Old hot-loaded modules and in-flight call counts"]],
+                "/api/v1/hot/load": ["post": ["summary": "Level 1 BEAM-style hot load (.dylib/.so or live Swift source) into Current slot"]],
+                "/api/v1/hot/invoke": ["post": ["summary": "Invoke Current version of a hot-loaded module"]],
+                "/api/v1/hot/purge": ["post": ["summary": "BEAM-style purge of drained Old module version (dlclose)"]],
+                "/api/v1/hot/upgrade": ["post": ["summary": "Level 2 .appup/.relup stateful upgrade (suspend, migrations, code_change, optional zero-downtime execv, resume)"]],
+                "/api/v1/hot/patch": ["post": ["summary": "Level 3 otp_patch_apply with runtime_dependencies, SHA-256 check, backup & sanity_check()"]],
+                "/api/v1/hot/rollback": ["post": ["summary": "Roll back an applied Level 3 patch from its backup snapshot"]],
+                "/api/v1/hot/sanity": ["get": ["summary": "Run Level 3 system_information:sanity_check()"]],
                 "/mcp": ["post": ["summary": "MCP JSON-RPC 2.0 endpoint (initialize, tools/list, tools/call, sampling/createMessage)"]],
                 "/v1/models": ["get": ["summary": "OpenAI-compatible models list"]],
                 "/v1/chat/completions": ["post": ["summary": "OpenAI-compatible chat completions (streaming SSE and non-streaming)"]],
@@ -3091,6 +3536,48 @@ final class BuiltInMCPServer: @unchecked Sendable {
             </section>
 
             <section class="card" style="margin-bottom:1.25rem;">
+              <h2>
+                <span>Hot Code Swap &amp; Zero-Downtime Upgrades <span class="pill" id="hot-sanity-pill" style="margin-left:0.4rem;">Checking…</span></span>
+                <span style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+                  <span class="sub" id="hot-meta-pill">Schema v1 · 0 modules</span>
+                  <button type="button" id="hot-sanity-btn" style="padding:0.35rem 0.75rem;">✓ Sanity Check</button>
+                  <button type="button" id="hot-refresh-btn" style="padding:0.35rem 0.75rem;">Refresh</button>
+                </span>
+              </h2>
+              <div class="two-col" style="margin-bottom:0.75rem;">
+                <div>
+                  <label>Level 1 — Loaded Hot Modules (BEAM Current &amp; Old Slots)</label>
+                  <div style="overflow-x:auto;">
+                    <table>
+                      <thead><tr><th>Module</th><th>Current</th><th>Old</th><th>In-Flight</th><th>Actions</th></tr></thead>
+                      <tbody id="hot-modules-body"><tr><td colspan="5" style="color:var(--muted);">No hot modules loaded yet.</td></tr></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div>
+                  <label for="hot-mod-name">Quick Hot-Compile &amp; Swap Swift Module (<code>POST /api/v1/hot/load</code>)</label>
+                  <div class="row" style="margin-top:0;">
+                    <input id="hot-mod-name" value="greeter" placeholder="module name" style="flex:1;">
+                    <input id="hot-mod-ver" value="1.0.0" placeholder="version" style="flex:1;">
+                  </div>
+                  <textarea id="hot-mod-src" style="min-height:110px;margin-top:0.5rem;">import Foundation
+
+        @_cdecl("zigvee_module_invoke")
+        public func zigvee_module_invoke(_ action: UnsafePointer&lt;CChar&gt;?, _ payload: UnsafePointer&lt;CChar&gt;?) -&gt; UnsafeMutablePointer&lt;CChar&gt;? {
+            let act = action.map { String(cString: $0) } ?? "ping"
+            return strdup("v1.0.0 handled \\(act)")
+        }</textarea>
+                  <div class="row">
+                    <button type="button" class="primary" id="hot-load-btn">⚡ Compile &amp; Hot-Swap</button>
+                    <button type="button" id="hot-invoke-btn">▶ Invoke Current</button>
+                    <button type="button" id="hot-purge-btn">🗑 Purge Old</button>
+                  </div>
+                </div>
+              </div>
+              <pre id="hot-output" style="min-height:80px;max-height:220px;">Ready for Level 1 (Module Hot-Swap), Level 2 (.appup/.relup Stateful Upgrades), and Level 3 (otp_patch_apply + sanity_check).</pre>
+            </section>
+
+            <section class="card" style="margin-bottom:1.25rem;">
               <h2>Markdown Memory API <span class="sub"><code>GET/POST /api/v1/memory</code></span></h2>
               <div class="two-col" style="margin-bottom:0;">
                 <div>
@@ -3169,6 +3656,14 @@ final class BuiltInMCPServer: @unchecked Sendable {
               ["GET", "/api/v1/memory/{topic}", "Read MEMORY.md (topic=default) or a named topic file", `curl -s ${origin}/api/v1/memory/default`],
               ["POST", "/api/v1/memory", "Append a Markdown entry to MEMORY.md or a topic", `curl -s -X POST ${origin}/api/v1/memory -H "Content-Type: application/json" -d '{"entry":"Hello from API"}'`],
               ["GET", "/api/v1/openapi.json", "OpenAPI 3.0 machine-readable schema", `curl -s ${origin}/api/v1/openapi.json`],
+              ["GET", "/api/v1/hot/status", "3-level OTP hot-code-swap overview (modules, upgrades, patches, sanity)", `curl -s ${origin}/api/v1/hot/status`],
+              ["POST", "/api/v1/hot/load", "Level 1 BEAM-style hot load (.dylib/.so or live Swift source into Current)", `curl -s -X POST ${origin}/api/v1/hot/load -H "Content-Type: application/json" -d '{"name":"demo","version":"1.0.0","library_path":"/path/to/libdemo.so"}'`],
+              ["POST", "/api/v1/hot/invoke", "Invoke Current version of a hot-loaded module", `curl -s -X POST ${origin}/api/v1/hot/invoke -H "Content-Type: application/json" -d '{"module":"demo","action":"ping","payload":"{}"}'`],
+              ["POST", "/api/v1/hot/purge", "BEAM-style purge of drained Old module version (dlclose)", `curl -s -X POST ${origin}/api/v1/hot/purge -H "Content-Type: application/json" -d '{"module":"demo","force":false}'`],
+              ["POST", "/api/v1/hot/upgrade", "Level 2 .appup/.relup stateful upgrade (suspend, migrations, code_change, execv, resume)", `curl -s -X POST ${origin}/api/v1/hot/upgrade -H "Content-Type: application/json" -d '{"to_version":"1.0.1","kv_state_transforms":[{"namespace":"app","key":"cfg","merge_json":{"v":2}}]}'`],
+              ["POST", "/api/v1/hot/patch", "Level 3 otp_patch_apply (runtime_dependencies, SHA-256, backup & sanity_check)", `curl -s -X POST ${origin}/api/v1/hot/patch -H "Content-Type: application/json" -d '{"bundle_path":"/path/to/patch_dir"}'`],
+              ["POST", "/api/v1/hot/rollback", "Roll back an applied Level 3 patch from its backup snapshot", `curl -s -X POST ${origin}/api/v1/hot/rollback -H "Content-Type: application/json" -d '{"patch_id":"patch-1"}'`],
+              ["GET", "/api/v1/hot/sanity", "Run Level 3 system_information:sanity_check()", `curl -s ${origin}/api/v1/hot/sanity`],
               ["POST", "/mcp", "Streamable-HTTP MCP JSON-RPC 2.0 (initialize, tools/list, tools/call)", `curl -s -X POST ${origin}/mcp -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`],
               ["GET", "/v1/models", "OpenAI-compatible model catalog", `curl -s ${origin}/v1/models`],
               ["POST", "/v1/chat/completions", "OpenAI-compatible chat completions (streaming SSE & JSON)", `curl -s -X POST ${origin}/v1/chat/completions -H "Content-Type: application/json" -d '{"model":"default","messages":[{"role":"user","content":"Hello"}],"stream":false}'`],
@@ -3503,6 +3998,106 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 if (res.ok) document.getElementById("mem-entry").value = "";
               } catch (err) { out.textContent = "Error: " + err; }
             });
+
+            async function pollHotStatus() {
+              try {
+                const res = await fetch("/api/v1/hot/status", { headers: authHeaders() });
+                if (!res.ok) return;
+                const data = await res.json();
+                const l1 = data.level1_modules || {};
+                const l2 = data.level2_upgrades || {};
+                const l3 = data.level3_patches || {};
+                const sanity = l3.sanity || {};
+                const pill = document.getElementById("hot-sanity-pill");
+                const meta = document.getElementById("hot-meta-pill");
+                if (pill) {
+                  pill.textContent = sanity.healthy ? "SANITY OK" : "SANITY WARN";
+                  pill.style.color = sanity.healthy ? "var(--ok)" : "var(--err)";
+                }
+                if (meta) {
+                  meta.textContent = `Schema v${data.schema_user_version || 1} · ${l1.count || 0} modules · ${l2.migrations_applied || 0} migrations · ${(l3.recent_patches || []).length} patches`;
+                }
+                const tbody = document.getElementById("hot-modules-body");
+                if (tbody) {
+                  const mods = l1.modules || [];
+                  if (mods.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No hot modules loaded yet.</td></tr>';
+                  } else {
+                    tbody.innerHTML = "";
+                    mods.forEach((m) => {
+                      const tr = document.createElement("tr");
+                      const cur = m.current ? `<code>${m.current.version}</code>` : "—";
+                      const old = m.old ? `<code>${m.old.version}</code>` : "—";
+                      const inF = (m.current ? m.current.in_flight_calls : 0) + (m.old ? m.old.in_flight_calls : 0);
+                      tr.innerHTML = `<td><strong>${m.name}</strong></td><td>${cur}</td><td>${old}</td><td><code>${inF}</code></td><td></td>`;
+                      const tdAct = tr.lastElementChild;
+                      const invBtn = document.createElement("button");
+                      invBtn.type = "button"; invBtn.textContent = "Invoke"; invBtn.style.padding = "0.2rem 0.5rem"; invBtn.style.marginRight = "0.3rem";
+                      invBtn.onclick = () => invokeHotModule(m.name);
+                      tdAct.appendChild(invBtn);
+                      if (m.old) {
+                        const pBtn = document.createElement("button");
+                        pBtn.type = "button"; pBtn.textContent = "Purge Old"; pBtn.style.padding = "0.2rem 0.5rem";
+                        pBtn.onclick = () => purgeHotModule(m.name);
+                        tdAct.appendChild(pBtn);
+                      }
+                      tbody.appendChild(tr);
+                    });
+                  }
+                }
+              } catch {}
+            }
+            async function invokeHotModule(modName) {
+              const out = document.getElementById("hot-output");
+              out.textContent = `Invoking Current version of ${modName}…`;
+              const res = await fetch("/api/v1/hot/invoke", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ module: modName, action: "ping", payload: "{}" })
+              });
+              out.textContent = JSON.stringify(await res.json(), null, 2);
+              pollHotStatus();
+            }
+            async function purgeHotModule(modName) {
+              const out = document.getElementById("hot-output");
+              out.textContent = `Purging Old version of ${modName}…`;
+              const res = await fetch("/api/v1/hot/purge", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ module: modName, force: false })
+              });
+              out.textContent = JSON.stringify(await res.json(), null, 2);
+              pollHotStatus();
+            }
+            document.getElementById("hot-load-btn").addEventListener("click", async () => {
+              const out = document.getElementById("hot-output");
+              const name = document.getElementById("hot-mod-name").value.trim();
+              const version = document.getElementById("hot-mod-ver").value.trim();
+              const swift_source = document.getElementById("hot-mod-src").value;
+              out.textContent = `Compiling & hot-swapping ${name} (${version})…`;
+              const res = await fetch("/api/v1/hot/load", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ name, version, swift_source, auto_purge_old: false })
+              });
+              out.textContent = JSON.stringify(await res.json(), null, 2);
+              pollHotStatus();
+            });
+            document.getElementById("hot-invoke-btn").addEventListener("click", () => {
+              invokeHotModule(document.getElementById("hot-mod-name").value.trim());
+            });
+            document.getElementById("hot-purge-btn").addEventListener("click", () => {
+              purgeHotModule(document.getElementById("hot-mod-name").value.trim());
+            });
+            document.getElementById("hot-sanity-btn").addEventListener("click", async () => {
+              const out = document.getElementById("hot-output");
+              const res = await fetch("/api/v1/hot/sanity", { headers: authHeaders() });
+              out.textContent = JSON.stringify(await res.json(), null, 2);
+              pollHotStatus();
+            });
+            document.getElementById("hot-refresh-btn").addEventListener("click", pollHotStatus);
+            pollHotStatus();
+            setInterval(pollHotStatus, 5000);
 
             document.getElementById("refresh-btn").addEventListener("click", loadStatus);
             loadStatus();

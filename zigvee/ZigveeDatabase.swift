@@ -296,6 +296,49 @@ final class ZigveeDatabase: @unchecked Sendable {
 
         CREATE INDEX IF NOT EXISTS idx_autoloop_errors_created ON autoloop_errors(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_autoloop_errors_task ON autoloop_errors(task_id, stage);
+
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            id TEXT PRIMARY KEY,
+            release_id TEXT NOT NULL DEFAULT '',
+            up_sql TEXT NOT NULL DEFAULT '',
+            down_sql TEXT NOT NULL DEFAULT '',
+            applied_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hot_modules (
+            name TEXT PRIMARY KEY,
+            current_version TEXT NOT NULL DEFAULT '',
+            current_path TEXT NOT NULL DEFAULT '',
+            current_sha256 TEXT NOT NULL DEFAULT '',
+            old_version TEXT NOT NULL DEFAULT '',
+            old_path TEXT NOT NULL DEFAULT '',
+            state_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hot_upgrades (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            release_id TEXT NOT NULL,
+            from_version TEXT NOT NULL,
+            to_version TEXT NOT NULL,
+            status TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            phases_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_hot_upgrades_created ON hot_upgrades(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS hot_patches (
+            patch_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            status TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            backup_path TEXT NOT NULL DEFAULT '',
+            files_json TEXT NOT NULL DEFAULT '[]',
+            applied_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         """)
         // Enable SQLite FTS5 virtual table for instant BM25 full-text RAG search (graceful if unavailable)
         try? execRaw("""
@@ -1430,7 +1473,8 @@ final class ZigveeDatabase: @unchecked Sendable {
             "kv_store", "api_keys", "mcp_servers", "memory_notes", "folders",
             "conversations", "media_items", "singer_profiles", "token_usage",
             "tool_log", "mcp_tasks", "model_benchmarks", "rag_documents",
-            "rag_chunks", "autoloop_features", "autoloop_errors"
+            "rag_chunks", "autoloop_features", "autoloop_errors",
+            "schema_migrations", "hot_modules", "hot_upgrades", "hot_patches"
         ]
         var counts: [String: Int] = [:]
         for table in tables {
@@ -1670,5 +1714,296 @@ final class ZigveeDatabase: @unchecked Sendable {
         let cTok = Int(sqlite3_column_int64(stmt, 2))
         let estUSD = (Double(pTok) / 1_000_000.0) * 3.0 + (Double(cTok) / 1_000_000.0) * 15.0
         return (reqs, pTok, cTok, pTok + cTok, estUSD)
+    }
+
+    // MARK: - Hot Code Swap, Transactional Schema Migrations & Patch Audit
+
+    func schemaUserVersion() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "PRAGMA user_version;", -1, &stmt, nil) == SQLITE_OK else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        return Int(sqlite3_column_int(stmt, 0))
+    }
+
+    func integrityCheck() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return "closed" }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "PRAGMA integrity_check;", -1, &stmt, nil) == SQLITE_OK else {
+            return "prepare_failed"
+        }
+        defer { sqlite3_finalize(stmt) }
+        var results: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            results.append(colString(stmt, 0))
+        }
+        return results.isEmpty ? "empty" : results.joined(separator: "; ")
+    }
+
+    func checkpointWAL() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let handle = db {
+            _ = sqlite3_wal_checkpoint_v2(handle, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+        }
+    }
+
+    func listSchemaMigrations(limit: Int = 50) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT id, release_id, applied_at FROM schema_migrations ORDER BY applied_at DESC LIMIT ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "id": colString(stmt, 0),
+                "release_id": colString(stmt, 1),
+                "applied_at": colString(stmt, 2)
+            ])
+        }
+        return out
+    }
+
+    func applySQLMigrationsTransactionally(
+        releaseID: String,
+        migrations: [(id: String, upSQL: String, downSQL: String)]
+    ) throws -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        var applied: [String] = []
+        try execRaw("BEGIN IMMEDIATE;")
+        do {
+            for mig in migrations {
+                var checkStmt: OpaquePointer?
+                guard sqlite3_prepare_v2(handle, "SELECT 1 FROM schema_migrations WHERE id = ?", -1, &checkStmt, nil) == SQLITE_OK else {
+                    throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+                }
+                sqlite3_bind_text(checkStmt, 1, mig.id, -1, ZIGVEE_SQLITE_TRANSIENT)
+                let alreadyApplied = (sqlite3_step(checkStmt) == SQLITE_ROW)
+                sqlite3_finalize(checkStmt)
+                if alreadyApplied { continue }
+
+                try execRaw(mig.upSQL)
+
+                var insStmt: OpaquePointer?
+                let insSQL = "INSERT INTO schema_migrations (id, release_id, up_sql, down_sql, applied_at) VALUES (?, ?, ?, ?, ?)"
+                guard sqlite3_prepare_v2(handle, insSQL, -1, &insStmt, nil) == SQLITE_OK else {
+                    throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+                }
+                defer { sqlite3_finalize(insStmt) }
+                sqlite3_bind_text(insStmt, 1, mig.id, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(insStmt, 2, releaseID, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(insStmt, 3, mig.upSQL, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(insStmt, 4, mig.downSQL, -1, ZIGVEE_SQLITE_TRANSIENT)
+                sqlite3_bind_text(insStmt, 5, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+                guard sqlite3_step(insStmt) == SQLITE_DONE else {
+                    throw ZigveeDatabaseError.stepFailed(lastError(handle))
+                }
+                applied.append(mig.id)
+            }
+            if !applied.isEmpty {
+                let nextVer = max(1, schemaUserVersion()) + applied.count
+                try execRaw("PRAGMA user_version = \(nextVer);")
+            }
+            try execRaw("COMMIT;")
+        } catch {
+            try? execRaw("ROLLBACK;")
+            throw error
+        }
+        return applied
+    }
+
+    func upsertHotModule(
+        name: String,
+        currentVersion: String,
+        currentPath: String,
+        currentSHA256: String,
+        oldVersion: String,
+        oldPath: String,
+        stateJSON: String
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT OR REPLACE INTO hot_modules
+        (name, current_version, current_path, current_sha256, old_version, old_path, state_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, name, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, currentVersion, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, currentPath, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, currentSHA256, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, oldVersion, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 6, oldPath, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, stateJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 8, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func getHotModuleState(name: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT state_json FROM hot_modules WHERE name = ?", -1, &stmt, nil) == SQLITE_OK else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, name, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return colString(stmt, 0)
+    }
+
+    func insertHotUpgradeRecord(
+        releaseID: String,
+        fromVersion: String,
+        toVersion: String,
+        status: String,
+        summary: String,
+        phasesJSON: String
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        INSERT INTO hot_upgrades (release_id, from_version, to_version, status, summary, phases_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, releaseID, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, fromVersion, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, toVersion, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, status, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, summary, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 6, phasesJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listHotUpgrades(limit: Int = 25) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT id, release_id, from_version, to_version, status, summary, phases_json, created_at FROM hot_upgrades ORDER BY id DESC LIMIT ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "id": Int(sqlite3_column_int64(stmt, 0)),
+                "release_id": colString(stmt, 1),
+                "from_version": colString(stmt, 2),
+                "to_version": colString(stmt, 3),
+                "status": colString(stmt, 4),
+                "summary": colString(stmt, 5),
+                "phases_json": colString(stmt, 6),
+                "created_at": colString(stmt, 7)
+            ])
+        }
+        return out
+    }
+
+    func upsertHotPatchRecord(
+        patchID: String,
+        version: String,
+        status: String,
+        description: String,
+        backupPath: String,
+        filesJSON: String
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let now = isoNow()
+        let sql = """
+        INSERT OR REPLACE INTO hot_patches
+        (patch_id, version, status, description, backup_path, files_json, applied_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, patchID, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, version, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, status, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, description, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, backupPath, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 6, filesJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 7, now, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 8, now, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func updateHotPatchStatus(patchID: String, status: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "UPDATE hot_patches SET status = ?, updated_at = ? WHERE patch_id = ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, status, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, patchID, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func listHotPatches(limit: Int = 25) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [] }
+        let sql = "SELECT patch_id, version, status, description, backup_path, files_json, applied_at, updated_at FROM hot_patches ORDER BY updated_at DESC LIMIT ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append([
+                "patch_id": colString(stmt, 0),
+                "version": colString(stmt, 1),
+                "status": colString(stmt, 2),
+                "description": colString(stmt, 3),
+                "backup_path": colString(stmt, 4),
+                "files_json": colString(stmt, 5),
+                "applied_at": colString(stmt, 6),
+                "updated_at": colString(stmt, 7)
+            ])
+        }
+        return out
     }
 }

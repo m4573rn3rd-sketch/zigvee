@@ -38,6 +38,10 @@ struct CLIOptions: Equatable {
     var mcpPort: UInt16 = 8090
     var mcpAPIKey: String = ""
     var mcpUpstreamURL: URL? = nil
+    var mcpInheritFD: Int32? = nil
+    var hotStorageDir: URL? = nil
+    var patchApplyPath: URL? = nil
+    var runSanityCheck: Bool = false
     var imageModelPath: URL? = nil
     var imageModelsDir: URL? = nil
     var musicEngineDir: URL? = nil
@@ -169,6 +173,18 @@ struct CLIOptions: Equatable {
                     throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --mcp-upstream URL: \(raw)"])
                 }
                 opts.mcpUpstreamURL = parsed
+            case "--mcp-inherit-fd":
+                let val = try requireValue(arg)
+                guard let fd = Int32(val), fd >= 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --mcp-inherit-fd: \(val)"])
+                }
+                opts.mcpInheritFD = fd
+            case "--hot-modules-dir":
+                opts.hotStorageDir = expandPath(try requireValue(arg))
+            case "--patch-apply":
+                opts.patchApplyPath = expandPath(try requireValue(arg))
+            case "--sanity-check":
+                opts.runSanityCheck = true
             case "--image-model":
                 opts.imageModelPath = expandPath(try requireValue(arg))
             case "--image-models-dir":
@@ -347,6 +363,10 @@ struct CLIOptions: Equatable {
           --mcp-port <port>         MCP server port (default: 8090)
           --mcp-api-key <key>       Optional Bearer token for MCP server auth
           --mcp-upstream <url>      Optional upstream OpenAI/Ollama base URL
+          --hot-modules-dir <dir>   Directory for Level 1/2/3 hot-swappable modules & patch backups
+          --mcp-inherit-fd <fd>     Adopt an already-bound listening socket FD for zero-downtime execv handoff
+          --patch-apply <path>      Apply a Level 3 runtime patch bundle (patch.json or dir) with sanity_check()
+          --sanity-check            Run system_information:sanity_check() (SQLite, FTS5, modules, patches)
           --image-model <path>      Optional diffusion model (.gguf/.safetensors) for MCP image generation
           --image-models-dir <dir>  Optional directory containing image diffusion models
           --music-engine-dir <dir>  Optional directory containing music engine (ace-lm / ace-synth)

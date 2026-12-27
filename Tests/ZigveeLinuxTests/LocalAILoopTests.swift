@@ -289,11 +289,15 @@ final class LocalAILoopTests: XCTestCase {
 
         let counts = db.tableCounts()
 
-        XCTAssertEqual(counts.count, 16)
+        XCTAssertEqual(counts.count, 20)
         XCTAssertEqual(counts["kv_store"], 1)
         XCTAssertEqual(counts["memory_notes"], 1)
         XCTAssertEqual(counts["autoloop_features"], 1)
         XCTAssertEqual(counts["autoloop_errors"], 0)
+        XCTAssertEqual(counts["schema_migrations"], 0)
+        XCTAssertEqual(counts["hot_modules"], 0)
+        XCTAssertEqual(counts["hot_upgrades"], 0)
+        XCTAssertEqual(counts["hot_patches"], 0)
         XCTAssertEqual(counts["conversations"], 0)
     }
 
