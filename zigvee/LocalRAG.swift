@@ -361,4 +361,15 @@ enum LocalRAG {
         }
         return "Sources:\n" + lines.joined(separator: "\n")
     }
+
+    static func formatMarkdownHits(_ hits: [RAGSearchHit]) -> String {
+        if hits.isEmpty {
+            return "_No matching local documents._"
+        } else {
+            let lines = hits.map { hit in
+                "- **\(hit.title)** (\(hit.sourceType)) — \(hit.snippet.replacingOccurrences(of: "\n", with: " "))"
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
 }
