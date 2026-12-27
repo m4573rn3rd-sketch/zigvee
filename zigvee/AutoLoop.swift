@@ -1043,7 +1043,7 @@ enum AutoLoop {
             guard s.hasPrefix("- ") else { continue }
             let rule = s.replacingOccurrences(of: #"^- \[\d{4}-\d{2}-\d{2}\]\s*"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if rule.isEmpty || rule.contains("SwiftDriver") || rule.contains("SwiftCompile normal") || rule.contains("drop or rename `REPLACE`") {
+            if rule.isEmpty || rule.contains("SwiftDriver") || rule.contains("SwiftCompile normal") || rule.contains("drop or rename `REPLACE`") || rule.contains("isValidMIMEType") {
                 continue
             }
             if !cleaned.contains(where: { $0.lowercased() == rule.lowercased() }) {
@@ -1582,7 +1582,16 @@ enum AutoLoop {
                 Exact verbatim last 28 lines of `\(relPath)` (you MUST keep ALL existing lines intact and insert your new method cleanly before the final closing `}`):
                 \(tailLines)
 
-                Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+                IMPORTANT:
+                - Your new method must be 100% self-contained (do NOT call any undefined helper functions!).
+                - Do NOT wrap your answer in markdown code fences.
+
+                Output ONLY this exact format:
+                <<<SEARCH
+                <exact verbatim lines copied from the last 28 lines above>
+                ===REPLACE
+                <those exact same lines with your new Swift method inserted cleanly before the final `}`>
+                >>>END
                 """
             )
         }
@@ -1601,11 +1610,22 @@ enum AutoLoop {
             let relPath = autonomousTargetFiles[(cycle + offset + 3) % count]
             let fullURL = repoRoot.appendingPathComponent(relPath)
             guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
-            let sigs = text.components(separatedBy: .newlines).filter { line in
+            var scopedSigs: [String] = []
+            var currentType = ""
+            for line in text.components(separatedBy: .newlines) {
                 let t = line.trimmingCharacters(in: .whitespaces)
-                return (t.hasPrefix("static func ") || t.hasPrefix("func ")) && !t.contains("private ")
-            }.prefix(25).map { $0.trimmingCharacters(in: .whitespaces) }
-            guard !sigs.isEmpty else { continue }
+                if (t.hasPrefix("enum ") || t.hasPrefix("struct ") || t.hasPrefix("final class ") || t.hasPrefix("class ")) && !t.hasPrefix("private ") {
+                    currentType = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
+                    scopedSigs.append("// Inside \(currentType)")
+                } else if (t.hasPrefix("static func ") || t.hasPrefix("func ")) && !t.contains("private ") {
+                    scopedSigs.append("  \(t)")
+                }
+                if scopedSigs.count >= 35 { break }
+            }
+            guard !scopedSigs.isEmpty else { continue }
+            let extraHint = relPath.hasSuffix("CLIOptions.swift")
+                ? "\nValid CLI flags in CLIOptions.parse (ALWAYS pass \"zigvee\" as argv[0], NEVER invent flags):\n--model, --models-dir, --ctx-size, --temp, --max-tokens, --no-tools, --yes, --no-think, --list-models, --serve-mcp, --mcp-port, --serve-web, --web-port, --inspect-model, --optimize-model, --quantize, --prune, --benchmark-model, --benchmark-history, --rag-index, --rag-search, --db-stats, --json, --autoloop, --overnight, --forever, --hours, --max-iterations, --autoloop-branch, --autoloop-report\n"
+                : ""
             let baseName = URL(fileURLWithPath: relPath).deletingPathExtension().lastPathComponent
             let fnName = "testLocalAI_Auto_\(baseName)_C\(cycle)"
             let tid = "autotest_\(baseName.lowercased())_c\(cycle)"
@@ -1622,11 +1642,11 @@ enum AutoLoop {
                 prompt: """
                 Write ONE brand-new Swift XCTest method named `func \(fnName)() throws` for `LocalAILoopTests` that tests real edge cases (empty inputs, invalid inputs, boundary values, Unicode, or error handling) of APIs in `\(relPath)` so bugs are caught before they happen.
 
-                Available methods in `\(relPath)`:
-                \(sigs.joined(separator: "\n"))
-
+                Available types & methods in `\(relPath)` (call static methods on the exact enclosing type shown!):
+                \(scopedSigs.joined(separator: "\n"))
+                \(extraHint)
                 Rules:
-                - Use ONLY verified APIs from the list above (check parameter labels carefully!).
+                - Use ONLY verified types, parameter labels, and CLI flags from the list above.
                 - If you need temporary files or SQLite DBs, ALWAYS use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` + `createDirectory` + `defer { try? FileManager.default.removeItem(at: tmp) }`.
                 - Test must be 100% deterministic and pass twice in a row.
 

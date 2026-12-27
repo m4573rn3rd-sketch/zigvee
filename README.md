@@ -175,7 +175,8 @@ zigvee --gui
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/` (or `/ui`, `/docs`) | Interactive MCP Web Console with **Live Autonomous Coder Stream**, **Pause / Resume** buttons, **Live SQLite Task Queue** (3s refresh), Tool Runner, Chat Tester, and Memory API |
+| `GET` | `/` (or `/ui`, `/docs`) | Interactive MCP Web Console with clickable **Live Autonomous Coder Stream**, **Pause / Resume** buttons, **Live SQLite Task Queue** with Started/Duration & cumulative time tracking, Tool Runner, Chat Tester, and Memory API |
+| `GET` | `/coder` (or `/live`) | Dedicated fullscreen pop-out Live Autonomous Coder window with 1s live streaming code terminal, ticking stopwatch, and Pause / Resume / Fullscreen controls |
 | `GET` | `/api/v1/status` | Host telemetry, loaded models, capabilities, endpoints, and live task snapshot |
 | `GET` | `/api/v1/tasks` | SQLite-backed (`zigvee.db` → `mcp_tasks`) live queue of active, queued & recent AutoLoop, LLM, and media jobs |
 | `GET` | `/api/v1/autoloop/live` | Real-time streaming code buffer, active task/cycle state, pause flag, token savings & error telemetry |

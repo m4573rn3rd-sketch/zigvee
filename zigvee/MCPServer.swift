@@ -252,10 +252,21 @@ final class MCPTaskTracker: @unchecked Sendable {
                 default: recent.append(item)
                 }
             }
+            let activeElapsed = active.reduce(0) { $0 + (($1["elapsed_seconds"] as? Int) ?? 0) }
+            let totalElapsed = rows.reduce(0) { acc, row in
+                let cStr = (row["created_at"] as? String) ?? ""
+                let sStr = (row["started_at"] as? String) ?? ""
+                let fStr = (row["finished_at"] as? String) ?? ""
+                let refStart = iso.date(from: sStr) ?? iso.date(from: cStr) ?? now
+                let refEnd = iso.date(from: fStr) ?? now
+                return acc + max(0, Int(refEnd.timeIntervalSince(refStart)))
+            }
             return [
                 "source": "sqlite",
                 "active_count": active.count,
                 "queued_count": queued.count,
+                "active_elapsed_seconds": activeElapsed,
+                "total_elapsed_seconds": totalElapsed,
                 "active": active,
                 "queued": queued,
                 "recent": Array(recent.prefix(maxRecent))
@@ -661,6 +672,11 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         if req.method == "GET" && req.path == "/health" {
             sendJSON(fd: fd, object: await buildHealthPayload())
+            return
+        }
+
+        if req.method == "GET" && (req.path == "/coder" || req.path == "/live") {
+            sendHTML(fd: fd, html: buildLiveCoderHTML())
             return
         }
 
@@ -3012,29 +3028,33 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
             <section class="card" style="margin-bottom:1.25rem;">
               <h2>
-                <span>Live Autonomous Coder <span class="pill" id="autoloop-status-pill" style="margin-left:0.4rem;">Idle</span></span>
+                <span>
+                  <a href="/coder" target="_blank" style="color:inherit;text-decoration:none;" title="Open Live Autonomous Coder in its own fullscreen window">Live Autonomous Coder ↗</a>
+                  <span class="pill" id="autoloop-status-pill" style="margin-left:0.4rem;">Idle</span>
+                </span>
                 <span style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
                   <span class="sub" id="autoloop-savings-pill">0 local tok · $0.00 saved</span>
+                  <a href="/coder" target="_blank" style="text-decoration:none;"><button type="button" style="padding:0.35rem 0.75rem;">⛶ Pop Out Window</button></a>
                   <button type="button" id="autoloop-pause-btn" style="padding:0.35rem 0.75rem;">⏸ Pause</button>
                   <button type="button" class="primary" id="autoloop-resume-btn" style="padding:0.35rem 0.75rem;">▶ Resume</button>
                 </span>
               </h2>
               <div class="sub" id="autoloop-meta" style="margin-bottom:0.55rem;">Waiting for <code>zigvee --autoloop</code>…</div>
-              <pre id="live-code-stream" style="min-height:240px;max-height:420px;white-space:pre-wrap;word-break:break-word;font-size:0.8rem;line-height:1.45;">No live coding stream yet. Start `zigvee --autoloop --forever --mcp-url http://127.0.0.1:8090` to stream Swift code &amp; test output in real time.</pre>
+              <pre id="live-code-stream" style="min-height:240px;max-height:420px;white-space:pre-wrap;word-break:break-word;font-size:0.8rem;line-height:1.45;cursor:pointer;" title="Click to open in its own fullscreen window" onclick="window.open('/coder', '_blank')">No live coding stream yet. Start `zigvee --autoloop --forever --mcp-url http://127.0.0.1:8090` to stream Swift code &amp; test output in real time.</pre>
             </section>
 
             <section class="card" style="margin-bottom:1.25rem;">
               <h2>
-                <span>Live Task Queue <span class="pill" id="queue-count-pill" style="margin-left:0.4rem;">Idle</span></span>
-                <span class="sub"><code>GET /api/v1/tasks</code> · auto-updates every 3s</span>
+                <span>Live Task Queue <span class="pill" id="queue-count-pill" style="margin-left:0.4rem;">Idle</span> <span class="pill" id="queue-time-pill" style="margin-left:0.3rem;">Total: 0s</span></span>
+                <span class="sub"><code>GET /api/v1/tasks</code> · SQLite live timer</span>
               </h2>
               <div style="overflow-x:auto;">
                 <table>
                   <thead>
-                    <tr><th>Status</th><th>Job</th><th>Stage</th><th>Prompt</th><th>Elapsed</th></tr>
+                    <tr><th>Status</th><th>Job</th><th>Stage</th><th>Prompt</th><th>Started</th><th>Duration</th></tr>
                   </thead>
                   <tbody id="task-queue-body">
-                    <tr><td colspan="5" style="color:var(--muted);">No active or recent tasks yet.</td></tr>
+                    <tr><td colspan="6" style="color:var(--muted);">No active or recent tasks yet.</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -3250,15 +3270,31 @@ final class BuiltInMCPServer: @unchecked Sendable {
             }
 
             function fmtElapsed(sec) {
-              const s = Math.max(0, Number(sec) || 0);
-              if (s < 60) return s + "s";
-              const m = Math.floor(s / 60);
-              return m + "m " + (s % 60) + "s";
+              const s = Math.max(0, Math.floor(Number(sec) || 0));
+              const h = Math.floor(s / 3600);
+              const m = Math.floor((s % 3600) / 60);
+              const r = s % 60;
+              if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(r).padStart(2, "0")}s`;
+              if (m > 0) return `${m}m ${String(r).padStart(2, "0")}s`;
+              return `${r}s`;
             }
 
+            function fmtClock(iso) {
+              if (!iso) return "—";
+              const d = new Date(iso);
+              if (isNaN(d.getTime())) return iso;
+              return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+            }
+
+            let lastTasksSnapshot = null;
+            let lastTasksFetchedAt = Date.now();
+
             function renderTasks(q) {
+              lastTasksSnapshot = q;
+              const drift = Math.max(0, Math.floor((Date.now() - lastTasksFetchedAt) / 1000));
               const body = document.getElementById("task-queue-body");
               const pill = document.getElementById("queue-count-pill");
+              const timePill = document.getElementById("queue-time-pill");
               const active = q.active || [];
               const queued = q.queued || [];
               const recent = q.recent || [];
@@ -3271,10 +3307,17 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 pill.style.borderColor = "var(--border)";
                 pill.style.color = "var(--muted)";
               }
+              const activeSec = (Number(q.active_elapsed_seconds) || 0) + (active.length * drift);
+              const totalSec = (Number(q.total_elapsed_seconds) || 0) + (active.length * drift);
+              if (timePill) {
+                timePill.textContent = active.length > 0
+                  ? `Active: ${fmtElapsed(activeSec)} · Total: ${fmtElapsed(totalSec)}`
+                  : `Total Tracked: ${fmtElapsed(totalSec)}`;
+              }
               const all = [...active, ...queued, ...recent];
               body.innerHTML = "";
               if (all.length === 0) {
-                body.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No active or recent tasks yet.</td></tr>';
+                body.innerHTML = '<tr><td colspan="6" style="color:var(--muted);">No active or recent tasks yet.</td></tr>';
                 return;
               }
               all.forEach((t) => {
@@ -3291,8 +3334,12 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 td4.style.color = "var(--muted)";
                 td4.textContent = t.prompt || "";
                 const td5 = document.createElement("td");
-                td5.innerHTML = `<code>${fmtElapsed(t.elapsed_seconds)}</code>`;
-                tr.append(td1, td2, td3, td4, td5);
+                td5.style.color = "var(--muted)";
+                td5.innerHTML = `<code>${fmtClock(t.started_at || t.created_at)}</code>`;
+                const td6 = document.createElement("td");
+                const liveDur = (Number(t.elapsed_seconds) || 0) + (t.status === "running" ? drift : 0);
+                td6.innerHTML = `<code>${fmtElapsed(liveDur)}</code>`;
+                tr.append(td1, td2, td3, td4, td5, td6);
                 body.appendChild(tr);
               });
             }
@@ -3300,10 +3347,18 @@ final class BuiltInMCPServer: @unchecked Sendable {
             async function pollTasks() {
               try {
                 const res = await fetch("/api/v1/tasks", { headers: authHeaders() });
-                if (res.ok) renderTasks(await res.json());
+                if (res.ok) {
+                  lastTasksFetchedAt = Date.now();
+                  renderTasks(await res.json());
+                }
               } catch {}
             }
             setInterval(pollTasks, 3000);
+            setInterval(() => {
+              if (lastTasksSnapshot && (lastTasksSnapshot.active || []).length > 0) {
+                renderTasks(lastTasksSnapshot);
+              }
+            }, 1000);
 
             async function pollAutoLoopLive() {
               try {
@@ -3451,6 +3506,154 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
             document.getElementById("refresh-btn").addEventListener("click", loadStatus);
             loadStatus();
+          </script>
+        </body>
+        </html>
+        """
+    }
+
+    private func buildLiveCoderHTML() -> String {
+        let serverTitle = Self.escapeHTML(config.serverName)
+        let version = Self.escapeHTML(AppMetadata.version)
+        return """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Zigvee Live Autonomous Coder — \(serverTitle)</title>
+          <style>
+            :root {
+              --bg: #070b14;
+              --panel: #0f172a;
+              --border: rgba(148, 163, 184, 0.22);
+              --text: #e2e8f0;
+              --muted: #94a3b8;
+              --accent: #38bdf8;
+              --ok: #34d399;
+              --warn: #fbbf24;
+            }
+            * { box-sizing: border-box; margin: 0; padding: 0; }
+            html, body { height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+            .shell { display: flex; flex-direction: column; height: 100vh; padding: 0.75rem 1rem; gap: 0.65rem; }
+            .bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.6rem; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem 0.9rem; }
+            .left, .right { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+            .title { font-weight: 800; font-size: 1rem; letter-spacing: -0.01em; }
+            .pill { font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56, 189, 248, 0.1); }
+            .meta { font-size: 0.82rem; color: var(--muted); }
+            .meta code { color: #7dd3fc; background: rgba(15, 23, 42, 0.9); padding: 0.1rem 0.35rem; border-radius: 4px; }
+            button, a.btn { background: #1e293b; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem 0.75rem; font-size: 0.8rem; font-weight: 600; cursor: pointer; text-decoration: none; }
+            button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+            button:disabled { opacity: 0.45; cursor: not-allowed; }
+            pre#code { flex: 1; overflow: auto; background: #030712; border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.15rem; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.88rem; line-height: 1.5; color: #e2e8f0; white-space: pre-wrap; word-break: break-word; }
+          </style>
+        </head>
+        <body>
+          <div class="shell">
+            <div class="bar">
+              <div class="left">
+                <span class="title">⚡ Zigvee Live Coder</span>
+                <span class="pill" id="status-pill">Connecting…</span>
+                <span class="pill" id="timer-pill" style="color:var(--ok);border-color:rgba(52,211,153,0.35);background:rgba(52,211,153,0.1);">Active: 0s</span>
+                <span class="meta" id="savings-meta">0 local tok · $0.00 saved</span>
+              </div>
+              <div class="right">
+                <button type="button" id="pause-btn">⏸ Pause</button>
+                <button type="button" class="primary" id="resume-btn">▶ Resume</button>
+                <button type="button" id="fs-btn">⛶ Fullscreen</button>
+                <a class="btn" href="/">← Dashboard</a>
+              </div>
+            </div>
+            <div class="meta" id="task-meta">Waiting for <code>zigvee --autoloop</code> on \(serverTitle) (v\(version))…</div>
+            <pre id="code">Connecting to /api/v1/autoloop/live…</pre>
+          </div>
+          <script>
+            function authHeaders() {
+              const k = sessionStorage.getItem("zigvee-mcp-key") || "";
+              return k ? { "Authorization": "Bearer " + k } : {};
+            }
+            function fmtDur(sec) {
+              const s = Math.max(0, Math.floor(Number(sec) || 0));
+              const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+              if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(r).padStart(2, "0")}s`;
+              if (m > 0) return `${m}m ${String(r).padStart(2, "0")}s`;
+              return `${r}s`;
+            }
+            let activeBase = 0, totalBase = 0, activeCount = 0, fetchedAt = Date.now();
+            async function poll() {
+              try {
+                const [lRes, tRes] = await Promise.all([
+                  fetch("/api/v1/autoloop/live", { headers: authHeaders() }),
+                  fetch("/api/v1/tasks", { headers: authHeaders() })
+                ]);
+                if (lRes.ok) {
+                  const data = await lRes.json();
+                  const st = data.state || {};
+                  const s = data.savings || {};
+                  const pill = document.getElementById("status-pill");
+                  const pauseBtn = document.getElementById("pause-btn");
+                  const resumeBtn = document.getElementById("resume-btn");
+                  document.getElementById("savings-meta").textContent = `${(s.totalTokens || 0).toLocaleString()} local tok · ~$${Number(s.estimatedUSDSaved || 0).toFixed(2)} saved · ✅ ${st.committed || 0} · ↩️ ${st.reverted || 0}`;
+                  if (data.paused) {
+                    pill.textContent = "PAUSED";
+                    pill.style.color = "var(--warn)";
+                    pauseBtn.disabled = true; resumeBtn.disabled = false;
+                  } else if (st.running) {
+                    pill.textContent = st.forever ? `FOREVER · Cycle ${st.cycle || 1} · #${st.iteration || 0}` : `RUNNING · #${st.iteration || 0}`;
+                    pill.style.color = "var(--accent)";
+                    pauseBtn.disabled = false; resumeBtn.disabled = true;
+                  } else {
+                    pill.textContent = "IDLE";
+                    pill.style.color = "var(--muted)";
+                    pauseBtn.disabled = false; resumeBtn.disabled = false;
+                  }
+                  if (st.taskTitle) {
+                    document.getElementById("task-meta").innerHTML = `<strong>${st.mode || "AutoLoop"}</strong> · <code>${st.targetFile || ""}</code> · ${st.taskTitle} — <em>${st.stage || ""}</em>`;
+                  }
+                  const pre = document.getElementById("code");
+                  if (typeof data.stream === "string" && data.stream.length > 0) {
+                    const atBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 80;
+                    if (pre.textContent !== data.stream) {
+                      pre.textContent = data.stream;
+                      if (atBottom) pre.scrollTop = pre.scrollHeight;
+                    }
+                  }
+                }
+                if (tRes.ok) {
+                  const t = await tRes.json();
+                  activeBase = Number(t.active_elapsed_seconds) || 0;
+                  totalBase = Number(t.total_elapsed_seconds) || 0;
+                  activeCount = (t.active || []).length;
+                  fetchedAt = Date.now();
+                }
+              } catch {}
+            }
+            function tickTimer() {
+              const drift = Math.max(0, Math.floor((Date.now() - fetchedAt) / 1000));
+              const act = activeBase + activeCount * drift;
+              const tot = totalBase + activeCount * drift;
+              document.getElementById("timer-pill").textContent = activeCount > 0
+                ? `Active: ${fmtDur(act)} · Total: ${fmtDur(tot)}`
+                : `Total Tracked: ${fmtDur(tot)}`;
+            }
+            document.getElementById("pause-btn").addEventListener("click", async () => {
+              await fetch("/api/v1/autoloop/pause", { method: "POST", headers: authHeaders() });
+              poll();
+            });
+            document.getElementById("resume-btn").addEventListener("click", async () => {
+              await fetch("/api/v1/autoloop/resume", { method: "POST", headers: authHeaders() });
+              poll();
+            });
+            document.getElementById("fs-btn").addEventListener("click", () => {
+              if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen?.();
+              } else {
+                document.exitFullscreen?.();
+              }
+            });
+            poll();
+            setInterval(poll, 1000);
+            setInterval(tickTimer, 1000);
           </script>
         </body>
         </html>
