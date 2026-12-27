@@ -1436,4 +1436,85 @@ final class LinuxCoreTests: XCTestCase {
         let (_, afterOutResp) = try await URLSession.shared.data(for: cookieReq)
         XCTAssertEqual((afterOutResp as? HTTPURLResponse)?.statusCode, 401)
     }
+
+    func testMCPServerAutoLoopWorkspaceConfigAndFeatureRequestQueue() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-featqueue-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let fakeRepo = tmp.appendingPathComponent("sample_repo")
+        try FileManager.default.createDirectory(at: fakeRepo.appendingPathComponent("zigvee"), withIntermediateDirectories: true)
+        try "// swift-tools-version: 5.9\n".write(to: fakeRepo.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        try "struct Demo {\n    func hello() -> String { \"hi\" }\n}\n".write(to: fakeRepo.appendingPathComponent("zigvee/Zigvee.swift"), atomically: true, encoding: .utf8)
+
+        let mem = MemoryStore(directory: tmp.appendingPathComponent("memory"))
+        let server = BuiltInMCPServer(
+            config: BuiltInMCPServerConfig(
+                host: "127.0.0.1",
+                port: 0,
+                apiKey: "",
+                serverName: "zigvee-featqueue-test",
+                hotStorageDir: tmp.appendingPathComponent("hot")
+            ),
+            memoryStore: mem
+        ) { nil }
+        try server.start()
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(server.boundPort)"
+
+        func httpJSON(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> (Int, [String: Any]) {
+            var req = URLRequest(url: URL(string: "\(base)\(path)")!)
+            req.httpMethod = method
+            if let body {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            return ((resp as? HTTPURLResponse)?.statusCode ?? 0, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
+        }
+
+        // 1. Configure target codebase directory via POST /api/v1/autoloop/config
+        let (cc, jc) = try await httpJSON("POST", "/api/v1/autoloop/config", body: ["workspace_dir": fakeRepo.path])
+        XCTAssertEqual(cc, 200)
+        XCTAssertEqual(jc["workspace_dir"] as? String, fakeRepo.standardizedFileURL.path)
+        XCTAssertEqual(jc["is_swift_package"] as? Bool, true)
+
+        // Invalid path rejected with 400
+        let (ccBad, _) = try await httpJSON("POST", "/api/v1/autoloop/config", body: ["workspace_dir": "/nonexistent-zigvee-path-xyz"])
+        XCTAssertEqual(ccBad, 400)
+
+        // 2. Post a new feature request -> stored in zigvee.db with status=requested
+        let (cf, jf) = try await httpJSON("POST", "/api/v1/autoloop/features", body: [
+            "title": "Add JSON summary helper",
+            "category": "feature",
+            "target_file": "zigvee/Zigvee.swift",
+            "description": "Add a summary helper method returning JSON stats"
+        ])
+        XCTAssertEqual(cf, 201)
+        let featID = try XCTUnwrap(jf["id"] as? String)
+        XCTAssertEqual(jf["status"] as? String, "requested")
+
+        // 3. AutoLoop discovers user-requested feature FIRST from zigvee.db
+        let db = try ZigveeDatabase.shared(at: mem.databaseURL)
+        let tasks = AutoLoop.discoverUserRequestedFeatureTasks(repoRoot: fakeRepo, database: db, retiredIDs: [])
+        XCTAssertEqual(tasks.count, 1)
+        XCTAssertEqual(tasks[0].id, featID)
+        XCTAssertEqual(tasks[0].file, "zigvee/Zigvee.swift")
+
+        // 4. GET /api/v1/autoloop/features lists our requested feature & status counts
+        let (cg, jg) = try await httpJSON("GET", "/api/v1/autoloop/features")
+        XCTAssertEqual(cg, 200)
+        XCTAssertEqual((jg["counts_by_status"] as? [String: Any])?["requested"] as? Int, 1)
+
+        // 5. Mark reverted -> Retry sets back to requested -> Delete removes it
+        try db.updateAutoLoopFeatureStatus(id: featID, status: "reverted", rationale: "test")
+        let (cr, jr) = try await httpJSON("POST", "/api/v1/autoloop/features/retry", body: ["id": featID])
+        XCTAssertEqual(cr, 200)
+        XCTAssertEqual(jr["status"] as? String, "requested")
+
+        let (cd, jd) = try await httpJSON("POST", "/api/v1/autoloop/features/delete", body: ["id": featID])
+        XCTAssertEqual(cd, 200)
+        XCTAssertEqual(jd["deleted"] as? Bool, true)
+    }
 }

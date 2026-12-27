@@ -1606,18 +1606,32 @@ final class ZigveeDatabase: @unchecked Sendable {
         }
     }
 
-    func listAutoLoopFeatures(limit: Int = 100) -> [[String: Any]] {
+    func listAutoLoopFeatures(limit: Int = 100, status: String? = nil) -> [[String: Any]] {
         lock.lock()
         defer { lock.unlock() }
         guard let handle = db else { return [] }
-        let sql = """
-        SELECT id, title, category, status, commit_sha, target_file, description, rationale, created_at, updated_at
-        FROM autoloop_features ORDER BY updated_at DESC LIMIT ?
-        """
+        let cleanStatus = status?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sql: String
+        if !cleanStatus.isEmpty {
+            sql = """
+            SELECT id, title, category, status, commit_sha, target_file, description, rationale, created_at, updated_at
+            FROM autoloop_features WHERE status = ? ORDER BY created_at ASC LIMIT ?
+            """
+        } else {
+            sql = """
+            SELECT id, title, category, status, commit_sha, target_file, description, rationale, created_at, updated_at
+            FROM autoloop_features ORDER BY updated_at DESC LIMIT ?
+            """
+        }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        if !cleanStatus.isEmpty {
+            sqlite3_bind_text(stmt, 1, cleanStatus, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, Int32(max(1, limit)))
+        } else {
+            sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        }
         var out: [[String: Any]] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             out.append([
@@ -1632,6 +1646,72 @@ final class ZigveeDatabase: @unchecked Sendable {
                 "createdAt": colString(stmt, 8),
                 "updatedAt": colString(stmt, 9)
             ])
+        }
+        return out
+    }
+
+    func updateAutoLoopFeatureStatus(id: String, status: String, commitSHA: String? = nil, rationale: String? = nil) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = """
+        UPDATE autoloop_features
+        SET status = ?,
+            commit_sha = COALESCE(?, commit_sha),
+            rationale = COALESCE(?, rationale),
+            updated_at = ?
+        WHERE id = ?
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, status, -1, ZIGVEE_SQLITE_TRANSIENT)
+        if let sha = commitSHA {
+            sqlite3_bind_text(stmt, 2, sha, -1, ZIGVEE_SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, 2)
+        }
+        if let rat = rationale {
+            sqlite3_bind_text(stmt, 3, String(rat.prefix(400)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, 3)
+        }
+        sqlite3_bind_text(stmt, 4, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func deleteAutoLoopFeature(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "DELETE FROM autoloop_features WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func autoLoopFeatureStatusCounts() -> [String: Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return [:] }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT status, count(*) FROM autoloop_features GROUP BY status", -1, &stmt, nil) == SQLITE_OK else {
+            return [:]
+        }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String: Int] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out[colString(stmt, 0)] = Int(sqlite3_column_int64(stmt, 1))
         }
         return out
     }

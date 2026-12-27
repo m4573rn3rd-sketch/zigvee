@@ -864,6 +864,24 @@ final class BuiltInMCPServer: @unchecked Sendable {
         case ("POST", "/api/v1/autoloop/resume"):
             handleAutoLoopPauseControl(fd: fd, paused: false)
 
+        case ("GET", "/api/v1/autoloop/config"):
+            handleAutoLoopConfigGet(fd: fd)
+
+        case ("POST", "/api/v1/autoloop/config"):
+            handleAutoLoopConfigPost(fd: fd, body: req.body)
+
+        case ("GET", "/api/v1/autoloop/features"):
+            handleAutoLoopFeaturesGet(fd: fd)
+
+        case ("POST", "/api/v1/autoloop/features"):
+            handleAutoLoopFeaturesPost(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/autoloop/features/retry"):
+            handleAutoLoopFeatureRetry(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/autoloop/features/delete"):
+            handleAutoLoopFeatureDelete(fd: fd, body: req.body)
+
         case ("GET", "/api/v1/hot/status"):
             sendJSON(fd: fd, object: hotSwap.statusSnapshot())
 
@@ -1287,6 +1305,43 @@ final class BuiltInMCPServer: @unchecked Sendable {
                         "limit": ["type": "integer"]
                     ],
                     "required": []
+                ]
+            ],
+            [
+                "name": "autoloop_post_feature",
+                "description": "Post a new feature request into zigvee.db (status=requested) so the AutoLoop prioritizes building, testing, and committing it.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "title": ["type": "string"],
+                        "description": ["type": "string"],
+                        "target_file": ["type": "string"],
+                        "category": ["type": "string"],
+                        "rationale": ["type": "string"]
+                    ],
+                    "required": ["title"]
+                ]
+            ],
+            [
+                "name": "autoloop_list_features",
+                "description": "List all AutoLoop feature requests, built/committed features, and status counts from zigvee.db.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "status": ["type": "string", "description": "Optional status filter: requested, in_progress, committed, proposed, reverted."]
+                    ],
+                    "required": []
+                ]
+            ],
+            [
+                "name": "autoloop_set_workspace",
+                "description": "Configure the local codebase directory path that zigvee --autoloop should improve (persisted in zigvee.db).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "workspace_dir": ["type": "string", "description": "Absolute path to the SwiftPM/git project directory."]
+                    ],
+                    "required": ["workspace_dir"]
                 ]
             ]
         ]
@@ -1748,6 +1803,40 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 let reward = (args["reward"] as? Double) ?? Double((args["reward"] as? Int) ?? 0)
                 let tags = (args["tags"] as? [String]) ?? []
                 return Self.prettyJSONString(try jepa.storeMemory(state: state, action: action, outcome: outcome, reward: reward, tags: tags))
+            } catch { return "Error: \(error.localizedDescription)" }
+
+        case "autoloop_post_feature":
+            guard let db = database else { return "Error: zigvee.db unavailable." }
+            let title = ((args["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { return "Error: 'title' is required." }
+            let desc = (args["description"] as? String) ?? ""
+            let target = (args["target_file"] as? String) ?? ""
+            let cat = ((args["category"] as? String) ?? "feature").lowercased()
+            let rat = (args["rationale"] as? String) ?? ""
+            let id = "req-\(UUID().uuidString.prefix(8).lowercased())"
+            do {
+                try db.upsertAutoLoopFeature(id: id, title: title, category: cat, status: "requested", targetFile: target, description: desc, rationale: rat)
+                return Self.prettyJSONString(["ok": true, "id": id, "title": title, "status": "requested", "targetFile": target])
+            } catch { return "Error: \(error.localizedDescription)" }
+
+        case "autoloop_list_features":
+            guard let db = database else { return "Error: zigvee.db unavailable." }
+            let status = args["status"] as? String
+            let list = db.listAutoLoopFeatures(limit: 100, status: status)
+            return Self.prettyJSONString(["count": list.count, "counts_by_status": db.autoLoopFeatureStatusCounts(), "features": list])
+
+        case "autoloop_set_workspace":
+            guard let db = database else { return "Error: zigvee.db unavailable." }
+            let rawDir = ((args["workspace_dir"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawDir.isEmpty else { return "Error: 'workspace_dir' is required." }
+            let expanded = expandPath(rawDir).standardizedFileURL
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: expanded.path, isDirectory: &isDir), isDir.boolValue else {
+                return "Error: Directory does not exist: \(expanded.path)"
+            }
+            do {
+                try AutoLoop.saveWorkspaceDirectory(expanded.path, database: db)
+                return Self.prettyJSONString(buildAutoLoopConfigPayload())
             } catch { return "Error: \(error.localizedDescription)" }
 
         default:
@@ -3716,6 +3805,16 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "/health": ["get": ["summary": "Unauthenticated server health and model readiness"]],
                 "/api/v1/status": ["get": ["summary": "Detailed host, model, tool, and endpoint status"]],
                 "/api/v1/tasks": ["get": ["summary": "Live task queue (running, queued, and recent MCP jobs)"]],
+                "/api/v1/autoloop/config": [
+                    "get": ["summary": "Get AutoLoop codebase workspace directory, git branch, and recent commits"],
+                    "post": ["summary": "Update AutoLoop target codebase directory in zigvee.db"]
+                ],
+                "/api/v1/autoloop/features": [
+                    "get": ["summary": "List AutoLoop feature requests, built/committed features, and build counts from zigvee.db"],
+                    "post": ["summary": "Post a new feature request into zigvee.db for AutoLoop to build next"]
+                ],
+                "/api/v1/autoloop/features/retry": ["post": ["summary": "Re-queue a feature back to status=requested"]],
+                "/api/v1/autoloop/features/delete": ["post": ["summary": "Delete a feature entry from autoloop_features"]],
                 "/api/v1/models": ["get": ["summary": "List available chat and image generation models"]],
                 "/api/v1/tools": ["get": ["summary": "List MCP tools and JSON schemas"]],
                 "/api/v1/tools/{name}": ["post": ["summary": "Invoke a built-in MCP tool via plain JSON REST"]],
@@ -3963,6 +4062,69 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
             <section class="card" style="margin-bottom:1.25rem;">
               <h2>
+                <span>AutoLoop Workspace, Feature Queue &amp; Build Tracker <span class="pill" id="feat-built-pill" style="margin-left:0.4rem;">0 built</span> <span class="pill" id="feat-req-pill" style="margin-left:0.25rem;">0 queued</span></span>
+                <span class="sub" id="ws-status-pill">Loading workspace…</span>
+              </h2>
+              <div class="two-col" style="margin-bottom:0.85rem;">
+                <div>
+                  <label for="ws-dir-input">Codebase Directory for AutoLoop to Improve (saved in <code>zigvee.db</code>)</label>
+                  <div class="row" style="margin-top:0.25rem;">
+                    <input id="ws-dir-input" placeholder="/path/to/your/swift/project" style="flex:1;">
+                    <button type="button" class="primary" id="ws-save-btn">Save Directory</button>
+                  </div>
+                  <div class="sub" id="ws-save-msg" style="margin-top:0.4rem;">AutoLoop checks this directory on startup &amp; between cycles.</div>
+                  <label style="margin-top:0.9rem;">Recent Git Commits in Workspace</label>
+                  <div style="overflow-x:auto;max-height:190px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;">
+                    <table>
+                      <thead><tr><th>SHA</th><th>Date</th><th>Author</th><th>Commit</th></tr></thead>
+                      <tbody id="ws-commits-body"><tr><td colspan="4" style="color:var(--muted);">Loading git history…</td></tr></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div>
+                  <label for="feat-title">Post a New Feature Request into <code>zigvee.db</code> (Built First by AutoLoop!)</label>
+                  <input id="feat-title" placeholder="Short feature title (e.g. Add CSV export to /api/v1/tasks)">
+                  <div class="row" style="margin-top:0.45rem;">
+                    <select id="feat-cat" style="flex:1;">
+                      <option value="feature">Feature</option>
+                      <option value="bugfix">Bug Fix</option>
+                      <option value="polish">Polish</option>
+                      <option value="test">Regression Test</option>
+                      <option value="docs">Docs</option>
+                    </select>
+                    <input id="feat-target" placeholder="Target file (optional, e.g. zigvee/MCPServer.swift)" style="flex:2;">
+                  </div>
+                  <textarea id="feat-desc" style="min-height:76px;margin-top:0.45rem;" placeholder="Describe what you want AutoLoop to build, edge cases, or exact behavior…"></textarea>
+                  <div class="row">
+                    <button type="button" class="primary" id="feat-post-btn">➕ Post Feature to Database Queue</button>
+                    <span class="sub" id="feat-post-msg"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="row" style="margin-top:0;margin-bottom:0.55rem;justify-content:space-between;">
+                <div class="row" style="margin-top:0;">
+                  <button type="button" class="feat-filter-btn primary" data-filter="all">All</button>
+                  <button type="button" class="feat-filter-btn" data-filter="committed">✅ Built / Committed</button>
+                  <button type="button" class="feat-filter-btn" data-filter="requested">⏳ Requested</button>
+                  <button type="button" class="feat-filter-btn" data-filter="proposed">💡 Proposed</button>
+                  <button type="button" class="feat-filter-btn" data-filter="reverted">↩️ Reverted</button>
+                </div>
+                <button type="button" id="feat-refresh-btn">Refresh Tracker</button>
+              </div>
+              <div style="overflow-x:auto;max-height:340px;overflow-y:auto;">
+                <table>
+                  <thead>
+                    <tr><th>Status</th><th>Feature &amp; Details</th><th>Category</th><th>Target File</th><th>Commit</th><th>Updated</th><th>Actions</th></tr>
+                  </thead>
+                  <tbody id="feat-tracker-body">
+                    <tr><td colspan="7" style="color:var(--muted);">No tracked features yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="card" style="margin-bottom:1.25rem;">
+              <h2>
                 <span>Live Task Queue <span class="pill" id="queue-count-pill" style="margin-left:0.4rem;">Idle</span> <span class="pill" id="queue-time-pill" style="margin-left:0.3rem;">Total: 0s</span></span>
                 <span class="sub"><code>GET /api/v1/tasks</code> · SQLite live timer</span>
               </h2>
@@ -4139,6 +4301,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
               loadStatus();
               pollTasks();
               pollAutoLoopLive();
+              pollAutoLoopTracker();
               pollHotStatus();
               pollJEPAStatus();
             });
@@ -4161,6 +4324,10 @@ final class BuiltInMCPServer: @unchecked Sendable {
               ["GET", "/health", "Unauthenticated health check, model list, and image capability", `curl -s ${origin}/health`],
               ["GET", "/api/v1/status", "Detailed host metrics, uptime, backends, models, and tools", `curl -s ${origin}/api/v1/status`],
               ["GET", "/api/v1/tasks", "Live task queue (running, queued, and recent MCP jobs)", `curl -s ${origin}/api/v1/tasks`],
+              ["GET", "/api/v1/autoloop/config", "Get AutoLoop codebase directory, git branch, and recent commits", `curl -s ${origin}/api/v1/autoloop/config`],
+              ["POST", "/api/v1/autoloop/config", "Configure target codebase directory for AutoLoop in zigvee.db", `curl -s -X POST ${origin}/api/v1/autoloop/config -H "Content-Type: application/json" -d '{"workspace_dir":"/path/to/repo"}'`],
+              ["GET", "/api/v1/autoloop/features", "List posted feature requests & everything AutoLoop has built", `curl -s ${origin}/api/v1/autoloop/features`],
+              ["POST", "/api/v1/autoloop/features", "Post a new feature request into zigvee.db for AutoLoop to build", `curl -s -X POST ${origin}/api/v1/autoloop/features -H "Content-Type: application/json" -d '{"title":"Add health metrics","category":"feature","description":"Expose memory metrics"}'`],
               ["GET", "/api/v1/models", "List chat models and local image generation models", `curl -s ${origin}/api/v1/models`],
               ["GET", "/api/v1/tools", "List MCP tools with JSON input schemas", `curl -s ${origin}/api/v1/tools`],
               ["POST", "/api/v1/tools/{name}", "Invoke any built-in MCP tool via plain JSON REST", `curl -s -X POST ${origin}/api/v1/tools/system_info -H "Content-Type: application/json" -d '{}'`],
@@ -4724,6 +4891,186 @@ final class BuiltInMCPServer: @unchecked Sendable {
             document.getElementById("jepa-refresh-btn").addEventListener("click", pollJEPAStatus);
             pollJEPAStatus();
 
+            let currentFeatFilter = "all";
+            let cachedFeaturesData = null;
+
+            function renderWorkspaceConfig(cfg) {
+              const input = document.getElementById("ws-dir-input");
+              const badge = document.getElementById("ws-status-pill");
+              if (input && document.activeElement !== input && cfg.workspace_dir) {
+                input.value = cfg.workspace_dir;
+              }
+              if (badge) {
+                if (!cfg.exists) {
+                  badge.textContent = "Directory not found";
+                  badge.style.color = "var(--err)";
+                } else {
+                  const br = cfg.git_branch ? `branch: ${cfg.git_branch}` : "no git";
+                  const spm = cfg.is_swift_package ? "SwiftPM Ready" : "No Package.swift";
+                  badge.textContent = `${br} · ${spm}`;
+                  badge.style.color = cfg.is_swift_package ? "var(--ok)" : "var(--warn)";
+                }
+              }
+              const cBody = document.getElementById("ws-commits-body");
+              if (cBody) {
+                const commits = cfg.recent_commits || [];
+                cBody.innerHTML = "";
+                if (commits.length === 0) {
+                  cBody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);">No git commits found in workspace.</td></tr>';
+                } else {
+                  commits.forEach((c) => {
+                    const tr = document.createElement("tr");
+                    const td1 = document.createElement("td"); td1.innerHTML = `<code>${c.sha || ""}</code>`;
+                    const td2 = document.createElement("td"); td2.style.color = "var(--muted)"; td2.textContent = c.date || "";
+                    const td3 = document.createElement("td"); td3.style.color = "var(--muted)"; td3.textContent = c.author || "";
+                    const td4 = document.createElement("td"); td4.textContent = c.subject || "";
+                    tr.append(td1, td2, td3, td4);
+                    cBody.appendChild(tr);
+                  });
+                }
+              }
+            }
+
+            function renderFeaturesTable(data) {
+              cachedFeaturesData = data;
+              const counts = data.counts_by_status || {};
+              const builtPill = document.getElementById("feat-built-pill");
+              const reqPill = document.getElementById("feat-req-pill");
+              if (builtPill) {
+                builtPill.textContent = `${counts.committed || 0} built`;
+                builtPill.style.color = "var(--ok)";
+              }
+              if (reqPill) {
+                reqPill.textContent = `${(counts.requested || 0) + (counts.in_progress || 0)} queued`;
+                reqPill.style.color = ((counts.requested || 0) + (counts.in_progress || 0)) > 0 ? "var(--accent)" : "var(--muted)";
+              }
+              const tbody = document.getElementById("feat-tracker-body");
+              if (!tbody) return;
+              const all = data.features || [];
+              const filtered = currentFeatFilter === "all" ? all : all.filter((f) => f.status === currentFeatFilter);
+              tbody.innerHTML = "";
+              if (filtered.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No features in this filter yet.</td></tr>';
+                return;
+              }
+              filtered.forEach((f) => {
+                const tr = document.createElement("tr");
+                const st = String(f.status || "");
+                const cls = st === "committed" ? "m-get" : (st === "requested" || st === "in_progress" ? "m-post" : "");
+                const col = st === "reverted" ? "color:var(--err);" : (st === "proposed" ? "color:var(--warn);" : "");
+                const td1 = document.createElement("td");
+                td1.innerHTML = `<span class="method ${cls}" style="${col}">${st.toUpperCase()}</span>`;
+                const td2 = document.createElement("td");
+                const titleEl = document.createElement("strong");
+                titleEl.textContent = f.title || f.id || "";
+                td2.appendChild(titleEl);
+                if (f.description) {
+                  const descEl = document.createElement("div");
+                  descEl.className = "sub";
+                  descEl.textContent = f.description;
+                  td2.appendChild(descEl);
+                }
+                const td3 = document.createElement("td"); td3.textContent = f.category || "";
+                const td4 = document.createElement("td"); td4.innerHTML = f.targetFile ? `<code>${f.targetFile}</code>` : "—";
+                const td5 = document.createElement("td"); td5.innerHTML = f.commitSHA ? `<code>${f.commitSHA}</code>` : "—";
+                const td6 = document.createElement("td"); td6.style.color = "var(--muted)"; td6.textContent = fmtClock(f.updatedAt || f.createdAt);
+                const td7 = document.createElement("td");
+                if (st === "reverted" || st === "proposed") {
+                  const rBtn = document.createElement("button");
+                  rBtn.type = "button"; rBtn.textContent = "↻ Queue"; rBtn.style.padding = "0.2rem 0.5rem"; rBtn.style.marginRight = "0.3rem";
+                  rBtn.onclick = async () => {
+                    await fetch("/api/v1/autoloop/features/retry", {
+                      method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
+                      body: JSON.stringify({ id: f.id })
+                    });
+                    pollAutoLoopTracker();
+                  };
+                  td7.appendChild(rBtn);
+                }
+                const dBtn = document.createElement("button");
+                dBtn.type = "button"; dBtn.textContent = "✕"; dBtn.style.padding = "0.2rem 0.45rem";
+                dBtn.onclick = async () => {
+                  await fetch("/api/v1/autoloop/features/delete", {
+                    method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
+                    body: JSON.stringify({ id: f.id })
+                  });
+                  pollAutoLoopTracker();
+                };
+                td7.appendChild(dBtn);
+                tr.append(td1, td2, td3, td4, td5, td6, td7);
+                tbody.appendChild(tr);
+              });
+            }
+
+            async function pollAutoLoopTracker() {
+              try {
+                const [cRes, fRes] = await Promise.all([
+                  fetch("/api/v1/autoloop/config", { headers: authHeaders() }),
+                  fetch("/api/v1/autoloop/features", { headers: authHeaders() })
+                ]);
+                if (cRes.ok) renderWorkspaceConfig(await cRes.json());
+                if (fRes.ok) renderFeaturesTable(await fRes.json());
+              } catch {}
+            }
+
+            document.getElementById("ws-save-btn").addEventListener("click", async () => {
+              const msg = document.getElementById("ws-save-msg");
+              const dir = document.getElementById("ws-dir-input").value.trim();
+              if (!dir) return;
+              msg.textContent = "Saving workspace directory…";
+              const res = await fetch("/api/v1/autoloop/config", {
+                method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ workspace_dir: dir })
+              });
+              const data = await res.json();
+              if (!res.ok) {
+                msg.textContent = (data.error && data.error.message) || "Failed to save directory";
+                msg.style.color = "var(--err)";
+              } else {
+                msg.textContent = `Saved: ${data.workspace_dir} (branch: ${data.git_branch || "none"})`;
+                msg.style.color = "var(--ok)";
+                renderWorkspaceConfig(data);
+              }
+            });
+
+            document.getElementById("feat-post-btn").addEventListener("click", async () => {
+              const msg = document.getElementById("feat-post-msg");
+              const title = document.getElementById("feat-title").value.trim();
+              const category = document.getElementById("feat-cat").value;
+              const target_file = document.getElementById("feat-target").value.trim();
+              const description = document.getElementById("feat-desc").value.trim();
+              if (!title) { msg.textContent = "Enter a feature title first."; return; }
+              msg.textContent = "Saving to zigvee.db…";
+              const res = await fetch("/api/v1/autoloop/features", {
+                method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ title, category, target_file, description })
+              });
+              const data = await res.json();
+              if (!res.ok) {
+                msg.textContent = (data.error && data.error.message) || "Error posting feature";
+                msg.style.color = "var(--err)";
+              } else {
+                msg.textContent = `Queued (${data.id}) — AutoLoop will pick this up next!`;
+                msg.style.color = "var(--ok)";
+                document.getElementById("feat-title").value = "";
+                document.getElementById("feat-target").value = "";
+                document.getElementById("feat-desc").value = "";
+                pollAutoLoopTracker();
+              }
+            });
+
+            document.querySelectorAll(".feat-filter-btn").forEach((btn) => {
+              btn.addEventListener("click", () => {
+                currentFeatFilter = btn.getAttribute("data-filter") || "all";
+                document.querySelectorAll(".feat-filter-btn").forEach((b) => b.classList.remove("primary"));
+                btn.classList.add("primary");
+                if (cachedFeaturesData) renderFeaturesTable(cachedFeaturesData);
+              });
+            });
+            document.getElementById("feat-refresh-btn").addEventListener("click", pollAutoLoopTracker);
+            pollAutoLoopTracker();
+            setInterval(pollAutoLoopTracker, 6000);
+
             document.getElementById("refresh-btn").addEventListener("click", loadStatus);
             const logoutBtn = document.getElementById("logout-btn");
             if (logoutBtn) {
@@ -4927,6 +5274,208 @@ final class BuiltInMCPServer: @unchecked Sendable {
         </body>
         </html>
         """
+    }
+
+    // MARK: - AutoLoop Workspace Config, Feature Requests & Build Tracker Handlers
+
+    private func inspectGitWorkspace(at dirURL: URL) -> (exists: Bool, isGit: Bool, isSwift: Bool, branch: String, commits: [[String: Any]]) {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: dirURL.path, isDirectory: &isDir) && isDir.boolValue
+        guard exists else { return (false, false, false, "", []) }
+        let isGit = fm.fileExists(atPath: dirURL.appendingPathComponent(".git").path)
+        let isSwift = fm.fileExists(atPath: dirURL.appendingPathComponent("Package.swift").path)
+        guard isGit else { return (true, false, isSwift, "", []) }
+
+        #if os(Windows)
+        return (true, true, isSwift, "", [])
+        #else
+        func gitOut(_ args: [String]) -> String {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            p.arguments = ["git"] + args
+            p.currentDirectoryURL = dirURL
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = Pipe()
+            do {
+                try p.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                return p.terminationStatus == 0 ? (String(data: data, encoding: .utf8) ?? "") : ""
+            } catch {
+                return ""
+            }
+        }
+        let branch = gitOut(["rev-parse", "--abbrev-ref", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawLog = gitOut(["log", "-n", "15", "--format=%h|%an|%cs|%s"])
+        var commits: [[String: Any]] = []
+        for line in rawLog.components(separatedBy: .newlines) {
+            let parts = line.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 4, !parts[0].isEmpty else { continue }
+            commits.append([
+                "sha": parts[0],
+                "author": parts[1],
+                "date": parts[2],
+                "subject": parts[3]
+            ])
+        }
+        return (true, true, isSwift, branch, commits)
+        #endif
+    }
+
+    private func buildAutoLoopConfigPayload() -> [String: Any] {
+        let configured = AutoLoop.configuredWorkspaceDirectory(database: database)
+        let defaultDir = expandPath("~/Code/zigvee").standardizedFileURL.path
+        let activePath = configured ?? (FileManager.default.fileExists(atPath: defaultDir) ? defaultDir : FileManager.default.currentDirectoryPath)
+        let info = inspectGitWorkspace(at: URL(fileURLWithPath: activePath))
+        var stateObj: [String: Any] = [:]
+        if let rawState = database?.getKV(namespace: "autoloop", key: "live_state"),
+           let d = rawState.data(using: .utf8),
+           let parsed = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
+            stateObj = parsed
+        }
+        return [
+            "ok": true,
+            "workspace_dir": activePath,
+            "configured_in_db": configured != nil,
+            "exists": info.exists,
+            "is_git_repo": info.isGit,
+            "is_swift_package": info.isSwift,
+            "git_branch": info.branch,
+            "recent_commits": info.commits,
+            "state": stateObj
+        ]
+    }
+
+    private func handleAutoLoopConfigGet(fd: Int32) {
+        sendJSON(fd: fd, object: buildAutoLoopConfigPayload())
+    }
+
+    private func handleAutoLoopConfigPost(fd: Int32, body: Data) {
+        guard let db = database else {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["error": ["message": "Database unavailable."]])
+            return
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let rawDir = (obj["workspace_dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawDir.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Field 'workspace_dir' is required."]])
+            return
+        }
+        let expanded = expandPath(rawDir).standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: expanded.path, isDirectory: &isDir), isDir.boolValue else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "ok": false,
+                "error": ["message": "Directory does not exist on host: \(expanded.path)"]
+            ])
+            return
+        }
+        do {
+            try AutoLoop.saveWorkspaceDirectory(expanded.path, database: db)
+            sendJSON(fd: fd, object: buildAutoLoopConfigPayload())
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleAutoLoopFeaturesGet(fd: Int32) {
+        let features = database?.listAutoLoopFeatures(limit: 150) ?? []
+        let counts = database?.autoLoopFeatureStatusCounts() ?? [:]
+        let savings = database?.localTokenSavingsSummary() ?? (requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedUSDSaved: 0.0)
+        let cfg = buildAutoLoopConfigPayload()
+        sendJSON(fd: fd, object: [
+            "ok": true,
+            "count": features.count,
+            "counts_by_status": counts,
+            "features": features,
+            "recent_commits": cfg["recent_commits"] ?? [],
+            "workspace_dir": cfg["workspace_dir"] ?? "",
+            "git_branch": cfg["git_branch"] ?? "",
+            "savings": [
+                "requests": savings.requests,
+                "totalTokens": savings.totalTokens,
+                "estimatedUSDSaved": Double(String(format: "%.4f", savings.estimatedUSDSaved)) ?? savings.estimatedUSDSaved
+            ]
+        ])
+    }
+
+    private func handleAutoLoopFeaturesPost(fd: Int32, body: Data) {
+        guard let db = database else {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["error": ["message": "Database unavailable."]])
+            return
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let title = ((obj["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Field 'title' is required."]])
+            return
+        }
+        let rawCat = ((obj["category"] as? String) ?? "feature").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let category = ["feature", "bugfix", "polish", "test", "docs"].contains(rawCat) ? rawCat : "feature"
+        let targetFile = ((obj["target_file"] as? String) ?? (obj["targetFile"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let description = ((obj["description"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rationale = ((obj["rationale"] as? String) ?? "User-requested via MCP Web Console").trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = "req-\(UUID().uuidString.prefix(8).lowercased())"
+        do {
+            try db.upsertAutoLoopFeature(
+                id: id,
+                title: title,
+                category: category,
+                status: "requested",
+                commitSHA: "",
+                targetFile: targetFile,
+                description: description,
+                rationale: rationale
+            )
+            sendJSON(fd: fd, status: 201, statusText: "Created", object: [
+                "ok": true,
+                "id": id,
+                "title": title,
+                "category": category,
+                "status": "requested",
+                "targetFile": targetFile,
+                "description": description
+            ])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleAutoLoopFeatureRetry(fd: Int32, body: Data) {
+        guard let db = database,
+              let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let id = (obj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Field 'id' is required."]])
+            return
+        }
+        do {
+            try db.updateAutoLoopFeatureStatus(id: id, status: "requested", commitSHA: "", rationale: "Re-queued by user for AutoLoop")
+            sendJSON(fd: fd, object: ["ok": true, "id": id, "status": "requested"])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleAutoLoopFeatureDelete(fd: Int32, body: Data) {
+        guard let db = database,
+              let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let id = (obj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Field 'id' is required."]])
+            return
+        }
+        do {
+            try db.deleteAutoLoopFeature(id: id)
+            sendJSON(fd: fd, object: ["ok": true, "id": id, "deleted": true])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["error": ["message": error.localizedDescription]])
+        }
     }
 
     // MARK: - Web Login Page & Session Auth Handlers

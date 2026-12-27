@@ -11,6 +11,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** Added an **AutoLoop Workspace Config, User Feature Request Queue & Build Tracker** (`zigvee/AutoLoop.swift`, `zigvee/MCPServer.swift`, `zigvee/ZigveeDatabase.swift`):
+  - Configure the target codebase directory from the MCP Web Console (`GET/POST /api/v1/autoloop/config` → `zigvee.db` `autoloop/workspace_dir`), dynamically picked up by `zigvee --autoloop` on startup and between cycles.
+  - Post new feature requests directly into `zigvee.db` (`POST /api/v1/autoloop/features` or MCP tool `autoloop_post_feature`), prioritized first by `AutoLoop` ahead of curated/autonomous tasks, with Retry (`POST /api/v1/autoloop/features/retry`) and Delete (`POST /api/v1/autoloop/features/delete`).
+  - Live **Build & Feature Tracker** table + **Recent Git Commits** feed on `/` (`GET /api/v1/autoloop/features`) with status filters (`All`, `Built / Committed`, `Requested`, `Proposed`, `Reverted`).
 - **[All]** Added a built-in **MCP Server Web Login Page & PBKDF2 Session Auth** (`GET /login`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `mcp_users`/`mcp_sessions` in `zigvee.db`, `HttpOnly` session cookies, `--api-user`/`--api-password` or `ZIGVEE_MCP_USER`/`ZIGVEE_MCP_PASSWORD` env vars, automatic `302` redirect on `/` and `/coder` when login auth is enabled, and Sign Out buttons).
 - **[All]** Added a **100% Swift Joint-Embedding Predictive Architecture (JEPA) World Model & Instant-Integration REST API** (`zigvee/JEPAEngine.swift`, `jepa_models`/`jepa_memories`/`jepa_evals` in `zigvee.db`):
   - **Context Encoder & Action-Conditioned Predictor** (`POST /api/v1/jepa/encode`, `POST /api/v1/jepa/predict`) operating in a 64-dim $L_2$-normalized semantic latent space (with 256-dim multi-scale perception + raw vector input).

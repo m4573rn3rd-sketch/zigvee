@@ -1657,6 +1657,150 @@ enum AutoLoop {
         return nil
     }
 
+    // MARK: - Workspace Config & User-Requested Feature Queue (`zigvee.db`)
+
+    static func configuredWorkspaceDirectory(database: ZigveeDatabase?) -> String? {
+        guard let raw = database?.getKV(namespace: "autoloop", key: "workspace_dir")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        if raw.hasPrefix("\""), let d = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(String.self, from: d) {
+            return decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return raw
+    }
+
+    static func saveWorkspaceDirectory(_ path: String, database: ZigveeDatabase) throws {
+        let std = expandPath(path).standardizedFileURL.path
+        try database.setKV(namespace: "autoloop", key: "workspace_dir", json: std)
+    }
+
+    static func resolveRequestedTargetFile(requested: String, title: String, description: String, repoRoot: URL) -> String {
+        let fm = FileManager.default
+        let trimmed = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains(".."),
+           fm.fileExists(atPath: repoRoot.appendingPathComponent(trimmed).path) {
+            return trimmed
+        }
+        let combined = (title + " " + description).lowercased()
+        let hints: [(String, String)] = [
+            ("jepa", "zigvee/JEPAEngine.swift"),
+            ("hot", "zigvee/HotCodeSwap.swift"),
+            ("mcp", "zigvee/MCPServer.swift"),
+            ("login", "zigvee/MCPServer.swift"),
+            ("rag", "zigvee/LocalRAG.swift"),
+            ("optimiz", "zigvee/ModelOptimizer.swift"),
+            ("gguf", "zigvee/ModelOptimizer.swift"),
+            ("memory", "zigvee/MemoryStore.swift"),
+            ("sqlite", "zigvee/ZigveeDatabase.swift"),
+            ("database", "zigvee/ZigveeDatabase.swift"),
+            ("web", "zigvee/WebServer.swift"),
+            ("cli", "zigvee/CLIOptions.swift"),
+            ("tool", "zigvee/Tools.swift")
+        ]
+        for (kw, file) in hints {
+            if combined.contains(kw), fm.fileExists(atPath: repoRoot.appendingPathComponent(file).path) {
+                return file
+            }
+        }
+        for candidate in autonomousTargetFiles where fm.fileExists(atPath: repoRoot.appendingPathComponent(candidate).path) {
+            return candidate
+        }
+        return "zigvee/Zigvee.swift"
+    }
+
+    static func discoverUserRequestedFeatureTasks(
+        repoRoot: URL,
+        database: ZigveeDatabase,
+        retiredIDs: Set<String>
+    ) -> [AutoLoopTask] {
+        let requested = database.listAutoLoopFeatures(limit: 25, status: "requested")
+        var out: [AutoLoopTask] = []
+        for row in requested {
+            guard let id = row["id"] as? String, !id.isEmpty, !retiredIDs.contains(id),
+                  let title = row["title"] as? String, !title.isEmpty else { continue }
+            let category = ((row["category"] as? String) ?? "feature").lowercased()
+            let desc = (row["description"] as? String) ?? ""
+            let rationale = (row["rationale"] as? String) ?? ""
+            let rawTarget = (row["targetFile"] as? String) ?? ""
+            let isTest = (category == "test")
+            let relPath = isTest
+                ? "Tests/ZigveeLinuxTests/LocalAILoopTests.swift"
+                : resolveRequestedTargetFile(requested: rawTarget, title: title, description: desc, repoRoot: repoRoot)
+            let fullURL = repoRoot.appendingPathComponent(relPath)
+            guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
+            let allLines = text.components(separatedBy: .newlines)
+            let tailLines = allLines.suffix(36).joined(separator: "\n")
+            let existingFuncs = allLines.filter { $0.contains("func ") }
+                .prefix(40)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: "\n")
+
+            if isTest {
+                let slug = id.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
+                let fnName = "testLocalAI_Req_\(slug.prefix(36))"
+                out.append(AutoLoopTask(
+                    id: id,
+                    category: "test",
+                    mode: .appendTest,
+                    title: title,
+                    file: relPath,
+                    preserveSearch: false,
+                    requireXcode: false,
+                    skipIfContains: "func \(fnName)(",
+                    prompt: """
+                    Implement this user-requested Swift XCTest method named `func \(fnName)() throws` in `LocalAILoopTests`:
+                    Title: \(title)
+                    Specification: \(desc.isEmpty ? title : desc)
+                    \(rationale.isEmpty ? "" : "Goal / Rationale: \(rationale)")
+
+                    Rules:
+                    - Keep it 100% self-contained, deterministic, and cross-platform (macOS + Linux).
+                    - For temp dirs/DBs, ALWAYS use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` + `defer` cleanup.
+                    - Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
+                    """
+                ))
+            } else {
+                out.append(AutoLoopTask(
+                    id: id,
+                    category: category,
+                    mode: .searchReplace,
+                    title: title,
+                    file: relPath,
+                    preserveSearch: true,
+                    requireXcode: false,
+                    skipIfContains: nil,
+                    prompt: """
+                    You are implementing a high-priority USER-REQUESTED feature in `\(relPath)`.
+                    Feature Title: \(title)
+                    Specification: \(desc.isEmpty ? title : desc)
+                    \(rationale.isEmpty ? "" : "Goal / Rationale: \(rationale)")
+
+                    Existing methods already in `\(relPath)` (DO NOT duplicate):
+                    \(existingFuncs)
+
+                    Exact verbatim last 36 lines of `\(relPath)` (you MUST keep ALL existing lines intact and insert your clean Swift implementation before the final closing `}`):
+                    \(tailLines)
+
+                    IMPORTANT:
+                    - Write clean, 100% self-contained Swift 5/6 cross-platform code (macOS + Linux + Windows).
+                    - Do NOT call undefined functions or wrap your answer in markdown code fences.
+
+                    Output ONLY this exact format:
+                    <<<SEARCH
+                    <exact verbatim lines copied from the last 36 lines above>
+                    ===REPLACE
+                    <those exact same lines with your new Swift implementation inserted cleanly>
+                    >>>END
+                    """
+                ))
+            }
+        }
+        return out
+    }
+
     // MARK: - Report Printer (`zigvee --autoloop-report`)
 
     static func printReport(database: ZigveeDatabase, jsonOutput: Bool) {
@@ -1726,9 +1870,27 @@ enum AutoLoop {
     }
 
     static func run(options: CLIOptions) async {
-        let repoRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        let db: ZigveeDatabase
+        do {
+            db = try ZigveeDatabase.shared()
+        } catch {
+            TerminalIO.writeErr("Failed opening zigvee.db: \(error.localizedDescription)\n")
+            terminate(1)
+        }
+
+        // Resolve workspace directory: honor dashboard-configured `autoloop/workspace_dir` in zigvee.db if valid
+        let cwdRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        var repoRoot = cwdRoot
+        if let configuredPath = configuredWorkspaceDirectory(database: db) {
+            let configuredURL = expandPath(configuredPath).standardizedFileURL
+            if FileManager.default.fileExists(atPath: configuredURL.appendingPathComponent("Package.swift").path) {
+                repoRoot = configuredURL
+            }
+        } else {
+            try? saveWorkspaceDirectory(cwdRoot.path, database: db)
+        }
         guard FileManager.default.fileExists(atPath: repoRoot.appendingPathComponent("Package.swift").path) else {
-            TerminalIO.writeErr("Error: Run `zigvee --autoloop` from the root of the Zigvee repository.\n")
+            TerminalIO.writeErr("Error: Run `zigvee --autoloop` from a SwiftPM repository root (or configure workspace_dir on the MCP dashboard).\n")
             terminate(1)
         }
 
@@ -1786,13 +1948,6 @@ enum AutoLoop {
             }
         }
 
-        let db: ZigveeDatabase
-        do {
-            db = try ZigveeDatabase.shared()
-        } catch {
-            TerminalIO.writeErr("Failed opening zigvee.db: \(error.localizedDescription)\n")
-            terminate(1)
-        }
         ensureSeedLessons(database: db)
 
         let liveSink = LiveStreamSink(database: db)
@@ -2095,6 +2250,8 @@ enum AutoLoop {
                 "attempt": attempt,
                 "stage": stage,
                 "model": activeModelLabel,
+                "branch": branch,
+                "workspaceDir": repoRoot.path,
                 "committed": accepted,
                 "reverted": reverted,
                 "updatedAt": isoFmt.string(from: Date())
@@ -2135,8 +2292,29 @@ enum AutoLoop {
             cycle += 1
             await waitWhilePaused(mode: "cycle", taskTitle: "Cycle \(cycle)", targetFile: "", taskID: nil, startedAt: isoFmt.string(from: Date()))
 
-            // Build this cycle's smart queue: remaining unretired curated tasks + real warning fix + autonomous feature + autonomous test
+            // Dynamically honor workspace directory updates saved via the MCP Web Console
+            if let nextPath = configuredWorkspaceDirectory(database: db) {
+                let nextURL = expandPath(nextPath).standardizedFileURL
+                if nextURL.path != repoRoot.path,
+                   FileManager.default.fileExists(atPath: nextURL.appendingPathComponent("Package.swift").path) {
+                    let nextDirty = runProcess("git", args: ["status", "--porcelain"], cwd: nextURL).output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if nextDirty.isEmpty {
+                        let exists = runProcess("git", args: ["rev-parse", "--verify", branch], cwd: nextURL).exitCode == 0
+                        let sw = runProcess("git", args: exists ? ["checkout", branch] : ["checkout", "-b", branch], cwd: nextURL)
+                        if sw.exitCode == 0 {
+                            repoRoot = nextURL
+                            TerminalIO.writeOut("[\(timestamp())] 📁 Switched AutoLoop workspace directory -> \(repoRoot.path) (branch \(branch))\n")
+                            appendLiveStream("\n[WORKSPACE SWITCHED -> \(repoRoot.path) (\(branch))]\n", flushNow: true)
+                        }
+                    }
+                }
+            }
+
+            // Build this cycle's smart queue: User-Requested DB features FIRST -> Curated -> Warning Fixer -> Autonomous Feature -> Autonomous Test
             var cycleQueue: [(mode: String, task: AutoLoopTask)] = []
+            for reqTask in discoverUserRequestedFeatureTasks(repoRoot: repoRoot, database: db, retiredIDs: retiredIDs) {
+                cycleQueue.append(("User Feature Request", reqTask))
+            }
             for t in curatedTasks {
                 #if !os(macOS)
                 if t.requireXcode { continue }
@@ -2185,7 +2363,10 @@ enum AutoLoop {
                         finishedAt: finished ? isoFmt.string(from: Date()) : ""
                     )
                 }
-                liveSink.reset(header: "=== [\(timestamp())] Cycle \(cycle) · #\(iteration) · \(modeLabel) ===\nTask   : \(task.title)\nTarget : \(task.file)\nModel  : \(activeModelLabel)\n\n")
+                liveSink.reset(header: "=== [\(timestamp())] Cycle \(cycle) · #\(iteration) · \(modeLabel) ===\nRepo   : \(repoRoot.path) [\(branch)]\nTask   : \(task.title)\nTarget : \(task.file)\nModel  : \(activeModelLabel)\n\n")
+                if modeLabel == "User Feature Request" {
+                    try? db.updateAutoLoopFeatureStatus(id: task.id, status: "in_progress")
+                }
                 publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: 1, stage: "Starting…")
                 updateMCPTask(status: "running", stage: "Starting with \(activeModelLabel)…")
 
@@ -2430,7 +2611,11 @@ enum AutoLoop {
                     appendLiveStream("\n✅ \(tag) [\(sha)] — \(task.title)\n", flushNow: true)
                     publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attemptsPerTask, stage: "✅ Committed [\(sha)]")
                     updateMCPTask(status: "completed", stage: "✅ \(tag) [\(sha)]", finished: true)
-                    try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "committed", commitSHA: sha, targetFile: task.file, description: detailMsg)
+                    if modeLabel == "User Feature Request" {
+                        try? db.updateAutoLoopFeatureStatus(id: task.id, status: "committed", commitSHA: sha, rationale: detailMsg)
+                    } else {
+                        try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "committed", commitSHA: sha, targetFile: task.file, description: detailMsg)
+                    }
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.bold + ANSI.green, "✅ \(tag) [\(sha)] — \(task.title)"))\n")
                     reportRows.append("| \(iteration) | `\(task.id)` | ✅ \(tag) (`\(sha)`) | \(detailMsg) |")
                 } else {
@@ -2444,7 +2629,11 @@ enum AutoLoop {
                     appendLiveStream("\n↩️ REVERTED — \(task.title) (\(detailMsg.prefix(160)))\n", flushNow: true)
                     publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attemptsPerTask, stage: "Reverted — moving to next smart task")
                     updateMCPTask(status: "failed", stage: "Reverted after \(attemptsPerTask) attempts", error: String(detailMsg.prefix(180)), finished: true)
-                    try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(detailMsg.prefix(240)))
+                    if modeLabel == "User Feature Request" {
+                        try? db.updateAutoLoopFeatureStatus(id: task.id, status: "reverted", rationale: String(detailMsg.prefix(240)))
+                    } else {
+                        try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(detailMsg.prefix(240)))
+                    }
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "↩️ REVERTED — \(task.title) (\(detailMsg.prefix(120)))"))\n")
                     reportRows.append("| \(iteration) | `\(task.id)` | ↩️ REVERTED | \(detailMsg.prefix(120)) |")
                 }
