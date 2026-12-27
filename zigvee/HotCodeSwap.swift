@@ -1152,6 +1152,29 @@ final class SystemPatchManager: @unchecked Sendable {
         )
     }
 
+    private static func atomicReplaceFile(from src: URL, to dst: URL) throws {
+        #if os(Windows)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+        try fm.moveItem(at: src, to: dst)
+        #else
+        if rename(src.path, dst.path) != 0 {
+            let err = errno
+            let fm = FileManager.default
+            if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+            do {
+                try fm.moveItem(at: src, to: dst)
+            } catch {
+                throw NSError(
+                    domain: NSPOSIXErrorDomain,
+                    code: Int(err),
+                    userInfo: [NSLocalizedDescriptionKey: "Failed to atomically replace \(dst.path) (errno \(err)): \(error.localizedDescription)"]
+                )
+            }
+        }
+        #endif
+    }
+
     private func safeResolve(relative: String, under root: URL) throws -> URL {
         let trimmed = relative.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("..") else {
@@ -1270,7 +1293,7 @@ final class SystemPatchManager: @unchecked Sendable {
                 }
                 #endif
                 if fm.fileExists(atPath: item.dst.path) {
-                    _ = try fm.replaceItemAt(item.dst, withItemAt: tmpDst)
+                    try Self.atomicReplaceFile(from: tmpDst, to: item.dst)
                 } else {
                     try fm.moveItem(at: tmpDst, to: item.dst)
                 }
@@ -1383,7 +1406,7 @@ final class SystemPatchManager: @unchecked Sendable {
                         .appendingPathComponent(".\(targetURL.lastPathComponent).rbtmp-\(UUID().uuidString.prefix(6))")
                     try fm.copyItem(at: bakURL, to: tmp)
                     if fm.fileExists(atPath: targetURL.path) {
-                        _ = try fm.replaceItemAt(targetURL, withItemAt: tmp)
+                        try Self.atomicReplaceFile(from: tmp, to: targetURL)
                     } else {
                         try fm.moveItem(at: tmp, to: targetURL)
                     }
