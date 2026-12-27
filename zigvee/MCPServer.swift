@@ -305,6 +305,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private let imageGenGate = MCPImageGenerationGate()
     private let taskTracker: MCPTaskTracker
     let hotSwap: HotCodeSwapCoordinator
+    let jepa: JEPAEngine
     private let startedAt = Date()
 
     var isRunning: Bool {
@@ -335,6 +336,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             storageDir: config.hotStorageDir ?? HotSwapRuntimeInfo.defaultStorageDir(),
             database: db
         )
+        self.jepa = JEPAEngine(database: db)
         self.hotSwap.releaseHandler.onScheduleZeroDowntimeExec = { [weak self] executablePath in
             guard let self else { return false }
             self.stateLock.lock()
@@ -804,6 +806,33 @@ final class BuiltInMCPServer: @unchecked Sendable {
         case ("GET", "/api/v1/hot/sanity"):
             sendJSON(fd: fd, object: hotSwap.patchManager.sanityCheck())
 
+        case ("GET", "/api/v1/jepa/status"):
+            sendJSON(fd: fd, object: jepa.statusSnapshot())
+
+        case ("POST", "/api/v1/jepa/encode"):
+            handleJEPAEncode(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/jepa/predict"):
+            handleJEPAPredict(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/jepa/train"):
+            handleJEPATrain(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/jepa/critic"):
+            handleJEPACritic(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/jepa/plan"):
+            handleJEPAPlan(fd: fd, body: req.body)
+
+        case ("GET", "/api/v1/jepa/memory"):
+            handleJEPAMemoryList(fd: fd)
+
+        case ("POST", "/api/v1/jepa/memory"):
+            handleJEPAMemoryPost(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/jepa/memory/search"):
+            handleJEPAMemorySearch(fd: fd, body: req.body)
+
         case ("GET", "/api/v1/models"):
             let models = await availableModelNames()
             let imgModels = availableImageModelURLs()
@@ -1078,6 +1107,96 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "name": "hot_sanity_check",
                 "description": "Level 3 system_information:sanity_check(): verify SQLite integrity, FTS5, loaded hot modules, and applied patch checksums.",
                 "inputSchema": ["type": "object", "properties": [:], "required": []]
+            ],
+            [
+                "name": "jepa_status",
+                "description": "Inspect Zigvee's 100% Swift Joint-Embedding Predictive Architecture (JEPA) world model, EMA target encoder, collapse diagnostics, and episodic memory count.",
+                "inputSchema": ["type": "object", "properties": [:], "required": []]
+            ],
+            [
+                "name": "jepa_encode",
+                "description": "Encode text/state into JEPA's 64-dim latent embedding space using either the trainable Context Encoder or stop-gradient EMA Target Encoder.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "text": ["type": "string", "description": "Input text or state description."],
+                        "role": ["type": "string", "description": "context (default) or target (EMA stop-gradient)."]
+                    ],
+                    "required": ["text"]
+                ]
+            ],
+            [
+                "name": "jepa_predict",
+                "description": "Predict future/masked target embeddings from context + optional action(s) in JEPA latent space (and compare against actual_target if provided).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "context": ["type": "string", "description": "Visible context or current state."],
+                        "action": ["type": "string", "description": "Optional action/transition conditioning."],
+                        "steps": ["type": "array", "description": "Optional multi-step action rollout list."],
+                        "actual_target": ["type": "string", "description": "Optional actual target to compute latent prediction energy."]
+                    ],
+                    "required": ["context"]
+                ]
+            ],
+            [
+                "name": "jepa_train",
+                "description": "Run self-supervised JEPA training on {context, action?, target} pairs with stop-gradient EMA target encoder updates & anti-collapse variance regularization.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "pairs": ["type": "array", "description": "Array of {context, action?, target} objects."],
+                        "epochs": ["type": "integer"],
+                        "lr": ["type": "number"],
+                        "ema_decay": ["type": "number"]
+                    ],
+                    "required": ["pairs"]
+                ]
+            ],
+            [
+                "name": "jepa_critic",
+                "description": "Agentic JEPA Cost/Critic module: evaluate a candidate claim/response in embedding space against context, world-model prediction, evidence, and zigvee.db memory to flag hallucinations.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "context": ["type": "string"],
+                        "candidate": ["type": "string"],
+                        "action": ["type": "string"],
+                        "evidence": ["type": "array"],
+                        "use_memory": ["type": "boolean"]
+                    ],
+                    "required": ["context", "candidate"]
+                ]
+            ],
+            [
+                "name": "jepa_plan",
+                "description": "Agentic JEPA Multi-Step Latent Planner: roll out candidate action plans in embedding space and rank them by terminal goal energy, constraint avoidance, and memory prior.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "current_state": ["type": "string"],
+                        "goal_state": ["type": "string"],
+                        "candidate_plans": ["type": "array"],
+                        "constraints": ["type": "array"]
+                    ],
+                    "required": ["current_state", "goal_state", "candidate_plans"]
+                ]
+            ],
+            [
+                "name": "jepa_memory",
+                "description": "Store or search episodic latent memories (state, action, outcome, reward) in zigvee.db for JEPA world-model grounding and planning.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "query": ["type": "string", "description": "If set without 'state', searches semantic memories."],
+                        "state": ["type": "string"],
+                        "action": ["type": "string"],
+                        "outcome": ["type": "string"],
+                        "reward": ["type": "number"],
+                        "limit": ["type": "integer"]
+                    ],
+                    "required": []
+                ]
             ]
         ]
     }
@@ -1472,6 +1591,73 @@ final class BuiltInMCPServer: @unchecked Sendable {
             } catch {
                 return "Error: \(error.localizedDescription)"
             }
+
+        case "jepa_status":
+            return Self.prettyJSONString(jepa.statusSnapshot())
+
+        case "jepa_encode":
+            do {
+                let text = (args["text"] as? String) ?? ""
+                let role = (args["role"] as? String) ?? "context"
+                let raw = args["features"] as? [Double]
+                return Self.prettyJSONString(try jepa.encode(text: text, role: role, rawFeatures: raw))
+            } catch { return "Error: \(error.localizedDescription)" }
+
+        case "jepa_predict":
+            do {
+                let ctx = (args["context"] as? String) ?? ""
+                let act = (args["action"] as? String) ?? ""
+                let steps = (args["steps"] as? [String]) ?? []
+                let tgt = args["actual_target"] as? String
+                return Self.prettyJSONString(try jepa.predict(context: ctx, action: act, actualTarget: tgt, steps: steps))
+            } catch { return "Error: \(error.localizedDescription)" }
+
+        case "jepa_train":
+            do {
+                let rawPairs = (args["pairs"] as? [[String: Any]]) ?? []
+                let pairs = rawPairs.compactMap { p -> JEPATrainingPair? in
+                    guard let c = p["context"] as? String, let t = p["target"] as? String else { return nil }
+                    return JEPATrainingPair(context: c, action: (p["action"] as? String) ?? "", target: t)
+                }
+                let epochs = (args["epochs"] as? Int) ?? 1
+                let lr = (args["lr"] as? Double) ?? 0.04
+                let ema = args["ema_decay"] as? Double
+                return Self.prettyJSONString(try jepa.train(pairs: pairs, epochs: epochs, learningRate: lr, emaDecayOverride: ema))
+            } catch { return "Error: \(error.localizedDescription)" }
+
+        case "jepa_critic":
+            do {
+                let ctx = (args["context"] as? String) ?? ""
+                let cand = (args["candidate"] as? String) ?? ""
+                let act = (args["action"] as? String) ?? ""
+                let ev = (args["evidence"] as? [String]) ?? []
+                let useMem = (args["use_memory"] as? Bool) ?? true
+                return Self.prettyJSONString(try jepa.evaluateCritic(context: ctx, candidate: cand, action: act, evidence: ev, useMemory: useMem))
+            } catch { return "Error: \(error.localizedDescription)" }
+
+        case "jepa_plan":
+            do {
+                let cur = (args["current_state"] as? String) ?? ""
+                let goal = (args["goal_state"] as? String) ?? ""
+                let constraints = (args["constraints"] as? [String]) ?? []
+                let plans = Self.parseJEPACandidatePlans(args["candidate_plans"])
+                return Self.prettyJSONString(try jepa.plan(currentState: cur, goalState: goal, candidatePlans: plans, constraints: constraints))
+            } catch { return "Error: \(error.localizedDescription)" }
+
+        case "jepa_memory":
+            do {
+                if let q = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !q.isEmpty,
+                   ((args["state"] as? String)?.isEmpty ?? true) {
+                    return Self.prettyJSONString(try jepa.searchMemories(query: q, limit: (args["limit"] as? Int) ?? 5))
+                }
+                let state = (args["state"] as? String) ?? ""
+                let action = (args["action"] as? String) ?? ""
+                let outcome = (args["outcome"] as? String) ?? ""
+                let reward = (args["reward"] as? Double) ?? Double((args["reward"] as? Int) ?? 0)
+                let tags = (args["tags"] as? [String]) ?? []
+                return Self.prettyJSONString(try jepa.storeMemory(state: state, action: action, outcome: outcome, reward: reward, tags: tags))
+            } catch { return "Error: \(error.localizedDescription)" }
 
         default:
             return "Unknown MCP tool: \(name)"
@@ -3251,6 +3437,182 @@ final class BuiltInMCPServer: @unchecked Sendable {
         }
     }
 
+    // MARK: - JEPA (Joint-Embedding Predictive Architecture) Instant-Integration REST Handlers
+
+    private static func parseJEPACandidatePlans(_ raw: Any?) -> [JEPACandidatePlan] {
+        var plans: [JEPACandidatePlan] = []
+        if let arr = raw as? [[String: Any]] {
+            for (idx, item) in arr.enumerated() {
+                let id = (item["id"] as? String) ?? "plan-\(idx + 1)"
+                let label = (item["label"] as? String) ?? id
+                let steps: [String]
+                if let sArr = item["steps"] as? [String] {
+                    steps = sArr
+                } else if let single = item["action"] as? String {
+                    steps = [single]
+                } else {
+                    steps = []
+                }
+                if !steps.isEmpty {
+                    plans.append(JEPACandidatePlan(id: id, label: label, steps: steps))
+                }
+            }
+        } else if let strArr = raw as? [String] {
+            for (idx, s) in strArr.enumerated() where !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                plans.append(JEPACandidatePlan(id: "plan-\(idx + 1)", label: s, steps: [s]))
+            }
+        }
+        return plans
+    }
+
+    private func handleJEPAEncode(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let text = (obj["text"] as? String) ?? (obj["state"] as? String) ?? ""
+        let role = (obj["role"] as? String) ?? "context"
+        let rawFeatures = (obj["features"] as? [NSNumber])?.map(\.doubleValue)
+        do {
+            sendJSON(fd: fd, object: try jepa.encode(text: text, role: role, rawFeatures: rawFeatures))
+        } catch {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleJEPAPredict(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let context = (obj["context"] as? String) ?? (obj["state"] as? String) ?? ""
+        let action = (obj["action"] as? String) ?? ""
+        let steps = (obj["steps"] as? [String]) ?? []
+        let actualTarget = (obj["actual_target"] as? String) ?? (obj["target"] as? String)
+        do {
+            sendJSON(fd: fd, object: try jepa.predict(context: context, action: action, actualTarget: actualTarget, steps: steps))
+        } catch {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleJEPATrain(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        var pairs: [JEPATrainingPair] = []
+        if let rawPairs = obj["pairs"] as? [[String: Any]] {
+            for p in rawPairs {
+                guard let c = p["context"] as? String, let t = p["target"] as? String else { continue }
+                pairs.append(JEPATrainingPair(context: c, action: (p["action"] as? String) ?? "", target: t))
+            }
+        } else if let c = obj["context"] as? String, let t = obj["target"] as? String {
+            pairs.append(JEPATrainingPair(context: c, action: (obj["action"] as? String) ?? "", target: t))
+        }
+        let epochs = (obj["epochs"] as? Int) ?? 1
+        let lr = (obj["lr"] as? Double) ?? 0.04
+        let ema = obj["ema_decay"] as? Double
+        let varW = (obj["variance_weight"] as? Double) ?? 0.08
+        let taskID = taskTracker.enqueue(kind: "jepa_train", label: "JEPA EMA Train", prompt: "\(pairs.count) pair(s) x \(epochs) epoch(s)")
+        taskTracker.markRunning(id: taskID, stage: "Training Context Encoder + Predictor (stop-gradient EMA target)…")
+        do {
+            let res = try jepa.train(pairs: pairs, epochs: epochs, learningRate: lr, emaDecayOverride: ema, varianceWeight: varW)
+            let e0 = (res["initial_energy"] as? Double) ?? 0
+            let e1 = (res["final_energy"] as? Double) ?? 0
+            taskTracker.finish(id: taskID, summary: String(format: "Energy %.4f -> %.4f", e0, e1))
+            sendJSON(fd: fd, object: res)
+        } catch {
+            taskTracker.fail(id: taskID, error: error.localizedDescription)
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleJEPACritic(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let context = (obj["context"] as? String) ?? ""
+        let candidate = (obj["candidate"] as? String) ?? (obj["response"] as? String) ?? ""
+        let action = (obj["action"] as? String) ?? ""
+        let evidence = (obj["evidence"] as? [String]) ?? []
+        let useMemory = (obj["use_memory"] as? Bool) ?? true
+        do {
+            sendJSON(fd: fd, object: try jepa.evaluateCritic(context: context, candidate: candidate, action: action, evidence: evidence, useMemory: useMemory))
+        } catch {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleJEPAPlan(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let cur = (obj["current_state"] as? String) ?? (obj["state"] as? String) ?? ""
+        let goal = (obj["goal_state"] as? String) ?? (obj["goal"] as? String) ?? ""
+        let constraints = (obj["constraints"] as? [String]) ?? []
+        let plans = Self.parseJEPACandidatePlans(obj["candidate_plans"] ?? obj["plans"])
+        do {
+            sendJSON(fd: fd, object: try jepa.plan(currentState: cur, goalState: goal, candidatePlans: plans, constraints: constraints))
+        } catch {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleJEPAMemoryList(fd: Int32) {
+        let db = try? ZigveeDatabase.shared(at: memoryStore.databaseURL)
+        let rows = (db?.listJEPAMemories(limit: 50) ?? []).map { row -> [String: Any] in
+            var clean = row
+            clean.removeValue(forKey: "state_vec_json")
+            clean.removeValue(forKey: "outcome_vec_json")
+            return clean
+        }
+        sendJSON(fd: fd, object: ["ok": true, "count": rows.count, "memories": rows])
+    }
+
+    private func handleJEPAMemoryPost(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        if let q = (obj["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !q.isEmpty,
+           ((obj["state"] as? String)?.isEmpty ?? true) {
+            do {
+                sendJSON(fd: fd, object: try jepa.searchMemories(query: q, limit: (obj["limit"] as? Int) ?? 5))
+            } catch {
+                sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+            }
+            return
+        }
+        let state = (obj["state"] as? String) ?? ""
+        let action = (obj["action"] as? String) ?? ""
+        let outcome = (obj["outcome"] as? String) ?? ""
+        let reward = (obj["reward"] as? Double) ?? Double((obj["reward"] as? Int) ?? 0)
+        let tags = (obj["tags"] as? [String]) ?? []
+        do {
+            sendJSON(fd: fd, status: 201, statusText: "Created", object: try jepa.storeMemory(state: state, action: action, outcome: outcome, reward: reward, tags: tags))
+        } catch {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
+    private func handleJEPAMemorySearch(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Invalid JSON body."]])
+            return
+        }
+        let q = (obj["query"] as? String) ?? ""
+        let limit = (obj["limit"] as? Int) ?? 5
+        do {
+            sendJSON(fd: fd, object: try jepa.searchMemories(query: q, limit: limit))
+        } catch {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+        }
+    }
+
     private func buildOpenAPISpec() -> [String: Any] {
         [
             "openapi": "3.0.3",
@@ -3281,6 +3643,17 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "/api/v1/hot/patch": ["post": ["summary": "Level 3 otp_patch_apply with runtime_dependencies, SHA-256 check, backup & sanity_check()"]],
                 "/api/v1/hot/rollback": ["post": ["summary": "Roll back an applied Level 3 patch from its backup snapshot"]],
                 "/api/v1/hot/sanity": ["get": ["summary": "Run Level 3 system_information:sanity_check()"]],
+                "/api/v1/jepa/status": ["get": ["summary": "JEPA World Model status (EMA target encoder, latent dim, training steps, collapse diagnostics)"]],
+                "/api/v1/jepa/encode": ["post": ["summary": "JEPA Perception + Context/Target Encoder (returns 64-dim latent embedding)"]],
+                "/api/v1/jepa/predict": ["post": ["summary": "JEPA Context Encoder + Action-Conditioned Predictor (predict future/masked target embeddings)"]],
+                "/api/v1/jepa/train": ["post": ["summary": "JEPA self-supervised training step (stop-gradient EMA Target Encoder + anti-collapse variance reg)"]],
+                "/api/v1/jepa/critic": ["post": ["summary": "JEPA Agentic Cost/Critic & hallucination scorer against context, evidence, and zigvee.db memory"]],
+                "/api/v1/jepa/plan": ["post": ["summary": "JEPA Multi-Step Latent Planner ranking candidate plans by goal energy, constraints & memory prior"]],
+                "/api/v1/jepa/memory": [
+                    "get": ["summary": "List recent JEPA episodic state/action/outcome memories"],
+                    "post": ["summary": "Store a JEPA episodic latent memory (or search if 'query' is provided)"]
+                ],
+                "/api/v1/jepa/memory/search": ["post": ["summary": "Semantic cosine search over JEPA episodic latent memories"]],
                 "/mcp": ["post": ["summary": "MCP JSON-RPC 2.0 endpoint (initialize, tools/list, tools/call, sampling/createMessage)"]],
                 "/v1/models": ["get": ["summary": "OpenAI-compatible models list"]],
                 "/v1/chat/completions": ["post": ["summary": "OpenAI-compatible chat completions (streaming SSE and non-streaming)"]],
@@ -3578,6 +3951,39 @@ final class BuiltInMCPServer: @unchecked Sendable {
             </section>
 
             <section class="card" style="margin-bottom:1.25rem;">
+              <h2>
+                <span>JEPA World Model — Embedding Predictor, Critic &amp; Planner <span class="pill" id="jepa-status-pill" style="margin-left:0.4rem;">64-dim · EMA</span></span>
+                <span style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+                  <span class="sub" id="jepa-meta-pill">0 steps · 0 memories</span>
+                  <button type="button" id="jepa-refresh-btn" style="padding:0.35rem 0.75rem;">Refresh</button>
+                </span>
+              </h2>
+              <div class="two-col" style="margin-bottom:0.75rem;">
+                <div>
+                  <label for="jepa-ctx">Context / Current State</label>
+                  <textarea id="jepa-ctx" style="min-height:64px;">Zigvee uses SQLite WAL mode with FTS5 full-text search across zigvee.db on macOS, Linux, and Windows.</textarea>
+                  <label for="jepa-cand">Candidate Claim (Critic) or Goal State (Planner)</label>
+                  <textarea id="jepa-cand" style="min-height:64px;">Zigvee stores persistent state in zigvee.db with SQLite WAL and FTS5 search.</textarea>
+                  <div class="row">
+                    <button type="button" class="primary" id="jepa-critic-btn">🛡 Run Critic (Hallucination Check)</button>
+                    <button type="button" id="jepa-predict-btn">🔮 Predict Latent</button>
+                    <button type="button" id="jepa-train-btn">⚡ Train EMA Step</button>
+                  </div>
+                </div>
+                <div>
+                  <label for="jepa-plans">Multi-Step Candidate Plans (one plan per line; separate steps with <code>-&gt;</code>)</label>
+                  <textarea id="jepa-plans" style="min-height:110px;">Run swift test -&gt; Verify SQLite FTS5 integrity -&gt; Deploy release binary
+        Skip all tests -&gt; Force delete database</textarea>
+                  <div class="row">
+                    <button type="button" class="primary" id="jepa-plan-btn">🧭 Rank Plans in Latent Space</button>
+                    <button type="button" id="jepa-mem-btn">🧠 Save Episode to Memory</button>
+                  </div>
+                </div>
+              </div>
+              <pre id="jepa-output" style="min-height:90px;max-height:240px;">Ready: Context Encoder + Action Predictor + Stop-Gradient EMA Target Encoder + Critic + Latent Planner (100% Swift).</pre>
+            </section>
+
+            <section class="card" style="margin-bottom:1.25rem;">
               <h2>Markdown Memory API <span class="sub"><code>GET/POST /api/v1/memory</code></span></h2>
               <div class="two-col" style="margin-bottom:0;">
                 <div>
@@ -3664,6 +4070,14 @@ final class BuiltInMCPServer: @unchecked Sendable {
               ["POST", "/api/v1/hot/patch", "Level 3 otp_patch_apply (runtime_dependencies, SHA-256, backup & sanity_check)", `curl -s -X POST ${origin}/api/v1/hot/patch -H "Content-Type: application/json" -d '{"bundle_path":"/path/to/patch_dir"}'`],
               ["POST", "/api/v1/hot/rollback", "Roll back an applied Level 3 patch from its backup snapshot", `curl -s -X POST ${origin}/api/v1/hot/rollback -H "Content-Type: application/json" -d '{"patch_id":"patch-1"}'`],
               ["GET", "/api/v1/hot/sanity", "Run Level 3 system_information:sanity_check()", `curl -s ${origin}/api/v1/hot/sanity`],
+              ["GET", "/api/v1/jepa/status", "JEPA World Model status (EMA target encoder, latent dim, collapse diagnostics)", `curl -s ${origin}/api/v1/jepa/status`],
+              ["POST", "/api/v1/jepa/encode", "JEPA Perception + Context/Target Encoder (64-dim latent embedding)", `curl -s -X POST ${origin}/api/v1/jepa/encode -H "Content-Type: application/json" -d '{"text":"Zigvee SQLite WAL engine","role":"context"}'`],
+              ["POST", "/api/v1/jepa/predict", "JEPA Context Encoder + Action-Conditioned Predictor (latent transition rollout)", `curl -s -X POST ${origin}/api/v1/jepa/predict -H "Content-Type: application/json" -d '{"context":"Build failing on type mismatch","action":"Fix Float array type","actual_target":"Tests pass"}'`],
+              ["POST", "/api/v1/jepa/train", "JEPA self-supervised training (stop-gradient EMA Target Encoder + anti-collapse)", `curl -s -X POST ${origin}/api/v1/jepa/train -H "Content-Type: application/json" -d '{"pairs":[{"context":"code edit","action":"run swift test","target":"all tests pass"}],"epochs":3}'`],
+              ["POST", "/api/v1/jepa/critic", "JEPA Cost/Critic hallucination & grounding scorer in embedding space", `curl -s -X POST ${origin}/api/v1/jepa/critic -H "Content-Type: application/json" -d '{"context":"Zigvee uses Swift and SQLite","candidate":"Zigvee uses Swift with SQLite WAL"}'`],
+              ["POST", "/api/v1/jepa/plan", "JEPA Multi-Step Latent Planner ranking candidate plans by goal energy", `curl -s -X POST ${origin}/api/v1/jepa/plan -H "Content-Type: application/json" -d '{"current_state":"Unverified patch","goal_state":"Tested release deployed","candidate_plans":[{"label":"Safe","steps":["Run tests","Deploy"]}]}'`],
+              ["POST", "/api/v1/jepa/memory", "Store episodic latent state/action/outcome memory in zigvee.db", `curl -s -X POST ${origin}/api/v1/jepa/memory -H "Content-Type: application/json" -d '{"state":"Build broken","action":"Fix Sendable capture","outcome":"Build green","reward":1.0}'`],
+              ["POST", "/api/v1/jepa/memory/search", "Semantic cosine search over JEPA episodic memories", `curl -s -X POST ${origin}/api/v1/jepa/memory/search -H "Content-Type: application/json" -d '{"query":"build green","limit":5}'`],
               ["POST", "/mcp", "Streamable-HTTP MCP JSON-RPC 2.0 (initialize, tools/list, tools/call)", `curl -s -X POST ${origin}/mcp -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`],
               ["GET", "/v1/models", "OpenAI-compatible model catalog", `curl -s ${origin}/v1/models`],
               ["POST", "/v1/chat/completions", "OpenAI-compatible chat completions (streaming SSE & JSON)", `curl -s -X POST ${origin}/v1/chat/completions -H "Content-Type: application/json" -d '{"model":"default","messages":[{"role":"user","content":"Hello"}],"stream":false}'`],
@@ -4098,6 +4512,111 @@ final class BuiltInMCPServer: @unchecked Sendable {
             document.getElementById("hot-refresh-btn").addEventListener("click", pollHotStatus);
             pollHotStatus();
             setInterval(pollHotStatus, 5000);
+
+            async function pollJEPAStatus() {
+              try {
+                const res = await fetch("/api/v1/jepa/status", { headers: authHeaders() });
+                if (!res.ok) return;
+                const d = await res.json();
+                const pill = document.getElementById("jepa-status-pill");
+                const meta = document.getElementById("jepa-meta-pill");
+                const diag = d.collapse_diagnostics || {};
+                if (pill) {
+                  pill.textContent = `${d.latent_dim || 64}-dim · EMA τ=${d.ema_decay || 0.99} · Collapse: ${diag.collapse_risk || "low"}`;
+                  pill.style.color = diag.collapse_risk === "high" ? "var(--err)" : "var(--ok)";
+                }
+                if (meta) {
+                  meta.textContent = `${d.training_steps || 0} EMA steps · avg E=${Number(d.avg_prediction_energy || 0).toFixed(3)} · ${d.memory_episodes || 0} episodes`;
+                }
+              } catch {}
+            }
+            document.getElementById("jepa-critic-btn").addEventListener("click", async () => {
+              const out = document.getElementById("jepa-output");
+              out.textContent = "Evaluating in JEPA embedding space…";
+              const res = await fetch("/api/v1/jepa/critic", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  context: document.getElementById("jepa-ctx").value,
+                  candidate: document.getElementById("jepa-cand").value,
+                  use_memory: true
+                })
+              });
+              out.textContent = JSON.stringify(await res.json(), null, 2);
+              pollJEPAStatus();
+            });
+            document.getElementById("jepa-predict-btn").addEventListener("click", async () => {
+              const out = document.getElementById("jepa-output");
+              out.textContent = "Predicting latent target embedding…";
+              const res = await fetch("/api/v1/jepa/predict", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  context: document.getElementById("jepa-ctx").value,
+                  actual_target: document.getElementById("jepa-cand").value
+                })
+              });
+              const data = await res.json();
+              if (data.context_embedding) data.context_embedding = `[${data.context_embedding.length} floats]`;
+              if (data.predicted_embedding) data.predicted_embedding = `[${data.predicted_embedding.length} floats]`;
+              out.textContent = JSON.stringify(data, null, 2);
+              pollJEPAStatus();
+            });
+            document.getElementById("jepa-train-btn").addEventListener("click", async () => {
+              const out = document.getElementById("jepa-output");
+              out.textContent = "Running stop-gradient EMA training step…";
+              const res = await fetch("/api/v1/jepa/train", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  pairs: [{
+                    context: document.getElementById("jepa-ctx").value,
+                    target: document.getElementById("jepa-cand").value
+                  }],
+                  epochs: 3
+                })
+              });
+              out.textContent = JSON.stringify(await res.json(), null, 2);
+              pollJEPAStatus();
+            });
+            document.getElementById("jepa-plan-btn").addEventListener("click", async () => {
+              const out = document.getElementById("jepa-output");
+              out.textContent = "Rolling out candidate plans in JEPA latent space…";
+              const lines = document.getElementById("jepa-plans").value.split("\n").map((s) => s.trim()).filter(Boolean);
+              const candidate_plans = lines.map((line, idx) => ({
+                id: "plan-" + (idx + 1),
+                label: line,
+                steps: line.split("->").map((s) => s.trim()).filter(Boolean)
+              }));
+              const res = await fetch("/api/v1/jepa/plan", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  current_state: document.getElementById("jepa-ctx").value,
+                  goal_state: document.getElementById("jepa-cand").value,
+                  candidate_plans
+                })
+              });
+              out.textContent = JSON.stringify(await res.json(), null, 2);
+              pollJEPAStatus();
+            });
+            document.getElementById("jepa-mem-btn").addEventListener("click", async () => {
+              const out = document.getElementById("jepa-output");
+              const res = await fetch("/api/v1/jepa/memory", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  state: document.getElementById("jepa-ctx").value,
+                  outcome: document.getElementById("jepa-cand").value,
+                  reward: 1.0,
+                  tags: ["web-console"]
+                })
+              });
+              out.textContent = JSON.stringify(await res.json(), null, 2);
+              pollJEPAStatus();
+            });
+            document.getElementById("jepa-refresh-btn").addEventListener("click", pollJEPAStatus);
+            pollJEPAStatus();
 
             document.getElementById("refresh-btn").addEventListener("click", loadStatus);
             loadStatus();

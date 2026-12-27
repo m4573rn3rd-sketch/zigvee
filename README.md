@@ -160,7 +160,7 @@ zigvee --generate-video "neon city flythrough" --duration 10 --mcp-url http://12
 zigvee --autoloop --hours 4 --max-iterations 80
 zigvee --autoloop --overnight --forever --mcp-url http://127.0.0.1:8090
 
-# 3-Level Hot Code Swapping, Stateful Upgrades & System Patching (OTP-style)
+# 3-Level Hot Code Swapping, Stateful Upgrades & System Patching (100% Swift)
 zigvee --sanity-check --json
 zigvee --patch-apply /path/to/patch_bundle --json
 # MCP Server Hot-Swap REST API:
@@ -168,6 +168,15 @@ zigvee --patch-apply /path/to/patch_bundle --json
 #   POST /api/v1/hot/load       | POST /api/v1/hot/invoke    | POST /api/v1/hot/purge
 #   POST /api/v1/hot/upgrade    | POST /api/v1/hot/patch     | POST /api/v1/hot/rollback
 #   GET  /coder  (Fullscreen pop-out Live Autonomous Coder console)
+
+# JEPA (Joint-Embedding Predictive Architecture) World Model & Instant-Integration REST APIs
+zigvee --jepa-status --json
+zigvee --jepa-critic "Zigvee uses SQLite WAL and FTS5" --jepa-context "Zigvee stores state in zigvee.db using SQLite WAL" --json
+zigvee --jepa-train pairs.json --json
+# MCP Server JEPA REST APIs:
+#   GET  /api/v1/jepa/status        | POST /api/v1/jepa/encode   | POST /api/v1/jepa/predict
+#   POST /api/v1/jepa/train         | POST /api/v1/jepa/critic   | POST /api/v1/jepa/plan
+#   GET/POST /api/v1/jepa/memory    | POST /api/v1/jepa/memory/search
 zigvee --autoloop --overnight --forever --mcp-url http://127.0.0.1:8090 --model qwen2.5-coder:7b-instruct-q5_K_M
 zigvee --autoloop-report --json
 

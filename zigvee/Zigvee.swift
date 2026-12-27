@@ -159,6 +159,98 @@ struct LocalAI {
             return
         }
 
+        if options.showJEPAStatus {
+            do {
+                let db = try ZigveeDatabase.shared()
+                let engine = JEPAEngine(database: db)
+                let snap = engine.statusSnapshot()
+                if options.jsonOutput,
+                   let data = try? JSONSerialization.data(withJSONObject: snap, options: [.prettyPrinted, .sortedKeys]),
+                   let str = String(data: data, encoding: .utf8) {
+                    TerminalIO.writeOut(str + "\n")
+                } else {
+                    let dim = (snap["latent_dim"] as? Int) ?? JEPAEngine.latentDim
+                    let tau = (snap["ema_decay"] as? Double) ?? 0.99
+                    let steps = (snap["training_steps"] as? Int) ?? 0
+                    let avgE = (snap["avg_prediction_energy"] as? Double) ?? 0.0
+                    let mems = (snap["memory_episodes"] as? Int) ?? 0
+                    TerminalIO.writeOut("Zigvee JEPA World Model (100% Swift):\n")
+                    TerminalIO.writeOut("  Latent Space  : \(dim)-dim unit hypersphere (256-dim perception)\n")
+                    TerminalIO.writeOut("  Target Encoder: stop-gradient EMA (tau=\(tau))\n")
+                    TerminalIO.writeOut(String(format: "  Training      : %d steps | avg prediction energy %.4f | %d episodic memories\n", steps, avgE, mems))
+                }
+            } catch {
+                TerminalIO.writeErr("JEPA status failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if let candidate = options.jepaCriticCandidate {
+            do {
+                let db = try ZigveeDatabase.shared()
+                let engine = JEPAEngine(database: db)
+                let ctx = options.jepaContextText ?? options.promptParts.joined(separator: " ")
+                let res = try engine.evaluateCritic(context: ctx, candidate: candidate, useMemory: true)
+                if options.jsonOutput,
+                   let data = try? JSONSerialization.data(withJSONObject: res, options: [.prettyPrinted, .sortedKeys]),
+                   let str = String(data: data, encoding: .utf8) {
+                    TerminalIO.writeOut(str + "\n")
+                } else {
+                    let verdict = (res["verdict"] as? String) ?? ""
+                    let cost = (res["total_cost"] as? Double) ?? 0
+                    let conf = (res["confidence"] as? Double) ?? 0
+                    let predE = (res["prediction_energy"] as? Double) ?? 0
+                    let gndE = (res["grounding_energy"] as? Double) ?? 0
+                    TerminalIO.writeOut(String(format: "JEPA Critic Verdict: %@ (confidence=%.3f, cost=%.3f, pred_energy=%.3f, grounding_energy=%.3f)\n",
+                                               verdict.uppercased(), conf, cost, predE, gndE))
+                }
+            } catch {
+                TerminalIO.writeErr("JEPA critic failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if let trainURL = options.jepaTrainPath {
+            do {
+                let db = try ZigveeDatabase.shared()
+                let engine = JEPAEngine(database: db)
+                let data = try Data(contentsOf: trainURL)
+                let obj = try JSONSerialization.jsonObject(with: data)
+                let rawPairs: [[String: Any]]
+                var epochs = 3
+                if let dict = obj as? [String: Any] {
+                    rawPairs = (dict["pairs"] as? [[String: Any]]) ?? []
+                    if let ep = dict["epochs"] as? Int { epochs = ep }
+                } else if let arr = obj as? [[String: Any]] {
+                    rawPairs = arr
+                } else {
+                    throw JEPAError.invalidInput("Expected JSON array of {context, action?, target} or {\"pairs\": [...]}.")
+                }
+                let pairs = rawPairs.compactMap { p -> JEPATrainingPair? in
+                    guard let c = p["context"] as? String, let t = p["target"] as? String else { return nil }
+                    return JEPATrainingPair(context: c, action: (p["action"] as? String) ?? "", target: t)
+                }
+                let res = try engine.train(pairs: pairs, epochs: epochs)
+                if options.jsonOutput,
+                   let d = try? JSONSerialization.data(withJSONObject: res, options: [.prettyPrinted, .sortedKeys]),
+                   let s = String(data: d, encoding: .utf8) {
+                    TerminalIO.writeOut(s + "\n")
+                } else {
+                    let e0 = (res["initial_energy"] as? Double) ?? 0
+                    let e1 = (res["final_energy"] as? Double) ?? 0
+                    let steps = (res["total_training_steps"] as? Int) ?? 0
+                    TerminalIO.writeOut(String(format: "JEPA EMA Training Complete: %d pairs x %d epochs | energy %.4f -> %.4f | total steps=%d\n",
+                                               pairs.count, epochs, e0, e1, steps))
+                }
+            } catch {
+                TerminalIO.writeErr("JEPA train failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
         if options.runSanityCheck {
             do {
                 let db = try ZigveeDatabase.shared()
