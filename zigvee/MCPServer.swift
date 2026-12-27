@@ -16,6 +16,8 @@ struct BuiltInMCPServerConfig: Equatable {
     var host: String = "0.0.0.0"
     var port: UInt16 = 8090
     var apiKey: String = ""
+    var authUsername: String = ""
+    var authPassword: String = ""
     var serverName: String = "zigvee-mcp"
     var upstreamBaseURL: URL? = nil
     var imageModelPath: URL? = nil
@@ -304,6 +306,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private let clientQueue = DispatchQueue(label: "com.zigvee.mcp.client", qos: .userInitiated, attributes: .concurrent)
     private let imageGenGate = MCPImageGenerationGate()
     private let taskTracker: MCPTaskTracker
+    private let database: ZigveeDatabase?
+    private let loginAuthEnabled: Bool
     let hotSwap: HotCodeSwapCoordinator
     let jepa: JEPAEngine
     private let startedAt = Date()
@@ -331,6 +335,14 @@ final class BuiltInMCPServer: @unchecked Sendable {
         self.memoryStore = memoryStore
         self.engineProvider = engineProvider
         let db = try? ZigveeDatabase.shared(at: memoryStore.databaseURL)
+        self.database = db
+        let cleanUser = config.authUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanUser.isEmpty && !config.authPassword.isEmpty {
+            try? db?.upsertMCPUser(username: cleanUser, password: config.authPassword)
+            self.loginAuthEnabled = true
+        } else {
+            self.loginAuthEnabled = false
+        }
         self.taskTracker = MCPTaskTracker(database: db)
         self.hotSwap = HotCodeSwapCoordinator(
             storageDir: config.hotStorageDir ?? HotSwapRuntimeInfo.defaultStorageDir(),
@@ -621,8 +633,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
         }
     }
 
-    private func sendJSON(fd: Int32, status: Int = 200, statusText: String = "OK", object: Any) {
+    private func sendJSON(fd: Int32, status: Int = 200, statusText: String = "OK", object: Any, extraHeaders: [String] = []) {
         let body = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
+        let extra = extraHeaders.isEmpty ? "" : (extraHeaders.joined(separator: "\r\n") + "\r\n")
         let header = """
         HTTP/1.1 \(status) \(statusText)\r
         Content-Type: application/json; charset=utf-8\r
@@ -630,12 +643,24 @@ final class BuiltInMCPServer: @unchecked Sendable {
         Access-Control-Allow-Origin: *\r
         Access-Control-Allow-Headers: Content-Type, Authorization\r
         Access-Control-Allow-Methods: GET, POST, OPTIONS\r
-        Connection: close\r
+        \(extra)Connection: close\r
         \r\n
         """
         var packet = Data(header.utf8)
         packet.append(body)
         sendAll(fd: fd, data: packet)
+    }
+
+    private func sendRedirect(fd: Int32, location: String) {
+        let header = """
+        HTTP/1.1 302 Found\r
+        Location: \(location)\r
+        Content-Length: 0\r
+        Cache-Control: no-store\r
+        Connection: close\r
+        \r\n
+        """
+        sendAll(fd: fd, data: Data(header.utf8))
     }
 
     private func sendHTML(fd: Int32, status: Int = 200, statusText: String = "OK", html: String) {
@@ -688,11 +713,40 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
     // MARK: - Routing & Auth
 
+    private func extractSessionCookie(_ req: HTTPRequest) -> String? {
+        guard let rawCookie = req.headers["cookie"] else { return nil }
+        for part in rawCookie.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("zigvee_mcp_session=") {
+                return String(trimmed.dropFirst("zigvee_mcp_session=".count))
+            }
+        }
+        return nil
+    }
+
+    private func authenticatedUser(_ req: HTTPRequest) -> String? {
+        let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let auth = req.headers["authorization"] ?? ""
+        if auth.hasPrefix("Bearer ") {
+            let token = String(auth.dropFirst("Bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty && token == key {
+                return "api-key"
+            }
+            if let user = database?.validateMCPSession(token: token) {
+                return user
+            }
+        }
+        if let cookieTok = extractSessionCookie(req),
+           let user = database?.validateMCPSession(token: cookieTok) {
+            return user
+        }
+        return nil
+    }
+
     private func isAuthorized(_ req: HTTPRequest) -> Bool {
         let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return true }
-        let auth = req.headers["authorization"] ?? ""
-        return auth == "Bearer \(key)"
+        if !loginAuthEnabled && key.isEmpty { return true }
+        return authenticatedUser(req) != nil
     }
 
     private func availableModelNames() async -> [String] {
@@ -722,7 +776,40 @@ final class BuiltInMCPServer: @unchecked Sendable {
             return
         }
 
+        if req.method == "GET" && req.path == "/login" {
+            if isAuthorized(req) && loginAuthEnabled {
+                sendRedirect(fd: fd, location: "/")
+                return
+            }
+            sendHTML(fd: fd, html: buildLoginPageHTML())
+            return
+        }
+
+        if req.method == "POST" && req.path == "/api/v1/auth/login" {
+            handleAuthLogin(fd: fd, body: req.body)
+            return
+        }
+
+        if req.method == "POST" && req.path == "/api/v1/auth/logout" {
+            handleAuthLogout(fd: fd, req: req)
+            return
+        }
+
+        if req.method == "GET" && req.path == "/api/v1/auth/me" {
+            let user = authenticatedUser(req)
+            sendJSON(fd: fd, object: [
+                "authenticated": user != nil || (!loginAuthEnabled && config.apiKey.isEmpty),
+                "username": user ?? "",
+                "login_required": loginAuthEnabled
+            ])
+            return
+        }
+
         if req.method == "GET" && (req.path == "/coder" || req.path == "/live") {
+            if loginAuthEnabled && !isAuthorized(req) {
+                sendRedirect(fd: fd, location: "/login?next=\(req.path)")
+                return
+            }
             sendHTML(fd: fd, html: buildLiveCoderHTML())
             return
         }
@@ -733,6 +820,10 @@ final class BuiltInMCPServer: @unchecked Sendable {
             if wantsJSONOnly {
                 sendJSON(fd: fd, object: await buildHealthPayload())
             } else {
+                if loginAuthEnabled && !isAuthorized(req) {
+                    sendRedirect(fd: fd, location: "/login?next=\(req.path)")
+                    return
+                }
                 sendHTML(fd: fd, html: renderLandingPageHTML())
             }
             return
@@ -3669,9 +3760,17 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private func renderLandingPageHTML() -> String {
         let serverTitle = Self.escapeHTML(config.serverName)
         let version = Self.escapeHTML(AppMetadata.version)
-        let authBadge = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Open LAN (No Key)"
-            : "Bearer Token Auth"
+        let authBadge: String
+        if loginAuthEnabled {
+            authBadge = "Login Protected"
+        } else if config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            authBadge = "Open LAN (No Key)"
+        } else {
+            authBadge = "Bearer Token Auth"
+        }
+        let logoutButtonHTML = loginAuthEnabled
+            ? "<button type=\"button\" id=\"logout-btn\">Sign Out</button>"
+            : ""
         return """
         <!doctype html>
         <html lang="en">
@@ -3814,6 +3913,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 <span class="pill" id="auth-pill">\(authBadge)</span>
                 <button type="button" id="refresh-btn">Refresh</button>
                 <button type="button" id="theme-btn">Light Mode</button>
+                \(logoutButtonHTML)
               </div>
             </header>
 
@@ -4625,6 +4725,15 @@ final class BuiltInMCPServer: @unchecked Sendable {
             pollJEPAStatus();
 
             document.getElementById("refresh-btn").addEventListener("click", loadStatus);
+            const logoutBtn = document.getElementById("logout-btn");
+            if (logoutBtn) {
+              logoutBtn.addEventListener("click", async () => {
+                await fetch("/api/v1/auth/logout", { method: "POST", headers: authHeaders() });
+                localStorage.removeItem("zigvee-mcp-key");
+                sessionStorage.removeItem("zigvee-mcp-key");
+                window.location.href = "/login";
+              });
+            }
             loadStatus();
           </script>
         </body>
@@ -4687,6 +4796,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 <button type="button" class="primary" id="resume-btn">▶ Resume</button>
                 <button type="button" id="fs-btn">⛶ Fullscreen</button>
                 <a class="btn" href="/">← Dashboard</a>
+                \(loginAuthEnabled ? "<button type=\"button\" id=\"coder-logout-btn\">Sign Out</button>" : "")
               </div>
             </div>
             <div class="meta" id="task-meta">Waiting for <code>zigvee --autoloop</code> on \(serverTitle) (v\(version))…</div>
@@ -4803,9 +4913,198 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 document.exitFullscreen?.();
               }
             });
+            const coderLogoutBtn = document.getElementById("coder-logout-btn");
+            if (coderLogoutBtn) {
+              coderLogoutBtn.addEventListener("click", async () => {
+                await fetch("/api/v1/auth/logout", { method: "POST", headers: authHeaders() });
+                window.location.href = "/login";
+              });
+            }
             poll();
             setInterval(poll, 1000);
             setInterval(tickTimer, 1000);
+          </script>
+        </body>
+        </html>
+        """
+    }
+
+    // MARK: - Web Login Page & Session Auth Handlers
+
+    private func handleAuthLogin(fd: Int32, body: Data) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "ok": false,
+                "error": ["message": "Invalid JSON body."]
+            ])
+            return
+        }
+        let username = ((obj["username"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = (obj["password"] as? String) ?? ""
+        guard !username.isEmpty, !password.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "ok": false,
+                "error": ["message": "Username and password are required."]
+            ])
+            return
+        }
+        guard let db = database, let verifiedUser = db.verifyMCPUser(username: username, password: password) else {
+            sendJSON(fd: fd, status: 401, statusText: "Unauthorized", object: [
+                "ok": false,
+                "error": ["message": "Invalid username or password."]
+            ])
+            return
+        }
+        do {
+            let token = try db.createMCPSession(username: verifiedUser)
+            let cookie = "Set-Cookie: zigvee_mcp_session=\(token); Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
+            sendJSON(fd: fd, object: [
+                "ok": true,
+                "username": verifiedUser,
+                "token": token
+            ], extraHeaders: [cookie])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
+                "ok": false,
+                "error": ["message": error.localizedDescription]
+            ])
+        }
+    }
+
+    private func handleAuthLogout(fd: Int32, req: HTTPRequest) {
+        if let cookieTok = extractSessionCookie(req) {
+            database?.deleteMCPSession(token: cookieTok)
+        }
+        let auth = req.headers["authorization"] ?? ""
+        if auth.hasPrefix("Bearer ") {
+            let tok = String(auth.dropFirst("Bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            database?.deleteMCPSession(token: tok)
+        }
+        let clearCookie = "Set-Cookie: zigvee_mcp_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        sendJSON(fd: fd, object: ["ok": true], extraHeaders: [clearCookie])
+    }
+
+    private func buildLoginPageHTML() -> String {
+        let serverTitle = Self.escapeHTML(config.serverName)
+        let version = Self.escapeHTML(AppMetadata.version)
+        return """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Sign In — Zigvee MCP Server (\(serverTitle))</title>
+          <style>
+            :root {
+              --bg: #070b14;
+              --card: rgba(15, 23, 42, 0.94);
+              --card-2: #0b1222;
+              --border: rgba(148, 163, 184, 0.22);
+              --border-hi: rgba(56, 189, 248, 0.55);
+              --text: #f1f5f9;
+              --muted: #94a3b8;
+              --accent: #38bdf8;
+              --err: #f87171;
+            }
+            * { box-sizing: border-box; margin: 0; padding: 0; }
+            html, body {
+              height: 100%;
+              background: var(--bg);
+              background-image: radial-gradient(820px 420px at 50% -60px, rgba(56,189,248,.22), rgba(129,140,248,.10) 55%, transparent 80%);
+              color: var(--text);
+              font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+              display: grid;
+              place-items: center;
+              padding: 1.25rem;
+            }
+            .box {
+              width: 100%;
+              max-width: 400px;
+              background: var(--card);
+              border: 1px solid var(--border);
+              border-radius: 18px;
+              padding: 2rem 1.75rem;
+              box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+            }
+            .brand { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.35rem; }
+            .logo {
+              width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
+              background: linear-gradient(135deg, #0ea5e9, #4f46e5); color: #fff; font-weight: 800; font-size: 1.25rem;
+            }
+            h1 { font-size: 1.25rem; letter-spacing: -0.02em; }
+            .sub { color: var(--muted); font-size: 0.84rem; margin-top: 0.1rem; }
+            label { display: block; font-size: 0.8rem; font-weight: 700; color: var(--muted); margin: 0.9rem 0 0.3rem; }
+            input {
+              width: 100%; padding: 0.68rem 0.85rem; border-radius: 10px; border: 1px solid var(--border);
+              background: var(--card-2); color: var(--text); font: inherit; font-size: 0.95rem;
+            }
+            input:focus { outline: none; border-color: var(--border-hi); }
+            button {
+              width: 100%; margin-top: 1.25rem; padding: 0.72rem 1rem; border-radius: 10px; border: none;
+              background: linear-gradient(135deg, #0ea5e9, #4f46e5); color: #fff; font-weight: 700; font-size: 0.95rem; cursor: pointer;
+            }
+            button:disabled { opacity: 0.6; cursor: wait; }
+            .err {
+              margin-top: 0.9rem; padding: 0.6rem 0.75rem; border-radius: 9px;
+              background: rgba(248, 113, 113, 0.14); border: 1px solid rgba(248, 113, 113, 0.35);
+              color: var(--err); font-size: 0.84rem; display: none;
+            }
+            .foot { margin-top: 1.25rem; text-align: center; color: var(--muted); font-size: 0.78rem; }
+          </style>
+        </head>
+        <body>
+          <form class="box" id="login-form">
+            <div class="brand">
+              <div class="logo">Z</div>
+              <div>
+                <h1>Zigvee MCP Server</h1>
+                <div class="sub">\(serverTitle) v\(version) · Sign in to continue</div>
+              </div>
+            </div>
+            <label for="username">Username</label>
+            <input id="username" name="username" autocomplete="username" autofocus required placeholder="Username">
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="Password">
+            <div class="err" id="err-box"></div>
+            <button type="submit" id="submit-btn">Sign In</button>
+            <div class="foot">Protected by PBKDF2-HMAC-SHA256 &amp; HttpOnly session cookies</div>
+          </form>
+          <script>
+            const form = document.getElementById("login-form");
+            const errBox = document.getElementById("err-box");
+            const submitBtn = document.getElementById("submit-btn");
+            form.addEventListener("submit", async (e) => {
+              e.preventDefault();
+              errBox.style.display = "none";
+              submitBtn.disabled = true;
+              submitBtn.textContent = "Signing in…";
+              try {
+                const res = await fetch("/api/v1/auth/login", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    username: document.getElementById("username").value.trim(),
+                    password: document.getElementById("password").value
+                  })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                  errBox.textContent = (data.error && data.error.message) || "Invalid username or password.";
+                  errBox.style.display = "block";
+                  submitBtn.disabled = false;
+                  submitBtn.textContent = "Sign In";
+                  return;
+                }
+                const nextRaw = new URLSearchParams(window.location.search).get("next") || "/";
+                const safeNext = (nextRaw.startsWith("/") && !nextRaw.startsWith("//")) ? nextRaw : "/";
+                window.location.href = safeNext;
+              } catch (err) {
+                errBox.textContent = "Connection error: " + String(err);
+                errBox.style.display = "block";
+                submitBtn.disabled = false;
+                submitBtn.textContent = "Sign In";
+              }
+            });
           </script>
         </body>
         </html>

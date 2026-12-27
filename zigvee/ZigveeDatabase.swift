@@ -377,6 +377,19 @@ final class ZigveeDatabase: @unchecked Sendable {
         );
 
         CREATE INDEX IF NOT EXISTS idx_jepa_evals_created ON jepa_evals(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS mcp_users (
+            username TEXT PRIMARY KEY,
+            password_hash TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS mcp_sessions (
+            token TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
         """)
         // Enable SQLite FTS5 virtual table for instant BM25 full-text RAG search (graceful if unavailable)
         try? execRaw("""
@@ -1513,7 +1526,8 @@ final class ZigveeDatabase: @unchecked Sendable {
             "tool_log", "mcp_tasks", "model_benchmarks", "rag_documents",
             "rag_chunks", "autoloop_features", "autoloop_errors",
             "schema_migrations", "hot_modules", "hot_upgrades", "hot_patches",
-            "jepa_models", "jepa_memories", "jepa_evals"
+            "jepa_models", "jepa_memories", "jepa_evals",
+            "mcp_users", "mcp_sessions"
         ]
         var counts: [String: Int] = [:]
         for table in tables {
@@ -2229,5 +2243,104 @@ final class ZigveeDatabase: @unchecked Sendable {
             ])
         }
         return out
+    }
+
+    // MARK: - MCP Server Web Login Users & Sessions (PBKDF2-HMAC-SHA256)
+
+    func upsertMCPUser(username: String, password: String) throws {
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUser.isEmpty, !password.isEmpty else {
+            throw ZigveeDatabaseError.execFailed("Username and password must not be empty.")
+        }
+        let hash = ZigveeCrypto.hashPassword(password)
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "INSERT OR REPLACE INTO mcp_users (username, password_hash, updated_at) VALUES (?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, cleanUser, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, hash, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, isoNow(), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+    }
+
+    func verifyMCPUser(username: String, password: String) -> String? {
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUser.isEmpty, !password.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT password_hash FROM mcp_users WHERE username = ?", -1, &stmt, nil) == SQLITE_OK else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, cleanUser, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let storedHash = colString(stmt, 0)
+        return ZigveeCrypto.verifyPassword(password, storedHash: storedHash) ? cleanUser : nil
+    }
+
+    func createMCPSession(username: String, ttlSeconds: TimeInterval = 30 * 86400) throws -> String {
+        let token = ZigveeCrypto.toHex(ZigveeCrypto.randomBytes(count: 32))
+        let now = Date()
+        let expires = now.addingTimeInterval(ttlSeconds)
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        let sql = "INSERT INTO mcp_sessions (token, username, expires_at, created_at) VALUES (?, ?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, token, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, username, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, isoNow(expires), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, isoNow(now), -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw ZigveeDatabaseError.stepFailed(lastError(handle))
+        }
+        return token
+    }
+
+    func validateMCPSession(token: String) -> String? {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT username, expires_at FROM mcp_sessions WHERE token = ?", -1, &stmt, nil) == SQLITE_OK else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, clean, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let user = colString(stmt, 0)
+        let expStr = colString(stmt, 1)
+        if let expDate = ISO8601DateFormatter().date(from: expStr), expDate < Date() {
+            return nil
+        }
+        return user
+    }
+
+    func deleteMCPSession(token: String) {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "DELETE FROM mcp_sessions WHERE token = ?", -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, clean, -1, ZIGVEE_SQLITE_TRANSIENT)
+        _ = sqlite3_step(stmt)
     }
 }

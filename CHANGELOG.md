@@ -11,6 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** Added a built-in **MCP Server Web Login Page & PBKDF2 Session Auth** (`GET /login`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `mcp_users`/`mcp_sessions` in `zigvee.db`, `HttpOnly` session cookies, `--api-user`/`--api-password` or `ZIGVEE_MCP_USER`/`ZIGVEE_MCP_PASSWORD` env vars, automatic `302` redirect on `/` and `/coder` when login auth is enabled, and Sign Out buttons).
 - **[All]** Added a **100% Swift Joint-Embedding Predictive Architecture (JEPA) World Model & Instant-Integration REST API** (`zigvee/JEPAEngine.swift`, `jepa_models`/`jepa_memories`/`jepa_evals` in `zigvee.db`):
   - **Context Encoder & Action-Conditioned Predictor** (`POST /api/v1/jepa/encode`, `POST /api/v1/jepa/predict`) operating in a 64-dim $L_2$-normalized semantic latent space (with 256-dim multi-scale perception + raw vector input).
   - **Stop-Gradient EMA Target Encoder + Anti-Collapse Variance Regularization** (`POST /api/v1/jepa/train`, `--jepa-train`): blocks gradients into the Target Encoder and updates weights strictly via Exponential Moving Average ($\bar{\theta} \leftarrow \tau \bar{\theta} + (1-\tau)\theta$) with live collapse diagnostics.

@@ -928,10 +928,17 @@ struct LocalAI {
             }
         }
 
+        let env = ProcessInfo.processInfo.environment
+        let mcpUser = options.apiUser ?? env["ZIGVEE_MCP_USER"] ?? env["ZIGVEE_API_USER"] ?? ""
+        let mcpPass = options.apiPassword ?? env["ZIGVEE_MCP_PASSWORD"] ?? env["ZIGVEE_API_PASSWORD"] ?? ""
+        let mcpKey = !options.mcpAPIKey.isEmpty ? options.mcpAPIKey : (env["ZIGVEE_MCP_KEY"] ?? "")
+
         let cfg = BuiltInMCPServerConfig(
             host: options.mcpHost,
             port: options.mcpPort,
-            apiKey: options.mcpAPIKey,
+            apiKey: mcpKey,
+            authUsername: mcpUser,
+            authPassword: mcpPass,
             serverName: "zigvee-mcp",
             upstreamBaseURL: options.mcpUpstreamURL,
             imageModelPath: options.imageModelPath,

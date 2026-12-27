@@ -1358,4 +1358,82 @@ final class LinuxCoreTests: XCTestCase {
         let bestPlan = try XCTUnwrap(jpl["best_plan"] as? [String: Any])
         XCTAssertEqual(bestPlan["id"] as? String, "safe_plan")
     }
+
+    func testMCPServerWebLoginPageAndSessionCookies() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-mcplogin-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let mem = MemoryStore(directory: tmp.appendingPathComponent("memory"))
+        let server = BuiltInMCPServer(
+            config: BuiltInMCPServerConfig(
+                host: "127.0.0.1",
+                port: 0,
+                apiKey: "test-bearer-key",
+                authUsername: "demo-admin",
+                authPassword: "TestPassword123!",
+                serverName: "zigvee-login-test",
+                hotStorageDir: tmp.appendingPathComponent("hot")
+            ),
+            memoryStore: mem
+        ) { nil }
+        try server.start()
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(server.boundPort)"
+
+        // 1. /login renders HTML login form
+        let (loginData, loginResp) = try await URLSession.shared.data(from: URL(string: "\(base)/login")!)
+        XCTAssertEqual((loginResp as? HTTPURLResponse)?.statusCode, 200)
+        let loginHTML = String(data: loginData, encoding: .utf8) ?? ""
+        XCTAssertTrue(loginHTML.contains("id=\"login-form\""))
+        XCTAssertTrue(loginHTML.contains("/api/v1/auth/login"))
+
+        // 2. Unauthenticated API call returns 401
+        let (_, unauthResp) = try await URLSession.shared.data(from: URL(string: "\(base)/api/v1/status")!)
+        XCTAssertEqual((unauthResp as? HTTPURLResponse)?.statusCode, 401)
+
+        // 3. Wrong password returns 401
+        var badReq = URLRequest(url: URL(string: "\(base)/api/v1/auth/login")!)
+        badReq.httpMethod = "POST"
+        badReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        badReq.httpBody = try JSONSerialization.data(withJSONObject: ["username": "demo-admin", "password": "wrong"])
+        let (_, badResp) = try await URLSession.shared.data(for: badReq)
+        XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, 401)
+
+        // 4. Correct credentials return 200 + Set-Cookie + session token that unlocks /api/v1/status & /coder
+        var okReq = URLRequest(url: URL(string: "\(base)/api/v1/auth/login")!)
+        okReq.httpMethod = "POST"
+        okReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        okReq.httpBody = try JSONSerialization.data(withJSONObject: ["username": "demo-admin", "password": "TestPassword123!"])
+        let (okData, okResp) = try await URLSession.shared.data(for: okReq)
+        let okHTTP = try XCTUnwrap(okResp as? HTTPURLResponse)
+        XCTAssertEqual(okHTTP.statusCode, 200)
+        let okJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: okData) as? [String: Any])
+        XCTAssertEqual(okJSON["ok"] as? Bool, true)
+        XCTAssertEqual(okJSON["username"] as? String, "demo-admin")
+        let sessionToken = try XCTUnwrap(okJSON["token"] as? String)
+        XCTAssertFalse(sessionToken.isEmpty)
+
+        var cookieReq = URLRequest(url: URL(string: "\(base)/api/v1/status")!)
+        cookieReq.setValue("zigvee_mcp_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
+        let (_, cookieResp) = try await URLSession.shared.data(for: cookieReq)
+        XCTAssertEqual((cookieResp as? HTTPURLResponse)?.statusCode, 200)
+
+        var coderReq = URLRequest(url: URL(string: "\(base)/coder")!)
+        coderReq.setValue("zigvee_mcp_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
+        let (coderData, coderResp) = try await URLSession.shared.data(for: coderReq)
+        XCTAssertEqual((coderResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue((String(data: coderData, encoding: .utf8) ?? "").contains("Zigvee Live Coder"))
+
+        // 5. Logout revokes session token
+        var outReq = URLRequest(url: URL(string: "\(base)/api/v1/auth/logout")!)
+        outReq.httpMethod = "POST"
+        outReq.setValue("zigvee_mcp_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
+        let (_, outResp) = try await URLSession.shared.data(for: outReq)
+        XCTAssertEqual((outResp as? HTTPURLResponse)?.statusCode, 200)
+
+        let (_, afterOutResp) = try await URLSession.shared.data(for: cookieReq)
+        XCTAssertEqual((afterOutResp as? HTTPURLResponse)?.statusCode, 401)
+    }
 }
