@@ -388,6 +388,18 @@ enum GGUFInspector {
         }
     }
 
+    static func formatByteCount(_ bytes: Int64) -> String {
+        if bytes < 1024 {
+            return "\(max(0, bytes)) B"
+        } else if bytes < 1024 * 1024 {
+            return String(format: "%.1f KB", Double(bytes) / 1024.0)
+        } else if bytes < 1024 * 1024 * 1024 {
+            return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+        } else {
+            return String(format: "%.2f GB", Double(bytes) / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
     /// Bytes per GGML block and block element count for byte size estimates.
     static func blockLayout(for type: UInt32) -> (blockElems: Int, blockBytes: Int) {
         switch type {
