@@ -4025,7 +4025,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             document.getElementById("mcp-url-footer").textContent = origin + "/mcp";
 
             const keyInput = document.getElementById("api-key");
-            keyInput.value = sessionStorage.getItem("zigvee-mcp-key") || "";
+            keyInput.value = localStorage.getItem("zigvee-mcp-key") || sessionStorage.getItem("zigvee-mcp-key") || "";
             function authHeaders(extra = {}) {
               const h = Object.assign({}, extra);
               const k = keyInput.value.trim();
@@ -4033,8 +4033,14 @@ final class BuiltInMCPServer: @unchecked Sendable {
               return h;
             }
             document.getElementById("save-key-btn").addEventListener("click", () => {
-              sessionStorage.setItem("zigvee-mcp-key", keyInput.value.trim());
+              const val = keyInput.value.trim();
+              localStorage.setItem("zigvee-mcp-key", val);
+              sessionStorage.setItem("zigvee-mcp-key", val);
               loadStatus();
+              pollTasks();
+              pollAutoLoopLive();
+              pollHotStatus();
+              pollJEPAStatus();
             });
 
             const root = document.documentElement;
@@ -4659,6 +4665,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             button, a.btn { background: #1e293b; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem 0.75rem; font-size: 0.8rem; font-weight: 600; cursor: pointer; text-decoration: none; }
             button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
             button:disabled { opacity: 0.45; cursor: not-allowed; }
+            input.keybox { background: #030712; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0.38rem 0.65rem; font-size: 0.8rem; width: 210px; }
             pre#code { flex: 1; overflow: auto; background: #030712; border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.15rem; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.88rem; line-height: 1.5; color: #e2e8f0; white-space: pre-wrap; word-break: break-word; }
           </style>
         </head>
@@ -4672,6 +4679,10 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 <span class="meta" id="savings-meta">0 local tok · $0.00 saved</span>
               </div>
               <div class="right">
+                <span id="auth-wrap" style="display:none;align-items:center;gap:0.4rem;">
+                  <input class="keybox" id="coder-key" type="password" placeholder="Bearer API key">
+                  <button type="button" class="primary" id="coder-key-btn">Apply</button>
+                </span>
                 <button type="button" id="pause-btn">⏸ Pause</button>
                 <button type="button" class="primary" id="resume-btn">▶ Resume</button>
                 <button type="button" id="fs-btn">⛶ Fullscreen</button>
@@ -4682,10 +4693,28 @@ final class BuiltInMCPServer: @unchecked Sendable {
             <pre id="code">Connecting to /api/v1/autoloop/live…</pre>
           </div>
           <script>
+            const urlKey = new URLSearchParams(window.location.search).get("key");
+            if (urlKey) {
+              localStorage.setItem("zigvee-mcp-key", urlKey.trim());
+              sessionStorage.setItem("zigvee-mcp-key", urlKey.trim());
+              try { history.replaceState(null, "", window.location.pathname); } catch {}
+            }
+            const coderKeyInput = document.getElementById("coder-key");
+            const authWrap = document.getElementById("auth-wrap");
+            coderKeyInput.value = localStorage.getItem("zigvee-mcp-key") || sessionStorage.getItem("zigvee-mcp-key") || "";
             function authHeaders() {
-              const k = sessionStorage.getItem("zigvee-mcp-key") || "";
+              const k = (coderKeyInput.value || localStorage.getItem("zigvee-mcp-key") || sessionStorage.getItem("zigvee-mcp-key") || "").trim();
               return k ? { "Authorization": "Bearer " + k } : {};
             }
+            document.getElementById("coder-key-btn").addEventListener("click", () => {
+              const v = coderKeyInput.value.trim();
+              localStorage.setItem("zigvee-mcp-key", v);
+              sessionStorage.setItem("zigvee-mcp-key", v);
+              poll();
+            });
+            coderKeyInput.addEventListener("keydown", (e) => {
+              if (e.key === "Enter") document.getElementById("coder-key-btn").click();
+            });
             function fmtDur(sec) {
               const s = Math.max(0, Math.floor(Number(sec) || 0));
               const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -4700,7 +4729,16 @@ final class BuiltInMCPServer: @unchecked Sendable {
                   fetch("/api/v1/autoloop/live", { headers: authHeaders() }),
                   fetch("/api/v1/tasks", { headers: authHeaders() })
                 ]);
+                if (lRes.status === 401) {
+                  authWrap.style.display = "inline-flex";
+                  const pill = document.getElementById("status-pill");
+                  pill.textContent = "AUTH REQUIRED";
+                  pill.style.color = "var(--warn)";
+                  document.getElementById("code").textContent = "401 Unauthorized — paste your Bearer API key in the top bar and click Apply.";
+                  return;
+                }
                 if (lRes.ok) {
+                  authWrap.style.display = "none";
                   const data = await lRes.json();
                   const st = data.state || {};
                   const s = data.savings || {};
