@@ -413,5 +413,28 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(errorCountsByStage["apply"], 1)
     }
 
+    func testLocalAI_AutoLoopExtractorsAndANSI() throws {
+        // Test AutoLoop.stripANSI
+        XCTAssertEqual(AutoLoop.stripANSI("\u{001B}[32mPASS\u{001B}[0m"), "PASS")
+
+        // Test AutoLoop.extractSwiftBlock
+        let fence = String(repeating: "`", count: 3)
+        let swiftBlock = "Here:\n\(fence)swift\nlet x = 1\n\(fence)"
+        XCTAssertEqual(AutoLoop.extractSwiftBlock(swiftBlock), "let x = 1")
+
+        // Test AutoLoop.extractSearchReplace
+        if let (search, replace) = AutoLoop.extractSearchReplace("<<<SEARCH\nold\n===REPLACE\nnew\n>>>END") {
+            XCTAssertEqual(search, "old")
+            XCTAssertEqual(replace, "new")
+        } else {
+            XCTFail("Expected a non-nil result from extractSearchReplace")
+        }
+
+        // Test AutoLoop.numberLines
+        let numberLinesOutput = AutoLoop.numberLines("a\nb")
+        XCTAssertTrue(numberLinesOutput.contains("1 | a"))
+        XCTAssertTrue(numberLinesOutput.contains("2 | b"))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
