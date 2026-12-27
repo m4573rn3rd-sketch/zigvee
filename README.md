@@ -158,6 +158,16 @@ zigvee --generate-video "neon city flythrough" --duration 10 --mcp-url http://12
 
 # 100% Swift Autonomous Local AI Improvement Loop (isolated branch, $0 paid tokens)
 zigvee --autoloop --hours 4 --max-iterations 80
+zigvee --autoloop --overnight --forever --mcp-url http://127.0.0.1:8090
+
+# 3-Level Hot Code Swapping, Stateful Upgrades & System Patching (OTP-style)
+zigvee --sanity-check --json
+zigvee --patch-apply /path/to/patch_bundle --json
+# MCP Server Hot-Swap REST API:
+#   GET  /api/v1/hot/status     | GET  /api/v1/hot/modules   | GET  /api/v1/hot/sanity
+#   POST /api/v1/hot/load       | POST /api/v1/hot/invoke    | POST /api/v1/hot/purge
+#   POST /api/v1/hot/upgrade    | POST /api/v1/hot/patch     | POST /api/v1/hot/rollback
+#   GET  /coder  (Fullscreen pop-out Live Autonomous Coder console)
 zigvee --autoloop --overnight --forever --mcp-url http://127.0.0.1:8090 --model qwen2.5-coder:7b-instruct-q5_K_M
 zigvee --autoloop-report --json
 

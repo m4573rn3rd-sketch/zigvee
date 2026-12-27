@@ -976,4 +976,232 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertTrue(allowed.ok)
         db.close()
     }
+
+    func testMCPServerThreeLevelHotCodeSwapUpgradesAndPatching() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-hotswap-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let memDir = tmp.appendingPathComponent("memory")
+        let hotDir = tmp.appendingPathComponent("hot_runtime")
+        let mem = MemoryStore(directory: memDir)
+
+        let server = BuiltInMCPServer(
+            config: BuiltInMCPServerConfig(
+                host: "127.0.0.1",
+                port: 0,
+                apiKey: "",
+                serverName: "zigvee-hotswap-test",
+                hotStorageDir: hotDir
+            ),
+            memoryStore: mem
+        ) { nil }
+        try server.start()
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(server.boundPort)"
+
+        func httpJSON(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> (Int, [String: Any]) {
+            var req = URLRequest(url: URL(string: "\(base)\(path)")!)
+            req.httpMethod = method
+            if let body {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            return (code, json)
+        }
+
+        // --- Level 1: Module-Level Hot Code Swapping (BEAM Current/Old + Purge + code_change/3) ---
+        #if !os(Windows)
+        if HotSwapRuntimeInfo.findSwiftc() != nil {
+            let srcV1 = """
+            import Foundation
+            @_cdecl("zigvee_module_version")
+            public func zigvee_module_version() -> UnsafePointer<CChar>? { return UnsafePointer(strdup("1.0.0")) }
+            @_cdecl("zigvee_module_invoke")
+            public func zigvee_module_invoke(_ action: UnsafePointer<CChar>?, _ payload: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+                let act = action.map { String(cString: $0) } ?? ""
+                return strdup("v1:\\(act)")
+            }
+            """
+            let srcV2 = """
+            import Foundation
+            @_cdecl("zigvee_module_invoke")
+            public func zigvee_module_invoke(_ action: UnsafePointer<CChar>?, _ payload: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+                let act = action.map { String(cString: $0) } ?? ""
+                return strdup("v2:\\(act)")
+            }
+            @_cdecl("zigvee_module_code_change")
+            public func zigvee_module_code_change(_ fromVer: UnsafePointer<CChar>?, _ stateJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+                let from = fromVer.map { String(cString: $0) } ?? ""
+                return strdup("{\\"migrated_from\\":\\"\\(from)\\",\\"schema\\":2}")
+            }
+            """
+            let srcV3 = """
+            import Foundation
+            @_cdecl("zigvee_module_invoke")
+            public func zigvee_module_invoke(_ action: UnsafePointer<CChar>?, _ payload: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+                let act = action.map { String(cString: $0) } ?? ""
+                return strdup("v3:\\(act)")
+            }
+            """
+
+            // Load v1 -> Current = 1.0.0, Old = nil
+            let (c1, j1) = try await httpJSON("POST", "/api/v1/hot/load", body: [
+                "name": "greeter",
+                "version": "1.0.0",
+                "swift_source": srcV1
+            ])
+            XCTAssertEqual(c1, 200)
+            XCTAssertEqual((j1["current"] as? [String: Any])?["version"] as? String, "1.0.0")
+
+            let (ci1, ji1) = try await httpJSON("POST", "/api/v1/hot/invoke", body: ["module": "greeter", "action": "ping"])
+            XCTAssertEqual(ci1, 200)
+            XCTAssertEqual(ji1["output"] as? String, "v1:ping")
+
+            // Load v2 -> Current = 2.0.0, Old = 1.0.0, code_change/3 migrates state
+            let (c2, j2) = try await httpJSON("POST", "/api/v1/hot/load", body: [
+                "name": "greeter",
+                "version": "2.0.0",
+                "swift_source": srcV2
+            ])
+            XCTAssertEqual(c2, 200)
+            XCTAssertEqual((j2["current"] as? [String: Any])?["version"] as? String, "2.0.0")
+            XCTAssertEqual((j2["old"] as? [String: Any])?["version"] as? String, "1.0.0")
+            XCTAssertEqual(j2["code_change_executed"] as? Bool, true)
+            XCTAssertTrue(((j2["state_json"] as? String) ?? "").contains("\"migrated_from\":\"1.0.0\""))
+
+            let (ci2, ji2) = try await httpJSON("POST", "/api/v1/hot/invoke", body: ["module": "greeter", "action": "ping"])
+            XCTAssertEqual(ci2, 200)
+            XCTAssertEqual(ji2["output"] as? String, "v2:ping")
+
+            // BEAM 2-version limit: loading v3 without purging Old MUST fail with 409 Conflict
+            let (c3Blocked, _) = try await httpJSON("POST", "/api/v1/hot/load", body: [
+                "name": "greeter",
+                "version": "3.0.0",
+                "swift_source": srcV3,
+                "auto_purge_old": false
+            ])
+            XCTAssertEqual(c3Blocked, 409)
+
+            // Purge Old -> succeeds, then v3 loads cleanly!
+            let (cp, jp) = try await httpJSON("POST", "/api/v1/hot/purge", body: ["module": "greeter", "force": false])
+            XCTAssertEqual(cp, 200)
+            XCTAssertEqual(jp["purged"] as? Bool, true)
+            XCTAssertEqual(jp["purged_version"] as? String, "1.0.0")
+
+            let (c3, j3) = try await httpJSON("POST", "/api/v1/hot/load", body: [
+                "name": "greeter",
+                "version": "3.0.0",
+                "swift_source": srcV3
+            ])
+            XCTAssertEqual(c3, 200)
+            XCTAssertEqual((j3["current"] as? [String: Any])?["version"] as? String, "3.0.0")
+            XCTAssertEqual((j3["old"] as? [String: Any])?["version"] as? String, "2.0.0")
+        }
+        #endif
+
+        // --- Level 2: Application-Level Stateful Upgrade (.appup / .relup) ---
+        let (cu, ju) = try await httpJSON("POST", "/api/v1/hot/upgrade", body: [
+            "release_id": "rel-1.0.1-test",
+            "from_version": "1.0.0",
+            "to_version": "1.0.1",
+            "sql_migrations": [
+                [
+                    "id": "mig_001_release_notes",
+                    "up_sql": "CREATE TABLE IF NOT EXISTS release_notes_test (id TEXT PRIMARY KEY, body TEXT NOT NULL);"
+                ]
+            ],
+            "kv_state_transforms": [
+                [
+                    "namespace": "app",
+                    "key": "runtime_state",
+                    "merge_json": ["release": "1.0.1", "hot_upgrade_enabled": true]
+                ]
+            ]
+        ])
+        XCTAssertEqual(cu, 200)
+        XCTAssertEqual(ju["status"] as? String, "completed")
+        XCTAssertEqual((ju["applied_sql_migrations"] as? [String]), ["mig_001_release_notes"])
+        XCTAssertGreaterThanOrEqual((ju["schema_user_version"] as? Int) ?? 0, 2)
+
+        // Failed SQL migration must roll back KV state atomically
+        let (cuFail, _) = try await httpJSON("POST", "/api/v1/hot/upgrade", body: [
+            "release_id": "rel-1.0.2-bad",
+            "to_version": "1.0.2",
+            "sql_migrations": [
+                ["id": "mig_bad_sql", "up_sql": "THIS IS NOT VALID SQL SYNTAX;"]
+            ],
+            "kv_state_transforms": [
+                ["namespace": "app", "key": "runtime_state", "merge_json": ["release": "BROKEN"]]
+            ]
+        ])
+        XCTAssertEqual(cuFail, 400)
+
+        // --- Level 3: System/Runtime Patching (otp_patch_apply + sanity_check + rollback) ---
+        let targetRoot = tmp.appendingPathComponent("install_root")
+        try FileManager.default.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+        let origFile = targetRoot.appendingPathComponent("config/runtime.txt")
+        try FileManager.default.createDirectory(at: origFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "original-v1".write(to: origFile, atomically: true, encoding: .utf8)
+
+        let bundleDir = tmp.appendingPathComponent("patch_bundle")
+        let patchedSrc = bundleDir.appendingPathComponent("config/runtime.txt")
+        try FileManager.default.createDirectory(at: patchedSrc.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "patched-v1.0.1".write(to: patchedSrc, atomically: true, encoding: .utf8)
+        let sha = try HotSwapRuntimeInfo.sha256Hex(fileAt: patchedSrc)
+
+        // Dependency mismatch test (min_zigvee_version 99.0.0 must be rejected)
+        let badManifest: [String: Any] = [
+            "patch_id": "patch-bad-dep",
+            "version": "99.0.0",
+            "runtime_dependencies": ["min_zigvee_version": "99.0.0"],
+            "files": [["source": "config/runtime.txt", "target": "config/runtime.txt", "sha256": sha]]
+        ]
+        let (cBadDep, _) = try await httpJSON("POST", "/api/v1/hot/patch", body: [
+            "manifest": badManifest,
+            "source_dir": bundleDir.path,
+            "target_root": targetRoot.path
+        ])
+        XCTAssertEqual(cBadDep, 400)
+        XCTAssertEqual(try String(contentsOf: origFile, encoding: .utf8), "original-v1")
+
+        // Valid patch.json bundle apply -> replaces file & passes sanity_check()
+        let patchJSON: [String: Any] = [
+            "patch_id": "patch-1.0.1-sec",
+            "version": "1.0.1",
+            "description": "Runtime config security patch",
+            "runtime_dependencies": ["min_zigvee_version": "1.0.0", "max_zigvee_version": "2.0.0", "os": "any", "arch": "any"],
+            "files": [["source": "config/runtime.txt", "target": "config/runtime.txt", "sha256": sha]]
+        ]
+        try JSONSerialization.data(withJSONObject: patchJSON, options: [.prettyPrinted])
+            .write(to: bundleDir.appendingPathComponent("patch.json"))
+
+        let (cPatch, jPatch) = try await httpJSON("POST", "/api/v1/hot/patch", body: [
+            "bundle_path": bundleDir.path,
+            "target_root": targetRoot.path
+        ])
+        XCTAssertEqual(cPatch, 200)
+        XCTAssertEqual(jPatch["patch_id"] as? String, "patch-1.0.1-sec")
+        XCTAssertEqual((jPatch["sanity_check"] as? [String: Any])?["healthy"] as? Bool, true)
+        XCTAssertEqual(try String(contentsOf: origFile, encoding: .utf8), "patched-v1.0.1")
+
+        // Sanity check endpoint + status overview
+        let (cSan, jSan) = try await httpJSON("GET", "/api/v1/hot/sanity")
+        XCTAssertEqual(cSan, 200)
+        XCTAssertEqual(jSan["healthy"] as? Bool, true)
+
+        let (cSt, jSt) = try await httpJSON("GET", "/api/v1/hot/status")
+        XCTAssertEqual(cSt, 200)
+        XCTAssertEqual(jSt["upgrade_state"] as? String, "ready")
+
+        // Rollback restores exact pre-patch bytes
+        let (cRb, jRb) = try await httpJSON("POST", "/api/v1/hot/rollback", body: ["patch_id": "patch-1.0.1-sec"])
+        XCTAssertEqual(cRb, 200)
+        XCTAssertEqual(jRb["status"] as? String, "rolled_back")
+        XCTAssertEqual(try String(contentsOf: origFile, encoding: .utf8), "original-v1")
+    }
 }

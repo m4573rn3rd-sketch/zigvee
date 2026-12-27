@@ -159,6 +159,65 @@ struct LocalAI {
             return
         }
 
+        if options.runSanityCheck {
+            do {
+                let db = try ZigveeDatabase.shared()
+                let coord = HotCodeSwapCoordinator(
+                    storageDir: options.hotStorageDir ?? HotSwapRuntimeInfo.defaultStorageDir(),
+                    database: db
+                )
+                let result = coord.patchManager.sanityCheck()
+                if options.jsonOutput,
+                   let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]),
+                   let str = String(data: data, encoding: .utf8) {
+                    TerminalIO.writeOut(str + "\n")
+                } else {
+                    let healthy = (result["healthy"] as? Bool) ?? false
+                    TerminalIO.writeOut("Zigvee System Sanity Check: \(healthy ? "HEALTHY" : "UNHEALTHY") (v\(AppMetadata.version), \(HotSwapRuntimeInfo.osName)/\(HotSwapRuntimeInfo.archName))\n")
+                    if let checks = result["checks"] as? [[String: Any]] {
+                        for c in checks {
+                            let ok = (c["ok"] as? Bool) ?? false
+                            let name = (c["name"] as? String) ?? ""
+                            let detail = (c["detail"] as? String) ?? ""
+                            TerminalIO.writeOut("  [\(ok ? "PASS" : "FAIL")] \(name): \(detail)\n")
+                        }
+                    }
+                }
+                if ((result["healthy"] as? Bool) ?? false) == false {
+                    exitProcess(1)
+                }
+            } catch {
+                TerminalIO.writeErr("Sanity check failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if let patchURL = options.patchApplyPath {
+            do {
+                let db = try ZigveeDatabase.shared()
+                let coord = HotCodeSwapCoordinator(
+                    storageDir: options.hotStorageDir ?? HotSwapRuntimeInfo.defaultStorageDir(),
+                    database: db
+                )
+                let result = try coord.patchManager.applyPatchBundle(bundleDir: patchURL)
+                if options.jsonOutput,
+                   let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]),
+                   let str = String(data: data, encoding: .utf8) {
+                    TerminalIO.writeOut(str + "\n")
+                } else {
+                    let pid = (result["patch_id"] as? String) ?? ""
+                    let ver = (result["version"] as? String) ?? ""
+                    let root = (result["install_root"] as? String) ?? ""
+                    TerminalIO.writeOut("Applied system patch \(pid) (v\(ver)) -> \(root) [sanity_check=HEALTHY]\n")
+                }
+            } catch {
+                TerminalIO.writeErr("Patch apply failed: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
         if options.showAutoloopReport {
             do {
                 let db = try ZigveeDatabase.shared()
@@ -786,7 +845,9 @@ struct LocalAI {
             imageModelPath: options.imageModelPath,
             imageModelsDir: options.imageModelsDir,
             musicEngineDir: options.musicEngineDir,
-            musicModelsDir: options.musicModelsDir
+            musicModelsDir: options.musicModelsDir,
+            inheritedListenFD: options.mcpInheritFD,
+            hotStorageDir: options.hotStorageDir
         )
         let capturedEngine = loadedEngine
         let capturedName = loadedModelName
