@@ -79,7 +79,11 @@ enum AutoLoop {
         "Never delete local variables (like `let tStart = Date()`) that downstream lines reference, and call `static` methods on the type (`DesktopApp.isValidConversationID(...)`, `GGUFInspector.inspect(...)`), never on an instance.",
         "Swift Foundation has NO `TemporaryDirectory` type — always create temp folders with `let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString); try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: tmp) }`.",
         "`MusicGenrePreset` requires ALL 8 arguments in exact order: `id`, `name`, `caption`, `bpm`, `keyScale`, `timeSignature`, `vocalGender`, `sampleLyrics`.",
-        "When editing a Swift closure or `Task` block with `<<<SEARCH`/`===REPLACE`, keep every opening `{` and closing `}` balanced — never add or drop a `}`."
+        "When editing a Swift closure or `Task` block with `<<<SEARCH`/`===REPLACE`, keep every opening `{` and closing `}` balanced — never add or drop a `}`.",
+        "`BuiltInWebServer` exposes `server.boundPort` (NOT `server.port` and NOT `server.host`); build loopback URLs as `\"http://127.0.0.1:\\(server.boundPort)\"` and mark HTTP test methods `async throws` when using `try await URLSession.shared.data(for:)`.",
+        "`MemoryStore` is initialized with `MemoryStore(directory: tmpURL)` (NOT `MemoryStore()` or `baseDirectory:`); `appendEntry` returns `URL`, `forget` returns `Int`, and `read` returns `String`.",
+        "`CLIOptions` uses `.temperature` (NOT `.temp`), and `CLIOptions.parse([\"zigvee\"])` succeeds with defaults — test errors with an unknown flag like `\"--unknown-xyz\"` or out-of-range `--temp \"5.0\"`.",
+        "`ChatTemplateFamily.detect(architecture:template:)` lives on `ChatTemplateFamily` (NOT `QwenChatFormatter`); `ZigveeCrypto.hashPassword` / `verifyPassword` live on `ZigveeCrypto` (NOT `SQLiteStore`)."
     ]
 
     static let forbiddenPatterns: [String] = [
@@ -503,7 +507,9 @@ enum AutoLoop {
             - `let server = BuiltInWebServer(config: BuiltInWebServerConfig(host: "127.0.0.1", port: 0, rootDirectory: tmp))`
             - `server.routeHandler = { req, fd, srv in app.handle(request: req, fd: fd, server: srv) }`
             - `try server.start(); defer { server.stop() }`
-            - Declare `var req = URLRequest(url: ...)` with `var` (NOT `let`) so you can set `req.httpMethod` and `req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")`.
+            - `let base = "http://127.0.0.1:\\(server.boundPort)"` (IMPORTANT: `BuiltInWebServer` has `boundPort`, NOT `.port` and NOT `.host`!)
+            - Declare `var req = URLRequest(url: URL(string: "\\(base)/desktop-api/...")!)` with `var` (NOT `let`) so you can set `req.httpMethod` and `req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")`.
+            - Use `let (data, resp) = try await URLSession.shared.data(for: req)` inside this `async throws` test method (NOT completion handlers).
 
             Test starting loopback server, calling `try app.database?.upsertMemoryNote(topic: "loop.md", content: "Swift FTS5 endpoint verified")`, `POST /desktop-api/rag/index`, `GET /desktop-api/rag/search?q=FTS5` asserting HTTP 200 and JSON `"count" as? Int ?? 0 >= 1`, and `GET /desktop-api/optimizer/models` returning HTTP 200.
 
@@ -887,10 +893,10 @@ enum AutoLoop {
             In `zigvee/ZigveeDatabase.swift`, add a `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]` method right AFTER `func tableCounts() -> [String: Int]`.
 
             Exact existing lines at the end of `func tableCounts()` (KEEP all lines intact!):
-                return counts
-            }
+                    return counts
+                }
 
-            // MARK: - AutoLoop Feature Tracker & Local Token Savings
+                // MARK: - AutoLoop Feature Tracker & Local Token Savings
 
             Insert right after `}` and before `// MARK: - AutoLoop Feature Tracker & Local Token Savings`:
             `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]` that calls `tableCounts()`, sorts descending by count (ties broken ascending by table name), and returns `Array(sorted.prefix(max(1, limit)))`.
@@ -1171,14 +1177,121 @@ enum AutoLoop {
 
     static func extractSearchReplace(_ raw: String) -> (search: String, replace: String)? {
         let text = stripANSI(raw)
-        guard let re = try? NSRegularExpression(pattern: #"<<<SEARCH\r?\n([\s\S]*?)\r?\n===REPLACE\r?\n([\s\S]*?)\r?\n>>>END"#) else {
-            return nil
+        if let re = try? NSRegularExpression(pattern: #"<<<SEARCH\r?\n([\s\S]*?)\r?\n===REPLACE\r?\n([\s\S]*?)\r?\n>>>END"#) {
+            let ns = text as NSString
+            if let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges >= 3 {
+                return (ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2)))
+            }
         }
-        let ns = text as NSString
-        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges >= 3 else {
-            return nil
+        // Fallback when a model writes <<<SEARCH ... ===REPLACE ... but omits >>>END at EOF or closes with ```
+        if let reFallback = try? NSRegularExpression(pattern: #"<<<SEARCH\r?\n([\s\S]*?)\r?\n===REPLACE\r?\n([\s\S]+)$"#) {
+            let ns = text as NSString
+            if let m = reFallback.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges >= 3 {
+                let s = ns.substring(with: m.range(at: 1))
+                var r = ns.substring(with: m.range(at: 2))
+                // Strip trailing >>>END or markdown closing fence if present
+                if let fenceRange = r.range(of: "\n```") {
+                    r = String(r[..<fenceRange.lowerBound])
+                }
+                r = r.replacingOccurrences(of: #"\r?\n>>>END[\s\S]*$"#, with: "", options: .regularExpression)
+                if !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                   !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return (s, r)
+                }
+            }
         }
-        return (ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2)))
+        return nil
+    }
+
+    /// Locates `search` inside `content` either verbatim OR via trimmed-line matching (tolerating indentation drift
+    /// while re-indenting the replacement block to match the file's real base indentation).
+    private static func locateSearchBlock(
+        in content: String,
+        search: String,
+        replace: String
+    ) -> (range: Range<String.Index>, adjustedReplace: String)? {
+        if let exact = content.range(of: search) {
+            let atLineStart = (exact.lowerBound == content.startIndex) || (content[content.index(before: exact.lowerBound)] == "\n")
+            let atLineEnd = (exact.upperBound == content.endIndex) || (content[exact.upperBound] == "\n")
+            if atLineStart && atLineEnd {
+                if content[exact.upperBound...].contains(search) {
+                    return nil
+                }
+                return (exact, replace)
+            }
+        }
+
+        // Line-by-line trimmed fuzzy match (handles 4-space vs 8-space indentation drift from local coders)
+        let fileLines = content.components(separatedBy: "\n")
+        let searchLines = search.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let nonEmptySearch = searchLines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard !nonEmptySearch.isEmpty, searchLines.count <= fileLines.count else { return nil }
+
+        let trimmedSearch = searchLines.map { $0.trimmingCharacters(in: .whitespaces) }
+        var matchStartIndices: [Int] = []
+        for i in 0...(fileLines.count - searchLines.count) {
+            var matched = true
+            for j in 0..<searchLines.count {
+                if fileLines[i + j].trimmingCharacters(in: .whitespaces) != trimmedSearch[j] {
+                    matched = false
+                    break
+                }
+            }
+            if matched { matchStartIndices.append(i) }
+        }
+        guard matchStartIndices.count == 1, let startIdx = matchStartIndices.first else { return nil }
+
+        // Compute leading-space delta between the first non-empty file line and first non-empty search line
+        var indentDelta = 0
+        for j in 0..<searchLines.count {
+            if !trimmedSearch[j].isEmpty {
+                let fileIndent = fileLines[startIdx + j].prefix(while: { $0 == " " }).count
+                let searchIndent = searchLines[j].prefix(while: { $0 == " " }).count
+                indentDelta = fileIndent - searchIndent
+                break
+            }
+        }
+        let adjustedReplace: String
+        if indentDelta == 0 {
+            adjustedReplace = replace
+        } else {
+            adjustedReplace = replace.replacingOccurrences(of: "\r\n", with: "\n")
+                .components(separatedBy: "\n")
+                .map { line -> String in
+                    if line.trimmingCharacters(in: .whitespaces).isEmpty { return "" }
+                    if indentDelta > 0 {
+                        return String(repeating: " ", count: indentDelta) + line
+                    } else {
+                        let dropCount = min(-indentDelta, line.prefix(while: { $0 == " " }).count)
+                        return String(line.dropFirst(dropCount))
+                    }
+                }
+                .joined(separator: "\n")
+        }
+
+        // Map line range [startIdx ..< startIdx + searchLines.count] back to String.Index range
+        let prefixText = fileLines[0..<startIdx].joined(separator: "\n")
+        let startOffset = startIdx == 0 ? 0 : (prefixText.count + 1)
+        let matchedText = fileLines[startIdx..<(startIdx + searchLines.count)].joined(separator: "\n")
+        let lower = content.index(content.startIndex, offsetBy: startOffset)
+        let upper = content.index(lower, offsetBy: matchedText.count)
+        return (lower..<upper, adjustedReplace)
+    }
+
+    private static func hasBalancedBraces(_ swiftCode: String) -> Bool {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for ch in swiftCode {
+            if escaped { escaped = false; continue }
+            if ch == "\\" && inString { escaped = true; continue }
+            if ch == "\"" { inString.toggle(); continue }
+            if !inString {
+                if ch == "{" { depth += 1 }
+                else if ch == "}" { depth -= 1; if depth < 0 { return false } }
+            }
+        }
+        return depth == 0
     }
 
     static func applySearchReplace(
@@ -1190,14 +1303,12 @@ enum AutoLoop {
         guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
             return (false, "Target file not found: \(fileURL.path)")
         }
-        guard let range = content.range(of: search) else {
+        guard let located = locateSearchBlock(in: content, search: search, replace: replace) else {
             return (false, "Exact SEARCH block not found in \(fileURL.lastPathComponent)")
         }
-        if content[range.upperBound...].contains(search) {
-            return (false, "SEARCH block matched multiple places in \(fileURL.lastPathComponent)")
-        }
+        let finalReplace = located.adjustedReplace
         if preserveSearch {
-            let replaceTrimmed = replace.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+            let replaceTrimmed = finalReplace.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
             for sLine in search.components(separatedBy: .newlines) {
                 let st = sLine.trimmingCharacters(in: .whitespaces)
                 if st.isEmpty || st == "}" || st == "]" || st == ")" { continue }
@@ -1207,7 +1318,10 @@ enum AutoLoop {
             }
         }
         var updated = content
-        updated.replaceSubrange(range, with: replace)
+        updated.replaceSubrange(located.range, with: finalReplace)
+        if fileURL.pathExtension == "swift" && hasBalancedBraces(content) && !hasBalancedBraces(updated) {
+            return (false, "Brace-balance guard rejected edit: unbalanced `{` / `}` in \(fileURL.lastPathComponent)")
+        }
         do {
             try updated.write(to: fileURL, atomically: true, encoding: .utf8)
             return (true, fileURL.lastPathComponent)
@@ -1549,7 +1663,7 @@ enum AutoLoop {
             guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
             let allLines = text.components(separatedBy: .newlines)
             guard allLines.count >= 20 else { continue }
-            let tailLines = allLines.suffix(28).joined(separator: "\n")
+            let tailLines = allLines.suffix(14).joined(separator: "\n")
             let existingFuncs = allLines.filter { $0.contains("func ") }
                 .prefix(40)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1579,16 +1693,16 @@ enum AutoLoop {
                 Existing methods already in `\(relPath)` (DO NOT duplicate):
                 \(existingFuncs)
 
-                Exact verbatim last 28 lines of `\(relPath)` (you MUST keep ALL existing lines intact and insert your new method cleanly before the final closing `}`):
+                Exact verbatim last 14 lines of `\(relPath)` (you MUST keep ALL existing lines intact and insert your new method cleanly before the final closing `}`):
                 \(tailLines)
 
                 IMPORTANT:
                 - Your new method must be 100% self-contained (do NOT call any undefined helper functions!).
-                - Do NOT wrap your answer in markdown code fences.
+                - Keep all `{` and `}` braces balanced and DO NOT wrap your answer in markdown code fences.
 
                 Output ONLY this exact format:
                 <<<SEARCH
-                <exact verbatim lines copied from the last 28 lines above>
+                <exact verbatim lines copied from the last 14 lines above>
                 ===REPLACE
                 <those exact same lines with your new Swift method inserted cleanly before the final `}`>
                 >>>END
@@ -1617,10 +1731,11 @@ enum AutoLoop {
                 if (t.hasPrefix("enum ") || t.hasPrefix("struct ") || t.hasPrefix("final class ") || t.hasPrefix("class ")) && !t.hasPrefix("private ") {
                     currentType = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
                     scopedSigs.append("// Inside \(currentType)")
-                } else if (t.hasPrefix("static func ") || t.hasPrefix("func ")) && !t.contains("private ") {
-                    scopedSigs.append("  \(t)")
+                } else if (t.hasPrefix("init(") || t.hasPrefix("static func ") || t.hasPrefix("func ") || t.hasPrefix("var ") || t.hasPrefix("let ")) && !t.contains("private ") && !t.hasPrefix("let _") {
+                    let sig = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
+                    scopedSigs.append("  \(sig)")
                 }
-                if scopedSigs.count >= 35 { break }
+                if scopedSigs.count >= 48 { break }
             }
             guard !scopedSigs.isEmpty else { continue }
             let extraHint = relPath.hasSuffix("CLIOptions.swift")

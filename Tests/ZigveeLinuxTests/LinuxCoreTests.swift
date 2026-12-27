@@ -1516,5 +1516,31 @@ final class LinuxCoreTests: XCTestCase {
         let (cd, jd) = try await httpJSON("POST", "/api/v1/autoloop/features/delete", body: ["id": featID])
         XCTAssertEqual(cd, 200)
         XCTAssertEqual(jd["deleted"] as? Bool, true)
+
+        // 6. Verify AutoLoop EOF fallback parser, indentation-tolerant fuzzy SEARCH/REPLACE & brace balance guard
+        let noEndOutput = "<<<SEARCH\n    func hello() -> String { \"hi\" }\n===REPLACE\n    func hello() -> String { \"hi\" }\n    func bye() -> String { \"bye\" }\n```"
+        let parsed = try XCTUnwrap(AutoLoop.extractSearchReplace(noEndOutput))
+        XCTAssertTrue(parsed.replace.contains("func bye()"))
+
+        // Deliberately strip leading indentation from SEARCH to test whitespace-tolerant matcher
+        let targetSwift = fakeRepo.appendingPathComponent("zigvee/Zigvee.swift")
+        let fuzzyRes = AutoLoop.applySearchReplace(
+            fileURL: targetSwift,
+            search: "func hello() -> String { \"hi\" }",
+            replace: "func hello() -> String { \"hi\" }\nfunc bye() -> String { \"bye\" }",
+            preserveSearch: true
+        )
+        XCTAssertTrue(fuzzyRes.ok, "Expected indentation-tolerant SEARCH/REPLACE to succeed: \(fuzzyRes.info)")
+        let updatedSwift = try String(contentsOf: targetSwift, encoding: .utf8)
+        XCTAssertTrue(updatedSwift.contains("    func bye() -> String { \"bye\" }"))
+
+        // Brace-balance guard must reject edits that unbalance braces
+        let brokenRes = AutoLoop.applySearchReplace(
+            fileURL: targetSwift,
+            search: "func bye() -> String { \"bye\" }",
+            replace: "func bye() -> String { \"bye\"\n",
+            preserveSearch: false
+        )
+        XCTAssertFalse(brokenRes.ok)
     }
 }
