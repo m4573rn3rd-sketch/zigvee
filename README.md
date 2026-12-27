@@ -133,18 +133,56 @@ Chats and settings are stored in `Documents\Zigvee\desktop`, memory in `Document
 ## CLI Usage
 
 ```sh
-# Interactive chat (in-process Metal)
+# Interactive chat (in-process Apple Silicon Metal or remote --url / Ollama)
 zigvee
+zigvee --list-models --json
 
-# Start the built-in 100% Swift Static Web Server + SQLite JSON API (optional --web-db, --api-user, --api-password or env vars)
+# Unified SQLite database diagnostics (`zigvee.db`)
+zigvee --db-stats
+zigvee --db-stats --json
+
+# AI Model Optimizer Suite (GGUF inspection, quantization, pruning & benchmarks)
+zigvee --inspect-model ~/Downloads/source/llm_modles/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf --json
+zigvee --optimize-model model.gguf --quantize q8_0 --prune 0.1 -o model-opt.gguf
+zigvee --benchmark-model ~/Downloads/source/llm_modles/Qwen3.5-4B-Q4_K_M.gguf
+zigvee --benchmark-history --json
+
+# SQLite FTS5 Local RAG Search across memory, chats & local folders
+zigvee --rag-index ~/Code/zigvee --json
+zigvee --rag-search "SQLite WAL FTS5" --json
+
+# Media Generation (local or via remote Zigvee MCP Server)
+zigvee --generate-image "cyberpunk skyline" --mcp-url http://127.0.0.1:8090 -o pic.png
+zigvee --generate-music "upbeat synthwave" --duration 60 --audio-format mp3 --mcp-url http://127.0.0.1:8090 -o song.mp3
+zigvee --generate-video "neon city flythrough" --duration 10 --mcp-url http://127.0.0.1:8090 -o video.mp4
+
+# 100% Swift Autonomous Local AI Improvement Loop (isolated branch, $0 paid tokens)
+zigvee --autoloop --hours 4 --max-iterations 80
+zigvee --autoloop --overnight --forever --mcp-url http://127.0.0.1:8090 --model qwen2.5-coder:7b-instruct-q5_K_M
+zigvee --autoloop-report --json
+
+# Built-in 100% Swift MCP Server (includes Live Autonomous Coder Console, Pause/Resume & SQLite Task Queue at /)
+zigvee --serve-mcp --mcp-port 8090 --mcp-upstream http://127.0.0.1:11434
+
+# Built-in 100% Swift Static Web Server + SQLite JSON API
 zigvee --serve-web --web-port 8080 --web-root ./website --web-db ./zigvee.db
 
-# Start the built-in 100% Swift MCP Server
-zigvee --serve-mcp --mcp-port 8090 --ctx-size 4096
-
-# Open the desktop app window (Windows)
+# Open the desktop app window (Windows / Linux)
 zigvee --gui
 ```
+
+### MCP Server Live Console & REST Endpoints (`--serve-mcp`)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/` (or `/ui`, `/docs`) | Interactive MCP Web Console with **Live Autonomous Coder Stream**, **Pause / Resume** buttons, **Live SQLite Task Queue** (3s refresh), Tool Runner, Chat Tester, and Memory API |
+| `GET` | `/api/v1/status` | Host telemetry, loaded models, capabilities, endpoints, and live task snapshot |
+| `GET` | `/api/v1/tasks` | SQLite-backed (`zigvee.db` → `mcp_tasks`) live queue of active, queued & recent AutoLoop, LLM, and media jobs |
+| `GET` | `/api/v1/autoloop/live` | Real-time streaming code buffer, active task/cycle state, pause flag, token savings & error telemetry |
+| `POST` | `/api/v1/autoloop/pause` | Pause `--autoloop` cleanly via `zigvee.db` without losing progress |
+| `POST` | `/api/v1/autoloop/resume` | Resume a paused `--autoloop` run immediately |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible chat completions (supports live SSE streaming via local Metal or upstream Ollama) |
+| `POST` | `/v1/images/generations`, `/v1/audio/generations`, `/v1/videos/generations` | Remote MCP Picture, Music, and Video generation endpoints |
 
 ## Developer
 

@@ -701,6 +701,15 @@ final class BuiltInMCPServer: @unchecked Sendable {
         case ("GET", "/api/v1/tasks"):
             sendJSON(fd: fd, object: taskTracker.snapshot())
 
+        case ("GET", "/api/v1/autoloop/live"):
+            handleAutoLoopLive(fd: fd)
+
+        case ("POST", "/api/v1/autoloop/pause"):
+            handleAutoLoopPauseControl(fd: fd, paused: true)
+
+        case ("POST", "/api/v1/autoloop/resume"):
+            handleAutoLoopPauseControl(fd: fd, paused: false)
+
         case ("GET", "/api/v1/models"):
             let models = await availableModelNames()
             let imgModels = availableImageModelURLs()
@@ -1487,6 +1496,30 @@ final class BuiltInMCPServer: @unchecked Sendable {
             let chatLabel = "LLM: \(requestedModel ?? "default")"
             let chatTaskID = taskTracker.enqueue(kind: "chat", label: chatLabel, prompt: String(preview))
             taskTracker.markRunning(id: chatTaskID, stage: "Generating completion via \(upstream.host ?? "upstream")…")
+            if stream {
+                do {
+                    guard beginSSE(fd: fd) else {
+                        taskTracker.fail(id: chatTaskID, error: "Client disconnected")
+                        return
+                    }
+                    let (modelUsed, outToks) = try await callUpstreamStreaming(
+                        fd: fd,
+                        baseURL: upstream,
+                        requestedModel: requestedModel,
+                        messages: messages,
+                        temperature: temperature,
+                        maxTokens: maxTokens,
+                        onProgress: { toks in
+                            self.taskTracker.updateStage(id: chatTaskID, stage: "Streaming live tokens (\(toks) tok)…")
+                        }
+                    )
+                    taskTracker.finish(id: chatTaskID, summary: "Done (\(modelUsed), \(outToks) tok)")
+                } catch {
+                    taskTracker.fail(id: chatTaskID, error: error.localizedDescription)
+                    _ = sendAll(fd: fd, data: Data("data: [DONE]\n\n".utf8))
+                }
+                return
+            }
             do {
                 let (text, modelUsed, usage) = try await callUpstreamNonStreaming(
                     baseURL: upstream,
@@ -1499,46 +1532,18 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 taskTracker.finish(id: chatTaskID, summary: "Done (\(modelUsed), \(outToks) tok)")
                 let completionID = "chatcmpl-\(UUID().uuidString.prefix(12))"
                 let created = Int(Date().timeIntervalSince1970)
-                if stream {
-                    guard beginSSE(fd: fd) else { return }
-                    _ = sendSSEJSON(fd: fd, object: [
-                        "id": completionID,
-                        "object": "chat.completion.chunk",
-                        "created": created,
-                        "model": modelUsed,
-                        "choices": [[
-                            "index": 0,
-                            "delta": ["content": text],
-                            "finish_reason": NSNull()
-                        ]]
-                    ])
-                    _ = sendSSEJSON(fd: fd, object: [
-                        "id": completionID,
-                        "object": "chat.completion.chunk",
-                        "created": created,
-                        "model": modelUsed,
-                        "choices": [[
-                            "index": 0,
-                            "delta": [:],
-                            "finish_reason": "stop"
-                        ]],
-                        "usage": usage
-                    ])
-                    _ = sendAll(fd: fd, data: Data("data: [DONE]\n\n".utf8))
-                } else {
-                    sendJSON(fd: fd, object: [
-                        "id": completionID,
-                        "object": "chat.completion",
-                        "created": created,
-                        "model": modelUsed,
-                        "choices": [[
-                            "index": 0,
-                            "message": ["role": "assistant", "content": text],
-                            "finish_reason": "stop"
-                        ]],
-                        "usage": usage
-                    ])
-                }
+                sendJSON(fd: fd, object: [
+                    "id": completionID,
+                    "object": "chat.completion",
+                    "created": created,
+                    "model": modelUsed,
+                    "choices": [[
+                        "index": 0,
+                        "message": ["role": "assistant", "content": text],
+                        "finish_reason": "stop"
+                    ]],
+                    "usage": usage
+                ])
             } catch {
                 taskTracker.fail(id: chatTaskID, error: error.localizedDescription)
                 sendJSON(fd: fd, status: 502, statusText: "Bad Gateway", object: [
@@ -2363,6 +2368,134 @@ final class BuiltInMCPServer: @unchecked Sendable {
         return list.compactMap { $0["id"] as? String }.filter { !$0.isEmpty }
     }
 
+    private func callUpstreamStreaming(
+        fd: Int32,
+        baseURL: URL,
+        requestedModel: String?,
+        messages: [[String: Any]],
+        temperature: Double,
+        maxTokens: Int,
+        onProgress: @escaping @Sendable (Int) -> Void
+    ) async throws -> (model: String, outTokens: Int) {
+        let models = await fetchUpstreamModels(baseURL: baseURL)
+        let chosen = (requestedModel?.isEmpty == false && requestedModel != "default")
+            ? requestedModel!
+            : (models.first ?? "default")
+        let endpoint = baseURL.appendingPathComponent("v1/chat/completions").absoluteString
+        let bodyObj: [String: Any] = [
+            "model": chosen,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": maxTokens,
+            "stream": true
+        ]
+        let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = [
+            "curl", "-sS", "-N", "--max-time", "900",
+            "-X", "POST",
+            "-H", "Content-Type: application/json",
+            "--data-binary", "@-",
+            endpoint
+        ]
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        proc.standardInput = inPipe
+        proc.standardOutput = outPipe
+        proc.standardError = Pipe()
+        try proc.run()
+        inPipe.fileHandleForWriting.write(bodyData)
+        try? inPipe.fileHandleForWriting.close()
+
+        let fh = outPipe.fileHandleForReading
+        var buffer = Data()
+        var approxTokens = 0
+        var lastReported = 0
+        var sawDone = false
+
+        while true {
+            let chunk = fh.availableData
+            if chunk.isEmpty { break }
+            buffer.append(chunk)
+            while let nlRange = buffer.firstRange(of: Data([0x0A])) {
+                let lineData = buffer.subdata(in: buffer.startIndex..<nlRange.lowerBound)
+                buffer.removeSubrange(buffer.startIndex...nlRange.lowerBound)
+                var line = String(data: lineData, encoding: .utf8) ?? ""
+                if line.hasSuffix("\r") { line.removeLast() }
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("data:") else { continue }
+                let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" {
+                    sawDone = true
+                    _ = sendAll(fd: fd, data: Data("data: [DONE]\n\n".utf8))
+                    continue
+                }
+                if !sendAll(fd: fd, data: Data("data: \(payload)\n\n".utf8)) {
+                    proc.terminate()
+                    break
+                }
+                approxTokens += 1
+                if approxTokens - lastReported >= 12 {
+                    lastReported = approxTokens
+                    onProgress(approxTokens)
+                }
+            }
+        }
+        proc.waitUntilExit()
+        if !sawDone {
+            _ = sendAll(fd: fd, data: Data("data: [DONE]\n\n".utf8))
+        }
+        if proc.terminationStatus != 0 && approxTokens == 0 {
+            throw NSError(domain: "BuiltInMCPServer", code: 502, userInfo: [NSLocalizedDescriptionKey: "Upstream streaming curl failed (exit \(proc.terminationStatus))"])
+        }
+        return (chosen, max(1, approxTokens))
+    }
+
+    private func handleAutoLoopLive(fd: Int32) {
+        let db = try? ZigveeDatabase.shared()
+        let pausedRaw = (db?.getKV(namespace: "autoloop", key: "paused") ?? "false").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let paused = (pausedRaw == "true" || pausedRaw == "\"true\"" || pausedRaw == "1")
+        var stateObj: [String: Any] = [:]
+        if let stateStr = db?.getKV(namespace: "autoloop", key: "live_state"),
+           let d = stateStr.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            stateObj = parsed
+        }
+        let streamText = db?.getKV(namespace: "autoloop", key: "live_stream") ?? ""
+        let savings = db?.localTokenSavingsSummary() ?? (requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedUSDSaved: 0.0)
+        let errCounts = db?.autoLoopErrorCountsByStage() ?? [:]
+        let recent = db?.listAutoLoopFeatures(limit: 12) ?? []
+        sendJSON(fd: fd, object: [
+            "paused": paused,
+            "state": stateObj,
+            "stream": streamText,
+            "savings": [
+                "requests": savings.requests,
+                "promptTokens": savings.promptTokens,
+                "completionTokens": savings.completionTokens,
+                "totalTokens": savings.totalTokens,
+                "estimatedUSDSaved": Double(String(format: "%.4f", savings.estimatedUSDSaved)) ?? savings.estimatedUSDSaved
+            ],
+            "errorsByStage": errCounts,
+            "recentFeatures": recent
+        ])
+    }
+
+    private func handleAutoLoopPauseControl(fd: Int32, paused: Bool) {
+        do {
+            let db = try ZigveeDatabase.shared()
+            try db.setKV(namespace: "autoloop", key: "paused", json: paused ? "true" : "false")
+            sendJSON(fd: fd, object: ["ok": true, "paused": paused])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: [
+                "ok": false,
+                "error": error.localizedDescription
+            ])
+        }
+    }
+
     private func callUpstreamNonStreaming(
         baseURL: URL,
         requestedModel: String?,
@@ -2443,6 +2576,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "openapi": "/api/v1/openapi.json",
                 "status": "/api/v1/status",
                 "tasks": "/api/v1/tasks",
+                "autoloop_live": "/api/v1/autoloop/live",
+                "autoloop_pause": "/api/v1/autoloop/pause",
+                "autoloop_resume": "/api/v1/autoloop/resume",
                 "models": "/api/v1/models",
                 "tools": "/api/v1/tools",
                 "invoke_tool": "/api/v1/tools/{name}",
@@ -2876,6 +3012,19 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
             <section class="card" style="margin-bottom:1.25rem;">
               <h2>
+                <span>Live Autonomous Coder <span class="pill" id="autoloop-status-pill" style="margin-left:0.4rem;">Idle</span></span>
+                <span style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+                  <span class="sub" id="autoloop-savings-pill">0 local tok · $0.00 saved</span>
+                  <button type="button" id="autoloop-pause-btn" style="padding:0.35rem 0.75rem;">⏸ Pause</button>
+                  <button type="button" class="primary" id="autoloop-resume-btn" style="padding:0.35rem 0.75rem;">▶ Resume</button>
+                </span>
+              </h2>
+              <div class="sub" id="autoloop-meta" style="margin-bottom:0.55rem;">Waiting for <code>zigvee --autoloop</code>…</div>
+              <pre id="live-code-stream" style="min-height:240px;max-height:420px;white-space:pre-wrap;word-break:break-word;font-size:0.8rem;line-height:1.45;">No live coding stream yet. Start `zigvee --autoloop --forever --mcp-url http://127.0.0.1:8090` to stream Swift code &amp; test output in real time.</pre>
+            </section>
+
+            <section class="card" style="margin-bottom:1.25rem;">
+              <h2>
                 <span>Live Task Queue <span class="pill" id="queue-count-pill" style="margin-left:0.4rem;">Idle</span></span>
                 <span class="sub"><code>GET /api/v1/tasks</code> · auto-updates every 3s</span>
               </h2>
@@ -3155,6 +3304,64 @@ final class BuiltInMCPServer: @unchecked Sendable {
               } catch {}
             }
             setInterval(pollTasks, 3000);
+
+            async function pollAutoLoopLive() {
+              try {
+                const res = await fetch("/api/v1/autoloop/live", { headers: authHeaders() });
+                if (!res.ok) return;
+                const data = await res.json();
+                const pill = document.getElementById("autoloop-status-pill");
+                const meta = document.getElementById("autoloop-meta");
+                const sav = document.getElementById("autoloop-savings-pill");
+                const pre = document.getElementById("live-code-stream");
+                const pauseBtn = document.getElementById("autoloop-pause-btn");
+                const resumeBtn = document.getElementById("autoloop-resume-btn");
+                const st = data.state || {};
+                const s = data.savings || {};
+                sav.textContent = `${(s.totalTokens || 0).toLocaleString()} local tok · ~$${Number(s.estimatedUSDSaved || 0).toFixed(2)} saved`;
+                if (data.paused) {
+                  pill.textContent = "PAUSED";
+                  pill.style.borderColor = "var(--warn)";
+                  pill.style.color = "var(--warn)";
+                  pauseBtn.disabled = true;
+                  resumeBtn.disabled = false;
+                } else if (st.running) {
+                  pill.textContent = st.forever ? `RUNNING · FOREVER (Cycle ${st.cycle || 1})` : `RUNNING (${st.iteration || 0})`;
+                  pill.style.borderColor = "var(--border-hi)";
+                  pill.style.color = "var(--accent)";
+                  pauseBtn.disabled = false;
+                  resumeBtn.disabled = true;
+                } else {
+                  pill.textContent = "IDLE";
+                  pill.style.borderColor = "var(--border)";
+                  pill.style.color = "var(--muted)";
+                  pauseBtn.disabled = false;
+                  resumeBtn.disabled = false;
+                }
+                if (st.taskTitle) {
+                  meta.innerHTML = `<strong>${st.mode || "autoloop"}</strong> · <code>${st.targetFile || ""}</code> · ${st.taskTitle} — <span>${st.stage || ""}</span> · ✅ ${st.committed || 0} committed · ↩️ ${st.reverted || 0} reverted`;
+                }
+                if (typeof data.stream === "string" && data.stream.length > 0) {
+                  const atBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 60;
+                  if (pre.textContent !== data.stream) {
+                    pre.textContent = data.stream;
+                    if (atBottom) pre.scrollTop = pre.scrollHeight;
+                  }
+                }
+              } catch {}
+            }
+            document.getElementById("autoloop-pause-btn").addEventListener("click", async () => {
+              await fetch("/api/v1/autoloop/pause", { method: "POST", headers: authHeaders() });
+              pollAutoLoopLive();
+              pollTasks();
+            });
+            document.getElementById("autoloop-resume-btn").addEventListener("click", async () => {
+              await fetch("/api/v1/autoloop/resume", { method: "POST", headers: authHeaders() });
+              pollAutoLoopLive();
+              pollTasks();
+            });
+            pollAutoLoopLive();
+            setInterval(pollAutoLoopLive, 1500);
 
             async function runTool(name, argsText) {
               const out = document.getElementById("tool-output");

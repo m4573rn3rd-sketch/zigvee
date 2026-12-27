@@ -1,9 +1,12 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import zigvee
 
-/// Regression test suite automatically expanded and verified by `tools/local_ai_loop.py`
-/// using the local `Qwen2.5-Coder-7B` model on Metal.
+/// Regression test suite automatically expanded and verified by `zigvee --autoloop`
+/// using local Apple Silicon Metal or remote Raspberry Pi MCP coding models.
 final class LocalAILoopTests: XCTestCase {
     func testLoopHarnessBaseline() throws {
         XCTAssertFalse(AppMetadata.appName.isEmpty)
@@ -372,6 +375,68 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(valid.toolCalls.count, 1)
         XCTAssertEqual(valid.toolCalls[0].name, "list_dir")
         XCTAssertTrue(valid.toolCalls[0].arguments.contains("."))
+    }
+
+    func testLocalAI_WebServerMimeTypes() throws {
+        let htmlURL = URL(fileURLWithPath: "/a/index.html")
+        let cssURL = URL(fileURLWithPath: "/a/app.css")
+        let jsURL = URL(fileURLWithPath: "/a/app.js")
+        let svgURL = URL(fileURLWithPath: "/a/logo.svg")
+        let dmgURL = URL(fileURLWithPath: "/a/Zigvee.dmg")
+        let jsonURL = URL(fileURLWithPath: "/a/data.json")
+
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: htmlURL).components(separatedBy: ";")[0], "text/html")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: cssURL).components(separatedBy: ";")[0], "text/css")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: jsURL).components(separatedBy: ";")[0], "application/javascript")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: svgURL), "image/svg+xml")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: dmgURL), "application/x-apple-diskimage")
+        XCTAssertTrue(BuiltInWebServer.mimeType(for: jsonURL).contains("application/json"))
+    }
+
+    func testLocalAI_AutoLoopErrorLoggingDB() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("test.db")
+        let db = try ZigveeDatabase(url: dbURL)
+
+        try db.insertAutoLoopError(taskID: "task_a", taskTitle: "Task A", targetFile: "file1.swift", attempt: 1, stage: "swift_test", model: "model1", errorSummary: "Summary1", errorDetail: "Detail1", candidateSnippet: "Snippet1")
+        try db.insertAutoLoopError(taskID: "task_a", taskTitle: "Task A", targetFile: "file2.swift", attempt: 2, stage: "swift_test", model: "model2", errorSummary: "Summary2", errorDetail: "Detail2", candidateSnippet: "Snippet2")
+        try db.insertAutoLoopError(taskID: "task_b", taskTitle: "Task B", targetFile: "file3.swift", attempt: 1, stage: "apply", model: "model3", errorSummary: "Summary3", errorDetail: "Detail3", candidateSnippet: "Snippet3")
+
+        let errors = db.listAutoLoopErrors(limit: 10, taskID: nil)
+        XCTAssertEqual(errors.count, 3)
+
+        let errorsForTaskA = db.listAutoLoopErrors(limit: 10, taskID: "task_a")
+        XCTAssertEqual(errorsForTaskA.count, 2)
+
+        let errorCountsByStage = db.autoLoopErrorCountsByStage()
+        XCTAssertEqual(errorCountsByStage["swift_test"], 2)
+        XCTAssertEqual(errorCountsByStage["apply"], 1)
+    }
+
+    func testLocalAI_AutoLoopExtractorsAndANSI() throws {
+        // Test AutoLoop.stripANSI
+        XCTAssertEqual(AutoLoop.stripANSI("\u{001B}[32mPASS\u{001B}[0m"), "PASS")
+
+        // Test AutoLoop.extractSwiftBlock
+        let fence = String(repeating: "`", count: 3)
+        let swiftBlock = "Here:\n\(fence)swift\nlet x = 1\n\(fence)"
+        XCTAssertEqual(AutoLoop.extractSwiftBlock(swiftBlock), "let x = 1")
+
+        // Test AutoLoop.extractSearchReplace
+        if let (search, replace) = AutoLoop.extractSearchReplace("<<<SEARCH\nold\n===REPLACE\nnew\n>>>END") {
+            XCTAssertEqual(search, "old")
+            XCTAssertEqual(replace, "new")
+        } else {
+            XCTFail("Expected a non-nil result from extractSearchReplace")
+        }
+
+        // Test AutoLoop.numberLines
+        let numberLinesOutput = AutoLoop.numberLines("a\nb")
+        XCTAssertTrue(numberLinesOutput.contains("1 | a"))
+        XCTAssertTrue(numberLinesOutput.contains("2 | b"))
     }
 
     // AUTOLOOP_INSERT_TESTS_HERE
