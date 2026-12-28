@@ -294,6 +294,9 @@ final class MCPTaskTracker: @unchecked Sendable {
 
 /// 100% Swift cross-platform (macOS + Linux) Streamable-HTTP MCP (JSON-RPC 2.0) + OpenAI-compatible SSE server.
 final class BuiltInMCPServer: @unchecked Sendable {
+    /// Longer than AutoLoop's own limit, so AutoLoop sees a slow reply as a timeout instead of a finished, cut-off one.
+    static let upstreamReplyTimeoutSeconds = AutoLoop.remoteReplyTimeoutSeconds + 60
+
     typealias EngineProvider = @Sendable () -> (engine: NativeLlamaActor, modelName: String)?
 
     let config: BuiltInMCPServerConfig
@@ -3090,7 +3093,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         proc.arguments = [
-            "curl", "-sS", "-N", "--max-time", "900",
+            "curl", "-sS", "-N", "--max-time", String(Self.upstreamReplyTimeoutSeconds),
             "-X", "POST",
             "-H", "Content-Type: application/json",
             "--data-binary", "@-",
@@ -3206,7 +3209,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         var req = URLRequest(url: baseURL.appendingPathComponent("v1/chat/completions"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 900
+        req.timeoutInterval = TimeInterval(Self.upstreamReplyTimeoutSeconds)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let bodyObj: [String: Any] = [
             "model": chosen,

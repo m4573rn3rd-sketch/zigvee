@@ -15,7 +15,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run SwiftPM Unit Tests
-        run: swift test
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
+
+      - name: List failing tests on the run page
+        if: failure()
+        run: grep -aE "error:|Fatal error" "$RUNNER_TEMP/swift-test.log" | sort -u | head -10 | cut -c1-600 | sed 's/^/::error::/' || true
 
       - name: Build Release zigvee Binary
         run: swift build -c release

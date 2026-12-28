@@ -165,7 +165,10 @@ final class LocalAILoopTests: XCTestCase {
     }
 
     func testLocalAI_GGUFInspectorRejectsCorruptFiles() throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        // A private folder: fixed names in the shared temp folder fail when another user owns them.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
 
         // Test 1: Inspect a missing file
         XCTAssertThrowsError(try GGUFInspector.inspect(url: tmp.appendingPathComponent("missing.gguf")))
@@ -188,7 +191,7 @@ final class LocalAILoopTests: XCTestCase {
     }
 
     func testLocalAI_ZigveeDatabaseTableCountsAndCRUD() throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ZigveeDBTest")
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ZigveeDBTest-\(UUID().uuidString)")
         try? FileManager.default.removeItem(at: tmp)
         defer { try? FileManager.default.removeItem(at: tmp) }
 
