@@ -2762,9 +2762,13 @@ async function initWebmail() {
         if (showingHtml && m.body_html) {
           const iframe = document.createElement("iframe");
           iframe.className = "mail-html-frame";
-          iframe.setAttribute("sandbox", "");
+          iframe.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
           iframe.setAttribute("title", "HTML email content");
-          iframe.srcdoc = m.body_html;
+          const baseTag = '<base target="_blank">';
+          const rawHtml = String(m.body_html);
+          iframe.srcdoc = /<head[^>]*>/i.test(rawHtml)
+            ? rawHtml.replace(/<head[^>]*>/i, (tag) => `${tag}${baseTag}`)
+            : `${baseTag}${rawHtml}`;
           bodyContainer.appendChild(iframe);
         } else {
           const pre = document.createElement("pre");
