@@ -2084,4 +2084,205 @@ final class LinuxCoreTests: XCTestCase {
             XCTAssertTrue(byeRes.last?.hasPrefix("A7 OK ") == true)
         }
     }
+
+    func testAppleNotesOverIMAPCreateAppendFetchHeaderFieldsUpdateAndExpunge() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-apple-notes-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("notes.db")
+        let store = try SQLiteStore(databaseURL: dbURL)
+        try store.upsertUser(username: "zigvee", password: "notes-test-pass-123", role: "admin")
+        store.close()
+
+        func freePort() -> UInt16 {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = 0
+            _ = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    #if canImport(Darwin)
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif os(Windows)
+                    zvBind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
+                }
+            }
+            var bound = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &bound) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+            }
+            return UInt16(bigEndian: bound.sin_port)
+        }
+
+        let imapPort = freePort()
+        let mailServer = BuiltInMailServer(config: BuiltInMailServerConfig(
+            host: "127.0.0.1",
+            mailDomain: "zigvee.com",
+            databaseURL: dbURL,
+            smtpPort: 0,
+            submissionPort: 0,
+            imapsPort: 0,
+            imapPort: imapPort
+        ))
+        try mailServer.start()
+        defer { mailServer.stop() }
+
+        #if canImport(Darwin)
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #else
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #endif
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        addr.sin_port = imapPort.bigEndian
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        XCTAssertEqual(rc, 0)
+        var tv = timeval(tv_sec: 10, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let s = MailSocketStream(fd: fd)
+
+        func imapCmd(_ tag: String, _ cmd: String) -> [String] {
+            s.write("\(tag) \(cmd)\r\n")
+            var lines: [String] = []
+            while let l = s.readLine() {
+                lines.append(l)
+                if l.hasPrefix("\(tag) ") { break }
+            }
+            return lines
+        }
+
+        // 1. Greeting advertises UIDPLUS and LITERAL+
+        let greeting = s.readLine() ?? ""
+        XCTAssertTrue(greeting.contains("UIDPLUS"))
+        XCTAssertTrue(greeting.contains("LITERAL+"))
+
+        let loginRes = imapCmd("N1", "LOGIN \"zigvee@zigvee.com\" \"notes-test-pass-123\"")
+        XCTAssertTrue(loginRes.last?.hasPrefix("N1 OK ") == true)
+
+        // 2. Hierarchy delimiter + default Notes mailbox + custom sub-mailbox
+        let delimRes = imapCmd("N2", "LIST \"\" \"\"")
+        XCTAssertTrue(delimRes.contains(where: { $0.contains("\\Noselect") && $0.contains("\"/\"") }))
+
+        let list1 = imapCmd("N3", "LIST \"\" \"*\"")
+        XCTAssertTrue(list1.contains(where: { $0.contains("\"Notes\"") }))
+
+        XCTAssertTrue(imapCmd("N4", "CREATE \"Notes\"").last?.hasPrefix("N4 OK ") == true)
+        XCTAssertTrue(imapCmd("N5", "SUBSCRIBE \"Notes\"").last?.hasPrefix("N5 OK ") == true)
+        XCTAssertTrue(imapCmd("N6", "CREATE \"Notes/Work\"").last?.hasPrefix("N6 OK ") == true)
+
+        let list2 = imapCmd("N7", "LIST \"\" \"*\"")
+        XCTAssertTrue(list2.contains(where: { $0.contains("\\HasChildren") && $0.contains("\"Notes\"") }))
+        XCTAssertTrue(list2.contains(where: { $0.contains("\"Notes/Work\"") }))
+
+        // 3. APPEND an Apple Note (synchronizing literal) and verify [APPENDUID 1 <uid>]
+        let noteUUID = "11223344-5566-7788-99AA-BBCCDDEEFF00"
+        let noteV1 = [
+            "Content-Type: text/html; charset=utf-8",
+            "From: zigvee@zigvee.com",
+            "Subject: Grocery List",
+            "Date: Mon, 28 Dec 2026 14:15:00 -0600",
+            "X-Uniform-Type-Identifier: com.apple.mail-note",
+            "X-Universally-Unique-Identifier: \(noteUUID)",
+            "X-Mail-Created-Date: Mon, 28 Dec 2026 14:15:00 -0600",
+            "Message-Id: <note-v1@zigvee.com>",
+            "",
+            "<html><body><div>Grocery List</div><div><br></div><div>Coffee &amp; Milk</div></body></html>"
+        ].joined(separator: "\r\n")
+        let noteV1Data = Data(noteV1.utf8)
+
+        s.write("N8 APPEND \"Notes\" (\\Seen) \"28-Dec-2026 14:15:00 -0600\" {\(noteV1Data.count)}\r\n")
+        let cont = s.readLine() ?? ""
+        XCTAssertTrue(cont.hasPrefix("+ "))
+        s.writeData(noteV1Data)
+        s.write("\r\n")
+        let appendResp1 = s.readLine() ?? ""
+        XCTAssertTrue(appendResp1.hasPrefix("N8 OK [APPENDUID 1 "))
+
+        // Extract UID1 from [APPENDUID 1 <uid>]
+        let uid1Str = appendResp1
+            .components(separatedBy: "[APPENDUID 1 ").dropFirst().first?
+            .components(separatedBy: "]").first ?? ""
+        let uid1 = try XCTUnwrap(Int64(uid1Str))
+
+        // 4. SELECT Notes -> 1 EXISTS, verify HEADER.FIELDS filtering + Apple X-* preservation
+        let selNotes = imapCmd("N9", "SELECT \"Notes\"")
+        XCTAssertTrue(selNotes.contains(where: { $0.contains("* 1 EXISTS") }))
+
+        let hdrFetch = imapCmd(
+            "N10",
+            "UID FETCH 1:* (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (Subject From X-Uniform-Type-Identifier X-Universally-Unique-Identifier)])"
+        ).joined(separator: "\n")
+        XCTAssertTrue(hdrFetch.contains("BODY[HEADER.FIELDS (Subject From X-Uniform-Type-Identifier X-Universally-Unique-Identifier)]"))
+        XCTAssertTrue(hdrFetch.contains("X-Uniform-Type-Identifier: com.apple.mail-note"))
+        XCTAssertTrue(hdrFetch.contains("X-Universally-Unique-Identifier: \(noteUUID)"))
+        XCTAssertTrue(hdrFetch.contains("Subject: Grocery List"))
+        XCTAssertFalse(hdrFetch.contains("X-Mail-Created-Date:"))
+
+        // 5. UID SEARCH HEADER by Apple Note UUID
+        let searchRes = imapCmd("N11", "UID SEARCH HEADER X-Universally-Unique-Identifier \(noteUUID)")
+        XCTAssertTrue(searchRes.contains(where: { $0.contains("* SEARCH \(uid1)") }))
+
+        // 6. UID FETCH BODY.PEEK[] returns exact HTML body verbatim
+        let fullFetch = imapCmd("N12", "UID FETCH \(uid1) (BODY.PEEK[])").joined(separator: "\n")
+        XCTAssertTrue(fullFetch.contains("Coffee &amp; Milk"))
+        XCTAssertTrue(fullFetch.contains("X-Uniform-Type-Identifier: com.apple.mail-note"))
+
+        // 7. Edit note flow: APPEND v2 via LITERAL+ {N+}, UID STORE +FLAGS (\Deleted), UID EXPUNGE uid1
+        let noteV2 = noteV1.replacingOccurrences(of: "Coffee &amp; Milk", with: "Coffee, Milk &amp; Eggs")
+        let noteV2Data = Data(noteV2.utf8)
+        s.write("N13 APPEND \"Notes\" (\\Seen) {\(noteV2Data.count)+}\r\n")
+        s.writeData(noteV2Data)
+        s.write("\r\n")
+        let appendResp2 = s.readLine() ?? ""
+        XCTAssertTrue(appendResp2.hasPrefix("N13 OK [APPENDUID 1 "))
+        let uid2Str = appendResp2
+            .components(separatedBy: "[APPENDUID 1 ").dropFirst().first?
+            .components(separatedBy: "]").first ?? ""
+        let uid2 = try XCTUnwrap(Int64(uid2Str))
+        XCTAssertGreaterThan(uid2, uid1)
+
+        XCTAssertTrue(imapCmd("N14", "UID STORE \(uid1) +FLAGS.SILENT (\\Deleted)").last?.hasPrefix("N14 OK ") == true)
+        let expungeRes = imapCmd("N15", "UID EXPUNGE \(uid1)")
+        XCTAssertTrue(expungeRes.contains(where: { $0.contains("* 1 EXPUNGE") }))
+        XCTAssertTrue(expungeRes.last?.hasPrefix("N15 OK ") == true)
+
+        // Notes now has 1 message (v2), and Trash & INBOX remain completely clean (0 messages)
+        let selNotesAfter = imapCmd("N16", "SELECT \"Notes\"")
+        XCTAssertTrue(selNotesAfter.contains(where: { $0.contains("* 1 EXISTS") }))
+        let v2Fetch = imapCmd("N17", "UID FETCH \(uid2) (BODY.PEEK[])").joined(separator: "\n")
+        XCTAssertTrue(v2Fetch.contains("Coffee, Milk &amp; Eggs"))
+
+        let trashStatus = imapCmd("N18", "STATUS \"Trash\" (MESSAGES)")
+        XCTAssertTrue(trashStatus.contains(where: { $0.contains("MESSAGES 0") }))
+        let inboxStatus = imapCmd("N19", "STATUS \"INBOX\" (MESSAGES)")
+        XCTAssertTrue(inboxStatus.contains(where: { $0.contains("MESSAGES 0") }))
+
+        // 8. RENAME and DELETE custom sub-mailbox
+        XCTAssertTrue(imapCmd("N20", "RENAME \"Notes/Work\" \"Notes/Projects\"").last?.hasPrefix("N20 OK ") == true)
+        let list3 = imapCmd("N21", "LIST \"\" \"*\"")
+        XCTAssertTrue(list3.contains(where: { $0.contains("\"Notes/Projects\"") }))
+        XCTAssertFalse(list3.contains(where: { $0.contains("\"Notes/Work\"") }))
+
+        XCTAssertTrue(imapCmd("N22", "DELETE \"Notes/Projects\"").last?.hasPrefix("N22 OK ") == true)
+        let list4 = imapCmd("N23", "LIST \"\" \"*\"")
+        XCTAssertFalse(list4.contains(where: { $0.contains("\"Notes/Projects\"") }))
+
+        XCTAssertTrue(imapCmd("N24", "LOGOUT").last?.hasPrefix("N24 OK ") == true)
+    }
 }
