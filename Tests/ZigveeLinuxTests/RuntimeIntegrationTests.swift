@@ -228,4 +228,73 @@ final class RuntimeIntegrationTests: XCTestCase {
         let noKey = try await run(key: "k", headers: [:], path: "/api/v1/hot/unload", body: unload)
         XCTAssertEqual(noKey.0, 401)
     }
+
+    // MARK: AutoLoop faults found in recorded overnight errors
+
+    func testAutoLoopShowsRealSignaturesAndTakenNames() throws {
+        let code = """
+        enum Kind {
+            case one, two
+        }
+        final class Store {
+            let url: URL
+            private var secret = 1
+            private(set) var count = 0
+            struct Row {
+                let id: Int
+            }
+            init(url: URL) {
+                let local = 1
+                self.url = url
+            }
+            func insert(
+                name: String,
+                size: Int = max(1, 2)
+            ) throws -> Row {
+                let row = Row(id: 1)
+                return row
+            }
+            private func hidden() {}
+        }
+        private enum Internals {
+            static func nope() {}
+        }
+        extension Store {
+            static func late() -> Int { 3 }
+        }
+        """
+        XCTAssertEqual(AutoLoop.memberSignatures(in: code), [
+            "// Inside enum Kind", "  case one, two", "// Inside final class Store", "  let url: URL", "  private(set) var count",
+            "// Inside struct Row", "  let id: Int", "// Inside final class Store", "  init(url: URL)",
+            "  func insert(name: String, size: Int = max(1, 2) ) throws -> Row", "// Inside extension Store", "  static func late() -> Int"
+        ])
+        XCTAssertEqual(AutoLoop.functionNames(in: code), ["hidden", "insert", "late", "nope"])
+    }
+
+    func testAutoLoopErrorSummaryIgnoresWarningsAndQuotedSource() {
+        let log = """
+        A.swift:9:3: warning: result of XCTAssertEqual unused
+        487 |         XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode ?? 0, 200)
+        488 |
+        A.swift:20:5: error: cannot find 'CLIError' in scope
+        20 | throw CLIError.bad
+        """
+        XCTAssertEqual(AutoLoop.extractCompilerErrors(log), "A.swift:20:5: error: cannot find 'CLIError' in scope\n20 | throw CLIError.bad")
+    }
+
+    func testAutoLoopLessonsAndRepliesStayHonest() throws {
+        XCTAssertNil(AutoLoop.deriveLessonFromError(taskID: "t", errorSummary: "XCTAssertEqual failed: (\"1\") is not equal to (\"2\")"))
+        XCTAssertEqual(AutoLoop.deriveLessonFromError(taskID: "t", errorSummary: "error: cannot find 'CLIError' in scope")?.contains("was not found"), true)
+        XCTAssertFalse(AutoLoop.recordLesson("Keep `CLIError` declared in scope when editing snippets; do not drop variables used later.", database: db))
+        AutoLoop.ensureSeedLessons(database: db)
+        XCTAssertEqual(AutoLoop.loadLessons(database: db), AutoLoop.seedLessons)
+
+        XCTAssertFalse(AutoLoop.isCompleteReply("```swift\nfunc a() {"))
+        XCTAssertTrue(AutoLoop.isCompleteReply("```swift\nfunc a() {}\n```"))
+
+        let file = tmp.appendingPathComponent("T.swift")
+        try "class T {\n\(AutoLoop.insertMarker)\n}\n".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertFalse(AutoLoop.applyAppendTest(testsURL: file, swiftCode: "func testA() {\n    for i in 0..<2 {\n}").ok)
+        XCTAssertTrue(AutoLoop.applyAppendTest(testsURL: file, swiftCode: "func testA() {\n}").ok)
+    }
 }

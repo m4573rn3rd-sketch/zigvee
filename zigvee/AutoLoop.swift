@@ -95,7 +95,9 @@ enum AutoLoop {
     static let insertMarker = "    // AUTOLOOP_INSERT_TESTS_HERE"
     static let defaultModelFile = "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
     static let fallbackModelFile = "Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf"
-    static let maxInjectedLessons = 16
+    static let maxInjectedLessons = 24
+    /// Whole-reply limit for a remote model. A Raspberry Pi needs over 15 minutes for the longest replies.
+    static let remoteReplyTimeoutSeconds = 1800
 
     static let seedLessons: [String] = [
         "Always explicitly annotate Float arrays in Swift (`let xs: [Float] = [...]`) because decimal literals default to `[Double]`.",
@@ -111,8 +113,21 @@ enum AutoLoop {
         "`CLIOptions` uses `.temperature` (NOT `.temp`), and `CLIOptions.parse([\"zigvee\"])` succeeds with defaults — test errors with an unknown flag like `\"--unknown-xyz\"` or out-of-range `--temp \"5.0\"`.",
         "`ChatTemplateFamily.detect(architecture:template:)` lives on `ChatTemplateFamily` (NOT `QwenChatFormatter`); its cases are ONLY `.qwenChatML`, `.gemma`, `.phi4`, `.llama3` (NO `.unknown` case).",
         "`ZigveeCrypto.hashPassword` / `verifyPassword` live on `ZigveeCrypto` (NOT `SQLiteStore`); `SQLiteStore` initializes with `SQLiteStore(databaseURL:)` (NOT `directory:`).",
-        "Swift Foundation `URL` has NO `.write(to:)` method — write files with `try \"text\".write(to: fileURL, atomically: true, encoding: .utf8)` or `try Data(...).write(to: fileURL)`."
+        "Swift Foundation `URL` has NO `.write(to:)` method — write files with `try \"text\".write(to: fileURL, atomically: true, encoding: .utf8)` or `try Data(...).write(to: fileURL)`.",
+        "`URLSession.shared.data(for:)` returns a plain `URLResponse` — read the status with `(resp as? HTTPURLResponse)?.statusCode`.",
+        "NEVER invent types: Zigvee has no `CLIError`, `CLIOptionsParser` or `Database`. `CLIOptions.parse` throws `NSError`; new code that must throw should use `NSError(domain:code:userInfo:)`.",
+        "Tuples and `Any` are not `Equatable` — compare each tuple element in its own `XCTAssertEqual`, and use `XCTAssertNil` for nil checks.",
+        "`MemoryStore` treats an empty topic as MEMORY.md and accepts hyphenated topics; only a blank entry throws `.emptyEntry`. `MemoryFileInfo` has `name`, `topic`, `url`, `bytes`, `modifiedDate`.",
+        "`LocalRAG.chunkText` never uses chunks smaller than 120 characters, whatever `maxChars` is; do not guess exact chunk counts.",
+        "Write nested types with their parent, e.g. `BuiltInWebServer.ParsedHTTPRequest`, not `ParsedHTTPRequest`."
     ]
+
+    /// Lessons older versions derived from the model's own wrong guesses.
+    private static func isJunkLesson(_ rule: String) -> Bool {
+        rule.contains("SwiftDriver") || rule.contains("SwiftCompile normal") || rule.contains("drop or rename `REPLACE`")
+            || rule.contains("isValidMIMEType") || rule.hasPrefix("Check exact behavior for `")
+            || rule.contains("declared in scope when editing snippets")
+    }
 
     static let forbiddenPatterns: [String] = [
         "sk-[A-Za-z0-9]{20,}",
@@ -911,25 +926,22 @@ enum AutoLoop {
         AutoLoopTask(
             id: "feat_db_top_tables_helper",
             category: "feature",
-            mode: .searchReplace,
+            mode: .appendExtension,
             title: "Add `ZigveeDatabase.topTablesByRowCount(limit:)` helper for DB diagnostics",
             file: "zigvee/ZigveeDatabase.swift",
-            preserveSearch: true,
+            preserveSearch: false,
             requireXcode: false,
             skipIfContains: "func topTablesByRowCount(",
+            extensionTypeName: "ZigveeDatabase",
             prompt: """
-            In `zigvee/ZigveeDatabase.swift`, add a `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]` method right AFTER `func tableCounts() -> [String: Int]`.
+            Write a Swift `extension ZigveeDatabase { ... }` containing one instance method:
+            `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]`
 
-            Exact existing lines at the end of `func tableCounts()` (KEEP all lines intact!):
-                    return counts
-                }
+            It calls the existing instance method `tableCounts() -> [String: Int]`, sorts descending by count (ties ascending by table name),
+            and returns at most `max(1, limit)` items. Convert each dictionary entry with `.map { (table: $0.key, count: $0.value) }`,
+            because dictionary elements are labelled `key` and `value`, not `table` and `count`.
 
-                // MARK: - AutoLoop Feature Tracker & Local Token Savings
-
-            Insert right after `}` and before `// MARK: - AutoLoop Feature Tracker & Local Token Savings`:
-            `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]` that calls `tableCounts()`, sorts descending by count (ties broken ascending by table name), and returns `Array(sorted.prefix(max(1, limit)))`.
-
-            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            Output ONLY the Swift extension inside one ```swift code block.
             """
         ),
         AutoLoopTask(
@@ -1077,7 +1089,7 @@ enum AutoLoop {
             guard s.hasPrefix("- ") else { continue }
             let rule = s.replacingOccurrences(of: #"^- \[\d{4}-\d{2}-\d{2}\]\s*"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if rule.isEmpty || rule.contains("SwiftDriver") || rule.contains("SwiftCompile normal") || rule.contains("drop or rename `REPLACE`") || rule.contains("isValidMIMEType") {
+            if rule.isEmpty || isJunkLesson(rule) {
                 continue
             }
             if !cleaned.contains(where: { $0.lowercased() == rule.lowercased() }) {
@@ -1116,7 +1128,7 @@ enum AutoLoop {
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         guard clean.count >= 16, clean.count <= 240 else { return false }
-        if clean.contains("SwiftDriver") || clean.contains("SwiftCompile normal") { return false }
+        if isJunkLesson(clean) { return false }
         let existing = loadLessons(database: database, limit: 200)
         let low = clean.lowercased()
         for prev in existing {
@@ -1165,7 +1177,10 @@ enum AutoLoop {
         }
         if let m = firstRegexMatch(#"cannot find '([^']+)' in scope"#, in: e), m.count >= 2,
            !["SEARCH", "REPLACE", "END"].contains(m[1]) {
-            return "Keep `\(m[1])` declared in scope when editing snippets; do not drop variables used later."
+            return "`\(m[1])` was not found: use only names shown in the prompt, and keep declarations that later lines need."
+        }
+        if let m = firstRegexMatch(#"value of type '([^']+)' has no member '([^']+)'"#, in: e), m.count >= 3 {
+            return "`\(m[1])` has no member `\(m[2])`; use only members shown in the prompt."
         }
         if e.contains("preserve_search") {
             return "In additive `<<<SEARCH`/`===REPLACE` tasks, keep EVERY original line from SEARCH intact inside REPLACE."
@@ -1173,9 +1188,7 @@ enum AutoLoop {
         if e.contains("Exact SEARCH block not found") {
             return "Copy the `<<<SEARCH` block verbatim (exact indentation and characters) from the prompt."
         }
-        if let m = firstRegexMatch(#"(XCTAssert[A-Za-z]+ failed:[^\n]+)"#, in: e), m.count >= 2 {
-            return "Check exact behavior for `\(taskID)` (\(String(m[1].prefix(120))))."
-        }
+        // A failed assertion in a generated test usually means the guess was wrong, so it teaches no rule.
         return nil
     }
 
@@ -1490,11 +1503,14 @@ enum AutoLoop {
             )) || line.contains("unable to protect path to swift-backtrace") || line.contains("unable to protect environment for swift-backtrace")
             if !isDriverNoise {
                 let lower = line.lowercased()
-                let isConcreteError = line.contains(": error:") ||
+                // Warnings, and the source lines quoted under them ("487 |  XCTAssertEqual(…"), are not failures.
+                let isQuotedSource = line.range(of: #"^\s*\d*\s*\|"#, options: .regularExpression) != nil
+                let isConcreteError = !isQuotedSource && !line.contains(": warning:") && (
+                    line.contains(": error:") ||
                     lower.contains("xctassert") ||
                     lower.contains("xctfail") ||
                     lower.contains("fatal error:") ||
-                    (lower.contains("test case '") && lower.contains("failed"))
+                    (lower.contains("test case '") && lower.contains("failed")))
                 if isConcreteError {
                     picked.append(line)
                     // Include up to 2 short source/caret context lines directly underneath Swift compiler errors
@@ -1547,6 +1563,10 @@ enum AutoLoop {
             if line.trimmingCharacters(in: .whitespaces).isEmpty { return "" }
             return "    " + String(line.dropFirst(min(minIndent, line.count)))
         }.joined(separator: "\n")
+
+        guard hasBalancedBraces(indented) else {
+            return (false, "Unbalanced `{` / `}` in `\(fnName)`: close every loop, `do` and `if` block")
+        }
 
         let updated = content.replacingOccurrences(of: insertMarker, with: "\(indented)\n\n\(insertMarker)")
         do {
@@ -1671,6 +1691,11 @@ enum AutoLoop {
         #endif
     }
 
+    /// Whether a reply reached its closing code fence or `>>>END` marker.
+    static func isCompleteReply(_ reply: String) -> Bool {
+        reply.contains(">>>END") || reply.components(separatedBy: "```").count >= 3
+    }
+
     private static func generateRemoteMCPSwift(
         baseURL: URL,
         modelName: String,
@@ -1704,7 +1729,7 @@ enum AutoLoop {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         var curlArgs = [
-            "curl", "-sS", "-N", "--max-time", "900",
+            "curl", "-sS", "-N", "--max-time", String(remoteReplyTimeoutSeconds),
             "-X", "POST",
             "-H", "Content-Type: application/json"
         ]
@@ -1792,6 +1817,12 @@ enum AutoLoop {
             throw NSError(domain: "AutoLoop", code: 502, userInfo: [NSLocalizedDescriptionKey: "Empty MCP stream (exit \(proc.terminationStatus)): \(errText.prefix(300))"])
         }
 
+        // curl exit 28 = time limit reached. A cut-off reply is not a formatting mistake, so report it as what it is.
+        if proc.terminationStatus == 28, !isCompleteReply(fullContent) {
+            throw NSError(domain: "AutoLoop", code: 28, userInfo: [NSLocalizedDescriptionKey:
+                "Model reply cut off after \(remoteReplyTimeoutSeconds)s (\(fullContent.count) characters received)"])
+        }
+
         if promptTok == 0 { promptTok = max(1, prompt.count / 4) }
         if compTok == 0 { compTok = max(1, fullContent.count / 4) }
         try? database.insertTokenUsage(
@@ -1867,6 +1898,67 @@ enum AutoLoop {
         return nil
     }
 
+    /// Lists the non-private members of every type in a source file, one per line, with full multi-line signatures.
+    /// `maxCharacters` keeps prompts inside the model's 4096-token context.
+    /// Relies on this repository's 4-space indentation to tell members from local variables.
+    static func memberSignatures(in source: String, limit: Int = 90, maxCharacters: Int = 5000) -> [String] {
+        let lines = source.components(separatedBy: .newlines)
+        let typePattern = #"^(?:(?:public|internal|final|private|fileprivate|indirect)\s+)*(?:enum|struct|class|actor|extension)\s+[A-Z]"#
+        let memberPattern = #"^(?:(?:public|internal|private\(set\)|static|class|mutating|nonisolated|override|convenience|@\w+)\s+)*(?:func\s|init[?(<]|var\s|let\s)"#
+        var stack: [(indent: Int, name: String, isEnum: Bool, hidden: Bool)] = []
+        var announced = ""
+        var out: [String] = []
+        var used = 0
+        var i = 0
+        while i < lines.count && out.count < limit && used < maxCharacters {
+            let line = lines[i]
+            i += 1
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { continue }
+            let indent = line.prefix(while: { $0 == " " }).count
+            while let top = stack.last, indent <= top.indent { stack.removeLast() }
+            let atMemberLevel = stack.last.map { indent == $0.indent + 4 } ?? (indent == 0)
+            guard atMemberLevel else { continue }
+
+            if text.range(of: typePattern, options: .regularExpression) != nil {
+                let name = text.components(separatedBy: "{")[0].trimmingCharacters(in: .whitespaces)
+                let hidden = text.contains("private ") || (stack.last?.hidden ?? false)
+                if !text.hasSuffix("}") { stack.append((indent, name, name.contains("enum "), hidden)) }
+                continue
+            }
+            guard let owner = stack.last, !owner.hidden, !text.contains("private ") || text.contains("private(set)") else { continue }
+            let isCase = owner.isEnum && text.hasPrefix("case ")
+            guard isCase || text.range(of: memberPattern, options: .regularExpression) != nil else { continue }
+
+            var signature = text
+            func openParens() -> Int { signature.filter { $0 == "(" }.count - signature.filter { $0 == ")" }.count }
+            let isCallable = text.contains("func ") || text.hasPrefix("init")
+            while isCallable, openParens() > 0, i < lines.count {
+                signature += (signature.hasSuffix("(") ? "" : " ") + lines[i].trimmingCharacters(in: .whitespaces)
+                i += 1
+            }
+            if let body = signature.range(of: isCallable ? " {" : " = ", options: isCallable ? .backwards : []) {
+                signature = String(signature[..<body.lowerBound])
+            } else if !isCallable, let body = signature.range(of: " {") {
+                signature = String(signature[..<body.lowerBound])
+            }
+            if announced != owner.name {
+                announced = owner.name
+                out.append("// Inside \(owner.name)")
+            }
+            out.append("  " + signature)
+            used += signature.count + 3
+        }
+        return out
+    }
+
+    /// Every function name in a source file, private ones included, so new helpers never collide.
+    static func functionNames(in source: String) -> [String] {
+        guard let re = try? NSRegularExpression(pattern: #"\bfunc\s+([A-Za-z_]\w*)"#) else { return [] }
+        let ns = source as NSString
+        return Set(re.matches(in: source, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: 1)) }).sorted()
+    }
+
     private static func discoverAutonomousFeatureTask(
         repoRoot: URL,
         cycle: Int,
@@ -1881,10 +1973,8 @@ enum AutoLoop {
                   let typeName = primaryTypeName(in: text, filename: relPath) else { continue }
             let allLines = text.components(separatedBy: .newlines)
             guard allLines.count >= 20 else { continue }
-            let existingFuncs = allLines.filter { $0.contains("func ") }
-                .prefix(45)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .joined(separator: "\n")
+            let members = memberSignatures(in: text, limit: 45, maxCharacters: 3000).joined(separator: "\n")
+            let takenNames = functionNames(in: text).joined(separator: ", ")
             let slug = relPath.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
             let tid = "autofeat_\(slug)_c\(cycle)"
             if retiredIDs.contains(tid) { continue }
@@ -1908,10 +1998,15 @@ enum AutoLoop {
                 Add ONE genuinely useful, practical, self-contained `static func` helper method to `\(typeName)` inside a Swift `extension \(typeName)` block (for example: formatting, validation, diagnostics, stats, sanitization, or summary helper — NOT duplicating any existing method below).
                 \(proposals.isEmpty ? "" : "Recent feature themes for inspiration: \(proposals)")
 
-                Existing methods already in `\(relPath)` (DO NOT duplicate any name):
-                \(existingFuncs)
+                Real members in `\(relPath)` (use exactly these names, labels and types):
+                \(members)
+
+                Method names already taken (your method MUST have a different name):
+                \(takenNames)
 
                 IMPORTANT:
+                - A `static func` cannot use instance members without an instance passed in as a parameter.
+                - Do not throw custom error types; use `NSError(domain:code:userInfo:)` if you must throw.
                 - Write a `static func` inside `extension \(typeName) { ... }` (100% self-contained using only Foundation/Swift stdlib types — do NOT call any undefined helper functions or access private properties!).
                 - Must compile cleanly on macOS, Linux ARM64/x86_64, and Windows (avoid macOS-only APIs like `DateComponentsFormatter` or `AppKit`).
                 - Keep all `{` and `}` braces balanced.
@@ -1935,23 +2030,7 @@ enum AutoLoop {
             let relPath = autonomousTargetFiles[(cycle + offset + 3) % count]
             let fullURL = repoRoot.appendingPathComponent(relPath)
             guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
-            var scopedSigs: [String] = []
-            var currentType = ""
-            var inEnum = false
-            for line in text.components(separatedBy: .newlines) {
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if (t.hasPrefix("enum ") || t.hasPrefix("struct ") || t.hasPrefix("final class ") || t.hasPrefix("class ")) && !t.hasPrefix("private ") {
-                    currentType = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
-                    inEnum = currentType.hasPrefix("enum ")
-                    scopedSigs.append("// Inside \(currentType)")
-                } else if inEnum && t.hasPrefix("case ") && !t.contains(":") && !t.contains("private ") {
-                    scopedSigs.append("  \(t)")
-                } else if (t.hasPrefix("init(") || t.hasPrefix("static func ") || t.hasPrefix("func ") || t.hasPrefix("var ") || t.hasPrefix("let ")) && !t.contains("private ") && !t.hasPrefix("let _") {
-                    let sig = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
-                    scopedSigs.append("  \(sig)")
-                }
-                if scopedSigs.count >= 64 { break }
-            }
+            let scopedSigs = memberSignatures(in: text)
             guard !scopedSigs.isEmpty else { continue }
             let extraHint = relPath.hasSuffix("CLIOptions.swift")
                 ? "\nValid CLI flags in CLIOptions.parse (ALWAYS pass \"zigvee\" as argv[0], NEVER invent flags):\n--model, --models-dir, --ctx-size, --temp, --max-tokens, --no-tools, --yes, --no-think, --list-models, --serve-mcp, --mcp-port, --serve-web, --web-port, --inspect-model, --optimize-model, --quantize, --prune, --benchmark-model, --benchmark-history, --rag-index, --rag-search, --db-stats, --json, --autoloop, --overnight, --forever, --hours, --max-iterations, --autoloop-branch, --autoloop-report\n"
@@ -1979,6 +2058,7 @@ enum AutoLoop {
                 - Use ONLY verified types, parameter labels, and CLI flags from the list above.
                 - If you need temporary files or SQLite DBs, ALWAYS use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` + `createDirectory` + `defer { try? FileManager.default.removeItem(at: tmp) }`.
                 - Test must be 100% deterministic and pass twice in a row.
+                - Keep it under 40 lines, and only assert behavior you can be sure of from the signatures.
 
                 Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
                 """
