@@ -597,3 +597,11 @@ final class StreamTagSplitter {
         return 0
     }
 }
+
+extension QwenChatFormatter {
+    static func sanitizeInput(_ input: String) -> String {
+        // Remove any non-alphanumeric characters except spaces and punctuation
+        let allowedCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " .,!?'\""))
+        return input.components(separatedBy: allowedCharacters.inverted).joined()
+    }
+}

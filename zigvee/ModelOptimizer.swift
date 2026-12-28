@@ -1130,3 +1130,11 @@ enum ModelBenchmarker {
         #endif
     }
 }
+
+extension ModelBenchmarker {
+    static func calculateAverage(_ values: [Float]) -> Float {
+        guard !values.isEmpty else { return 0.0 }
+        let sum = values.reduce(0.0, +)
+        return sum / Float(values.count)
+    }
+}

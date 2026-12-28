@@ -448,5 +448,23 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(numberLinesOutput.contains("2 | b"))
     }
 
+    func testLocalAI_SQLiteStorePasswordHashing() throws {
+        // Hash the same password twice
+        let h1 = ZigveeCrypto.hashPassword("CorrectHorseBattery1!")
+        let h2 = ZigveeCrypto.hashPassword("CorrectHorseBattery1!")
+
+        // Verify that the hashes are different due to random salt
+        XCTAssertNotEqual(h1, h2, "Hashes should be different due to random salt")
+
+        // Verify that the password is not stored in plain text
+        XCTAssertFalse(h1.contains("CorrectHorseBattery1!"), "Password should not be stored in plain text")
+
+        // Verify that the password verification works correctly
+        XCTAssertTrue(ZigveeCrypto.verifyPassword("CorrectHorseBattery1!", storedHash: h1), "Password verification should succeed for correct password")
+
+        // Verify that the password verification fails for incorrect password
+        XCTAssertFalse(ZigveeCrypto.verifyPassword("WrongPassword", storedHash: h1), "Password verification should fail for incorrect password")
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }

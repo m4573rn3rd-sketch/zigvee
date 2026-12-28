@@ -328,3 +328,11 @@ final class MemoryStore {
             .joined(separator: " ")
     }
 }
+
+extension MemoryStore {
+    static func sanitizeTopic(_ topic: String?) -> String? {
+        guard let topic = topic else { return nil }
+        let sanitized = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sanitized.isEmpty ? nil : sanitized
+    }
+}

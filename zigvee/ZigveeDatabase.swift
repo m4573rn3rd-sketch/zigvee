@@ -2424,3 +2424,10 @@ final class ZigveeDatabase: @unchecked Sendable {
         _ = sqlite3_step(stmt)
     }
 }
+
+extension ZigveeDatabase {
+    static func validateAPIKey(provider: String, apiKey: String) -> Bool {
+        // Check if the provider and apiKey are not empty
+        return !provider.isEmpty && !apiKey.isEmpty
+    }
+}

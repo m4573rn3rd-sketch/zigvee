@@ -579,3 +579,11 @@ final class SQLiteStore: @unchecked Sendable {
         )
     }
 }
+
+extension SQLiteStore {
+    static func sanitizeSQL(_ sql: String) -> String {
+        // Replace potentially harmful characters with their escaped versions
+        let escapedSQL = sql.replacingOccurrences(of: "'", with: "''")
+        return escapedSQL
+    }
+}
