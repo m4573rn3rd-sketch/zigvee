@@ -2431,3 +2431,10 @@ extension ZigveeDatabase {
         return !provider.isEmpty && !apiKey.isEmpty
     }
 }
+
+extension ZigveeDatabase {
+    static func sanitizeString(_ input: String) -> String {
+        let allowedCharacterSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        return input.components(separatedBy: allowedCharacterSet.inverted).joined()
+    }
+}
