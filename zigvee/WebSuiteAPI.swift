@@ -355,6 +355,22 @@ final class WebSuiteAPI: @unchecked Sendable {
         );
         """)
 
+        try execLocked("""
+        CREATE TABLE IF NOT EXISTS email_delivery_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email_id INTEGER,
+            user_id INTEGER NOT NULL,
+            sender TEXT NOT NULL,
+            recipient TEXT NOT NULL,
+            subject TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (email_id) REFERENCES emails(id) ON DELETE SET NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        """)
+
         let indexes = [
             "CREATE INDEX IF NOT EXISTS idx_time_entries_user_clock_in ON time_entries(user_id, clock_in_at DESC);",
             "CREATE INDEX IF NOT EXISTS idx_time_entries_open ON time_entries(user_id, clock_out_at);",
@@ -367,6 +383,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             "CREATE INDEX IF NOT EXISTS idx_ticket_comments_ticket ON ticket_comments(ticket_id, id ASC);",
             "CREATE INDEX IF NOT EXISTS idx_emails_user_folder ON emails(user_id, folder, created_at DESC);",
             "CREATE INDEX IF NOT EXISTS idx_emails_user_starred ON emails(user_id, is_starred, created_at DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_user_created ON email_delivery_logs(user_id, created_at DESC);",
             "CREATE INDEX IF NOT EXISTS idx_attachments_email ON attachments(email_id);",
             "CREATE INDEX IF NOT EXISTS idx_f2b_created ON fail2ban_events(created_at DESC);"
         ]
@@ -1958,10 +1975,11 @@ final class WebSuiteAPI: @unchecked Sendable {
             }
         }
 
-        // 2. Deliver locally to any matching @<mailDomain> recipients in SQLite, and relay external recipients via native Swift SMTP
+        // 2. Deliver locally to any matching @<mailDomain> recipients in SQLite, log deliveries, and relay external recipients via native Swift SMTP
         let allRecipients = toAddrs + ccAddrs
         var deliveredUserIds: Set<Int64> = []
         var externalRecipients: [String] = []
+        var localFailures: [(recipient: String, detail: String)] = []
         let domainSuffix = "@\(mailDomain.lowercased())"
         for addr in allRecipients {
             let lower = addr.lowercased()
@@ -1970,7 +1988,12 @@ final class WebSuiteAPI: @unchecked Sendable {
                 continue
             }
             let localPart = String(lower.dropLast(domainSuffix.count))
-            guard let recipUser = queryRow("SELECT id FROM users WHERE username = ? COLLATE NOCASE AND status = 'approved'", [.text(localPart)]) else { continue }
+            guard let recipUser = queryRow("SELECT id FROM users WHERE username = ? COLLATE NOCASE AND status = 'approved'", [.text(localPart)]) else {
+                let reason = "550 5.1.1 User unknown in local recipient table: \(addr)"
+                recordEmailDelivery(emailId: sentId, userId: sess.userId, sender: fromAddr, recipient: addr, subject: subject, status: "bounced", detail: reason)
+                localFailures.append((addr, reason))
+                continue
+            }
             let rUid = recipUser.int64("id")
             if deliveredUserIds.contains(rUid) { continue }
             deliveredUserIds.insert(rUid)
@@ -1983,7 +2006,12 @@ final class WebSuiteAPI: @unchecked Sendable {
                 for blob in allBlobs {
                     _ = saveRawAttachment(emailId: inboxId, filename: blob.filename, contentType: blob.contentType, data: blob.data)
                 }
+                recordEmailDelivery(emailId: sentId, userId: sess.userId, sender: fromAddr, recipient: addr, subject: subject, status: "local", detail: "Delivered locally to SQLite inbox (email #\(inboxId))")
             }
+        }
+
+        if !localFailures.isEmpty {
+            deliverBounceNotification(userId: sess.userId, senderAddress: fromAddr, originalSubject: subject, originalMessageId: messageId, failures: localFailures)
         }
 
         if !externalRecipients.isEmpty && ProcessInfo.processInfo.environment["ZIGVEE_SMTP_OUTBOUND"] != "0" {
@@ -2002,14 +2030,23 @@ final class WebSuiteAPI: @unchecked Sendable {
             let relayPort = UInt16(ProcessInfo.processInfo.environment["ZIGVEE_SMTP_RELAY_PORT"] ?? "25") ?? 25
             let extRecips = externalRecipients
             let dom = mailDomain
-            DispatchQueue.global(qos: .userInitiated).async {
-                _ = ZigveeSMTPClient.deliverExternal(
+            let uid = sess.userId
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let results = ZigveeSMTPClient.deliverExternal(
                     from: fromAddr,
                     recipients: extRecips,
                     rawMessage: rawMsg,
                     mailDomain: dom,
                     relayHost: relayHost,
                     relayPort: relayPort
+                )
+                self?.processExternalDeliveryResults(
+                    emailId: sentId,
+                    userId: uid,
+                    sender: fromAddr,
+                    subject: subject,
+                    messageId: messageId,
+                    results: results
                 )
             }
         }
@@ -2019,6 +2056,121 @@ final class WebSuiteAPI: @unchecked Sendable {
             "id": sentId,
             "counts": getFolderCounts(userId: sess.userId)
         ])
+    }
+
+    // MARK: - Outbound Email Delivery Logging & Bounce-Back Inbox Notifications
+
+    func recordEmailDelivery(
+        emailId: Int64?,
+        userId: Int64,
+        sender: String,
+        recipient: String,
+        subject: String,
+        status: String,
+        detail: String
+    ) {
+        let emailVal: SQLVal = emailId.map { .int($0) } ?? .null
+        _ = try? runSQL("""
+            INSERT INTO email_delivery_logs (email_id, user_id, sender, recipient, subject, status, detail)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, [emailVal, .int(userId), .text(sender), .text(recipient), .text(subject), .text(status), .text(String(detail.prefix(1000)))])
+    }
+
+    func processExternalDeliveryResults(
+        emailId: Int64?,
+        userId: Int64,
+        sender: String,
+        subject: String,
+        messageId: String,
+        results: [ZigveeSMTPClient.DeliveryResult]
+    ) {
+        var failures: [(recipient: String, detail: String)] = []
+        for res in results {
+            let status = res.delivered ? "delivered" : "bounced"
+            recordEmailDelivery(
+                emailId: emailId,
+                userId: userId,
+                sender: sender,
+                recipient: res.recipient,
+                subject: subject,
+                status: status,
+                detail: res.detail
+            )
+            if !res.delivered {
+                failures.append((res.recipient, res.detail))
+            }
+        }
+        if !failures.isEmpty {
+            deliverBounceNotification(
+                userId: userId,
+                senderAddress: sender,
+                originalSubject: subject,
+                originalMessageId: messageId,
+                failures: failures
+            )
+        }
+    }
+
+    func deliverBounceNotification(
+        userId: Int64,
+        senderAddress: String,
+        originalSubject: String,
+        originalMessageId: String,
+        failures: [(recipient: String, detail: String)]
+    ) {
+        guard !failures.isEmpty else { return }
+        let daemon = "MAILER-DAEMON@\(mailDomain)"
+        let cleanSubj = originalSubject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bounceSubject = cleanSubj.isEmpty
+            ? "Undelivered Mail Returned to Sender"
+            : "Undelivered Mail Returned to Sender: \(cleanSubj)"
+        let bounceMsgId = "<bounce-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())@\(mailDomain)>"
+        var lines: [String] = [
+            "This is the Zigvee mail system at host \(mailDomain).",
+            "",
+            "I'm sorry to have to inform you that your message could not be delivered to one or more recipients.",
+            ""
+        ]
+        if !cleanSubj.isEmpty {
+            lines.append("Original Subject: \(cleanSubj)")
+        }
+        if !originalMessageId.isEmpty {
+            lines.append("Original Message-ID: \(originalMessageId)")
+        }
+        lines.append("")
+        lines.append("Failed recipient(s):")
+        for f in failures {
+            lines.append("  <\(f.recipient)>: \(f.detail)")
+        }
+        let bodyText = lines.joined(separator: "\n")
+        _ = try? runSQL("""
+            INSERT INTO emails (user_id, folder, prev_folder, sender, recipient, cc, subject, body_text, body_html, raw_headers, message_id, is_read, is_starred)
+            VALUES (?, 'inbox', '', ?, ?, '', ?, ?, '', '', ?, 0, 0)
+            """, [.int(userId), .text(daemon), .text(senderAddress), .text(bounceSubject), .text(bodyText), .text(bounceMsgId)])
+    }
+
+    func listEmailDeliveryLogs(userId: Int64, limit: Int = 100) -> [[String: Any]] {
+        let clamped = max(1, min(500, limit))
+        let rows = queryRows("""
+            SELECT id, email_id, user_id, sender, recipient, subject, status, detail, created_at
+            FROM email_delivery_logs
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """, [.int(userId), .int(Int64(clamped))])
+        return rows.map { r in
+            [
+                "id": r.int64("id"),
+                "email_id": r.optionalInt64("email_id").map { $0 as Any } ?? NSNull(),
+                "user_id": r.int64("user_id"),
+                "sender": r.string("sender"),
+                "recipient": r.string("recipient"),
+                "subject": r.string("subject"),
+                "status": r.string("status"),
+                "detail": r.string("detail"),
+                "created_at": r.string("created_at")
+            ]
+        }
     }
 
     // MARK: - Support Tickets Endpoints

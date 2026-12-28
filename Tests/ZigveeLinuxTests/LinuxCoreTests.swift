@@ -1885,6 +1885,29 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual(f2bSummary["total_bans"] as? Int, 2)
         XCTAssertEqual(f2bSummary["total_unbans"] as? Int, 1)
         XCTAssertEqual(f2bSummary["active_bans"] as? Int, 1)
+
+        // 10. Automatic email delivery logging in SQLite + bounce-back Inbox notification
+        directSuite.processExternalDeliveryResults(
+            emailId: nil,
+            userId: Int64(aliceId),
+            sender: "alice@zigvee.com",
+            subject: "External Status Check",
+            messageId: "<ext-check-1@zigvee.com>",
+            results: [
+                ZigveeSMTPClient.DeliveryResult(recipient: "ok@example.com", delivered: true, detail: "Delivered via mx.example.com:25 (TLS=true): 250 Ok"),
+                ZigveeSMTPClient.DeliveryResult(recipient: "blocked@outlook.example", delivered: false, detail: "550 5.7.1 Service unavailable")
+            ]
+        )
+        let deliveryLogs = directSuite.listEmailDeliveryLogs(userId: Int64(aliceId), limit: 10)
+        XCTAssertTrue(deliveryLogs.contains(where: { ($0["recipient"] as? String) == "ok@example.com" && ($0["status"] as? String) == "delivered" }))
+        XCTAssertTrue(deliveryLogs.contains(where: { ($0["recipient"] as? String) == "blocked@outlook.example" && ($0["status"] as? String) == "bounced" }))
+
+        let aliceInboxAfterBounce = try suiteReq("GET", "/api/emails?folder=inbox", cookie: aliceCookie)
+        let bouncedEmails = jsonObj(aliceInboxAfterBounce.data)["emails"] as? [[String: Any]] ?? []
+        XCTAssertTrue(bouncedEmails.contains(where: {
+            ($0["sender"] as? String) == "MAILER-DAEMON@zigvee.com" &&
+            (($0["subject"] as? String) ?? "").contains("External Status Check")
+        }))
     }
 
     func testBuiltInSwiftMailServerSMTPSubmissionIMAPMIMEAndDKIM() throws {
