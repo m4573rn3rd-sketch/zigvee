@@ -627,6 +627,11 @@ struct LocalAI {
             return
         }
 
+        if options.fail2banEvent || options.fail2banImportPath != nil || options.fail2banBackfillGeoIP {
+            runFail2BanCLI(options: options)
+            return
+        }
+
         if options.serveWeb {
             await runWebServerMode(options: options)
             return
@@ -1299,6 +1304,50 @@ struct LocalAI {
             }
         } catch {
             TerminalIO.writeErr("Media generation failed: \(error.localizedDescription)\n")
+            exitProcess(1)
+        }
+    }
+
+    static func runFail2BanCLI(options: CLIOptions) {
+        let env = ProcessInfo.processInfo.environment
+        let envDB: URL? = env["ZIGVEE_WEB_DB"].flatMap { raw in
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (t.isEmpty || t.lowercased() == "none") ? nil : expandPath(t)
+        }
+        let dbURL = options.webDBPath ?? envDB ?? ZigveeDatabase.defaultDatabaseURL
+        do {
+            let suite = try WebSuiteAPI(databaseURL: dbURL)
+            defer { suite.close() }
+            if let importPath = options.fail2banImportPath {
+                let text: String
+                if importPath == "-" {
+                    text = TerminalIO.readAllPipedStdin() ?? ""
+                } else {
+                    let fileURL = expandPath(importPath)
+                    text = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+                }
+                let lines = text.components(separatedBy: .newlines)
+                let count = suite.importFail2BanLog(lines: lines)
+                TerminalIO.writeOut("Processed \(count) fail2ban log event(s) into \(dbURL.path)\n")
+                return
+            }
+            if options.fail2banBackfillGeoIP {
+                let updated = suite.backfillFail2BanGeoIP()
+                TerminalIO.writeOut("Backfilled GeoIP for \(updated) fail2ban row(s) in \(dbURL.path)\n")
+                return
+            }
+            try suite.logFail2BanEvent(
+                jail: options.fail2banJail,
+                action: options.fail2banAction,
+                ip: options.fail2banIP,
+                failures: options.fail2banFailures,
+                bantime: WebSuiteAPI.parseFail2BanDuration(options.fail2banBantime),
+                details: options.fail2banDetails,
+                location: options.fail2banLocation,
+                isp: options.fail2banISP
+            )
+        } catch {
+            TerminalIO.writeErr("Fail2Ban logger error: \(error.localizedDescription)\n")
             exitProcess(1)
         }
     }
