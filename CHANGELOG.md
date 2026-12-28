@@ -8,9 +8,18 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ---
 
+### Fixed
+- **[Web/API]** Security: an MCP server running without a key or login no longer lets other machines or other websites load or run hot-swap code. Remote hot-swap now needs `--mcp-api-key` or a login; requests from the same machine still work.
+- **[All]** Stored JEPA memory vectors are recomputed after training, so searches no longer compare vectors from different encoder versions.
+
 ## [Unreleased]
 
 ### Added
+- **[All]** Connected JEPA and Hot-Swap to the whole program through one shared Swift runtime (`zigvee/ZigveeRuntime.swift`), used by CLI chat, `LocalTools`, `LocalRAG`, the desktop backend, the MCP server and AutoLoop:
+  - Hot modules can now extend Zigvee: `tool_<name>` adds or replaces a chat/MCP tool, `hook_chat` adds context to a turn, `hook_rag` reorders search results. Saved modules are restored at startup after a SHA-256 check, and loads/unloads reach other running Zigvee processes that share `zigvee.db`.
+  - JEPA reranks RAG hits, recalls past tool results for similar requests (local models only), scores replies, and orders curated AutoLoop tasks by past success. `learnFromEpisodes()` keeps new weights only if held-out episodes improve.
+  - New controls: `/jepa`, `/hot`, `--jepa-learn`, `--hot-unload`, `--no-hot-modules` (or `ZIGVEE_NO_HOT_MODULES=1`), `POST /api/v1/hot/unload`, `POST /api/v1/jepa/learn`, MCP tools `hot_unload_module` and `jepa_learn`, and `/desktop-api/runtime`.
+- **[macOS]** Added **LLM → World Model & Hot Modules…** (`⇧⌘J`) and a JEPA alignment figure on chat replies.
 - **[All]** Merged 9 overnight autonomous Raspberry Pi AutoLoop contributions (`autoloop/pi-arm64`): end-to-end HTTP regression test `testLocalAI_DesktopOptimizerAndRAGRoutes()` (`Tests/ZigveeLinuxTests/LocalAILoopTests.swift`) plus 8 Swift helper extensions (`ModelBenchmarker.calculateMaxLatency`/`calculateAverageLatency`, `ZigveeDatabase.sanitizeString`, `BuiltInWebServer.sanitizeHTML`, `QwenChatFormatter.summarize`/`formatMessageWithTimestamp`, `LocalTools.sanitize`, and `LocalRAG.sanitizeForFTS5`).
 - **[All]** Added a **100% Swift Local AI Codebase-to-Wiki Documentation Loop** (`zigvee --wiki-loop [--wiki-dir <dir>] [--wiki-branch <branch>] [--forever]`, `zigvee/AutoLoop.swift`, `zigvee/CLIOptions.swift`, `zigvee/Zigvee.swift`): loads the local GGUF model once into Apple Silicon Metal VRAM (or connects via `--mcp-url`), extracts live Swift type/method/route/CLI signatures across all 15 Zigvee subsystems, writes/expands public-hygiene-checked GitHub Wiki pages on an isolated branch (`docs/local-ai-wiki-loop`), auto-updates `_Sidebar.md`, and logs all local tokens & savings into `zigvee.db`.
 - **[All]** Merged 7 reviewed autonomous AutoLoop contributions from Azure (`autoloop/azure-x86_64`) and Raspberry Pi (`autoloop/pi-arm64`): `testLocalAI_SQLiteStorePasswordHashing()` (`Tests/ZigveeLinuxTests/LocalAILoopTests.swift`) plus pure-Swift helper extensions `ModelBenchmarker.calculateAverage(_:)`, `ZigveeDatabase.validateAPIKey(provider:apiKey:)`, `BuiltInWebServer.sanitizeURLPath(_:)`, `MemoryStore.sanitizeTopic(_:)`, `QwenChatFormatter.sanitizeInput(_:)`, and `SQLiteStore.sanitizeSQL(_:)`.

@@ -34,6 +34,11 @@ enum LocalTools {
     static let runCommandDescription = "Run a shell command on this Linux machine and return its exit code, stdout, and stderr."
     #endif
 
+    static let builtInNames = Set(schema.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+
+    /// Built-in tools plus any provided by hot-loaded `tool_*` modules.
+    static var activeSchema: [[String: Any]] { schema + (ZigveeRuntime.active?.hotToolSchemas() ?? []) }
+
     static let schema: [[String: Any]] = [
         [
             "type": "function",
@@ -281,6 +286,9 @@ enum LocalTools {
 
     static func formatPreview(name: String, args: [String: Any]) -> String {
         var lines: [String] = [ANSI.style("\(ANSI.bold);\(ANSI.yellow)", "Tool request: \(name)")]
+        if let version = ZigveeRuntime.active?.hotToolVersion(name) {
+            lines.append(ANSI.style(ANSI.yellow, "  runs hot-loaded module v\(version)\(builtInNames.contains(name) ? " instead of the built-in" : "")"))
+        }
         switch name {
         case "run_command":
             let cmd = (args["command"] as? String) ?? ""
@@ -383,6 +391,9 @@ enum LocalTools {
         args: [String: Any],
         memoryStore: MemoryStore
     ) -> (result: String, summary: String) {
+        if let hot = ZigveeRuntime.existing(databaseURL: memoryStore.databaseURL)?.runHotTool(name: name, args: args) {
+            return hot
+        }
         switch name {
         case "run_command":
             return runCommand(args: args)

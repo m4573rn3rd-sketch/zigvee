@@ -310,6 +310,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private let loginAuthEnabled: Bool
     let hotSwap: HotCodeSwapCoordinator
     let jepa: JEPAEngine
+    /// Shared with chat, RAG and tools in this process. Nil only when the database could not be opened.
+    private let runtime: ZigveeRuntime?
     private let startedAt = Date()
 
     var isRunning: Bool {
@@ -344,11 +346,14 @@ final class BuiltInMCPServer: @unchecked Sendable {
             self.loginAuthEnabled = false
         }
         self.taskTracker = MCPTaskTracker(database: db)
-        self.hotSwap = HotCodeSwapCoordinator(
+        let runtime = db.map { ZigveeRuntime.shared(database: $0, storageDir: config.hotStorageDir) }
+        self.runtime = runtime
+        self.hotSwap = runtime?.hotSwap ?? HotCodeSwapCoordinator(
             storageDir: config.hotStorageDir ?? HotSwapRuntimeInfo.defaultStorageDir(),
-            database: db
+            database: nil
         )
-        self.jepa = JEPAEngine(database: db)
+        self.jepa = runtime?.jepa ?? JEPAEngine(database: nil)
+        runtime?.sync(force: true)
         self.hotSwap.releaseHandler.onScheduleZeroDowntimeExec = { [weak self] executablePath in
             guard let self else { return false }
             self.stateLock.lock()
@@ -749,6 +754,43 @@ final class BuiltInMCPServer: @unchecked Sendable {
         return authenticatedUser(req) != nil
     }
 
+    /// Tools that run or change code inside this process.
+    private static let codeToolNames: Set<String> = [
+        "hot_load_module", "hot_invoke_module", "hot_purge_module", "hot_unload_module", "hot_upgrade", "hot_patch_apply"
+    ]
+    private static let codeAccessMessage =
+        "Hot-swap changes from another machine need authentication. Start the server with --mcp-api-key or a login (--api-user / --api-password)."
+
+    private func isCodeTool(_ name: String) -> Bool {
+        Self.codeToolNames.contains(name) || runtime?.hotToolVersion(name) != nil
+    }
+
+    /// Whether a request may load or run code. With a key or login configured, `handleConnection` has already
+    /// authenticated it. Without one, only this machine qualifies, and not via a web page from another site.
+    private func mayRunCode(_ req: HTTPRequest, fd: Int32) -> Bool {
+        if loginAuthEnabled || !config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        var peer = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let rc = withUnsafeMutablePointer(to: &peer) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &length) }
+        }
+        guard rc == 0, withUnsafeBytes(of: peer.sin_addr, { $0.first }) == 127 else { return false }
+        func isLoopback(_ url: String) -> Bool {
+            guard let host = URL(string: url)?.host?.lowercased() else { return false }
+            return host == "localhost" || host == "127.0.0.1"
+        }
+        guard isLoopback("http://" + (req.headers["host"] ?? "")) else { return false }
+        if let origin = req.headers["origin"], !origin.isEmpty { return isLoopback(origin) }
+        return true
+    }
+
+    private func toolSpecs() -> [[String: Any]] {
+        Self.builtInToolSpecs + (runtime?.hotToolSchemas() ?? []).compactMap { schema in
+            guard let fn = schema["function"] as? [String: Any], let name = fn["name"] as? String else { return nil }
+            return ["name": name, "description": fn["description"] ?? "", "inputSchema": fn["parameters"] ?? [String: Any]()]
+        }
+    }
+
     private func availableModelNames() async -> [String] {
         var names: [String] = []
         if let active = engineProvider() {
@@ -841,6 +883,14 @@ final class BuiltInMCPServer: @unchecked Sendable {
             return
         }
 
+        if req.path.hasPrefix("/api/v1/hot/") {
+            if req.method == "POST" && !mayRunCode(req, fd: fd) {
+                sendJSON(fd: fd, status: 403, statusText: "Forbidden", object: ["ok": false, "error": ["message": Self.codeAccessMessage]])
+                return
+            }
+            runtime?.sync()
+        }
+
         switch (req.method, req.path) {
         case ("GET", "/v1/models"):
             let models = await availableModelNames()
@@ -903,6 +953,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
         case ("POST", "/api/v1/hot/purge"):
             handleHotModulePurge(fd: fd, body: req.body)
 
+        case ("POST", "/api/v1/hot/unload"):
+            handleHotModuleUnload(fd: fd, body: req.body)
+
         case ("POST", "/api/v1/hot/upgrade"):
             handleHotAppUpgrade(fd: fd, body: req.body)
 
@@ -926,6 +979,13 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         case ("POST", "/api/v1/jepa/train"):
             handleJEPATrain(fd: fd, body: req.body)
+
+        case ("POST", "/api/v1/jepa/learn"):
+            do {
+                sendJSON(fd: fd, object: try jepa.learnFromEpisodes())
+            } catch {
+                sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["ok": false, "error": ["message": error.localizedDescription]])
+            }
 
         case ("POST", "/api/v1/jepa/critic"):
             handleJEPACritic(fd: fd, body: req.body)
@@ -959,8 +1019,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         case ("GET", "/api/v1/tools"):
             sendJSON(fd: fd, object: [
-                "count": Self.builtInToolSpecs.count,
-                "tools": Self.builtInToolSpecs
+                "count": toolSpecs().count,
+                "tools": toolSpecs()
             ])
 
         case ("GET", "/api/v1/memory"):
@@ -977,7 +1037,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             handleAPIMemoryWrite(fd: fd, body: req.body)
 
         case ("POST", "/mcp"), ("POST", "/mcp/"):
-            await handleMCPJSONRPC(fd: fd, body: req.body)
+            await handleMCPJSONRPC(fd: fd, body: req.body, mayRunCode: mayRunCode(req, fd: fd))
 
         case ("POST", "/v1/chat/completions"):
             await handleChatCompletions(fd: fd, body: req.body)
@@ -995,7 +1055,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
             if req.method == "POST" && req.path.hasPrefix("/api/v1/tools/") {
                 let rawName = String(req.path.dropFirst("/api/v1/tools/".count))
                 let toolName = rawName.removingPercentEncoding ?? rawName
-                await handleAPIToolInvoke(fd: fd, toolName: toolName, body: req.body)
+                await handleAPIToolInvoke(fd: fd, toolName: toolName, body: req.body, mayRunCode: mayRunCode(req, fd: fd))
                 return
             }
             if req.method == "GET" && req.path.hasPrefix("/api/v1/memory/") {
@@ -1012,7 +1072,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
     // MARK: - MCP JSON-RPC 2.0
 
-    private static var builtInToolSpecs: [[String: Any]] {
+    static var builtInToolSpecs: [[String: Any]] {
         [
             [
                 "name": "system_info",
@@ -1187,6 +1247,23 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 ]
             ],
             [
+                "name": "hot_unload_module",
+                "description": "Remove a hot-loaded module completely so it is no longer restored at startup.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "module": ["type": "string", "description": "Module name."],
+                        "force": ["type": "boolean", "description": "Remove it even if calls are in flight."]
+                    ],
+                    "required": ["module"]
+                ]
+            ],
+            [
+                "name": "jepa_learn",
+                "description": "Train JEPA on recorded tool and AutoLoop episodes. New weights are kept only if they improve on held-out episodes.",
+                "inputSchema": ["type": "object", "properties": [:], "required": []]
+            ],
+            [
                 "name": "hot_upgrade",
                 "description": "Level 2 .appup/.relup stateful application upgrade: suspend/drain, transactional SQLite migrations + KV state transforms + module code_change/3, optional zero-downtime execv, resume.",
                 "inputSchema": [
@@ -1347,7 +1424,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
         ]
     }
 
-    private func handleMCPJSONRPC(fd: Int32, body: Data) async {
+    private func handleMCPJSONRPC(fd: Int32, body: Data, mayRunCode: Bool) async {
         guard let rpc = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
             sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
                 "jsonrpc": "2.0",
@@ -1401,12 +1478,16 @@ final class BuiltInMCPServer: @unchecked Sendable {
             sendJSON(fd: fd, object: [
                 "jsonrpc": "2.0",
                 "id": idVal,
-                "result": ["tools": Self.builtInToolSpecs]
+                "result": ["tools": toolSpecs()]
             ])
 
         case "tools/call":
             let toolName = (params["name"] as? String) ?? ""
             let args = (params["arguments"] as? [String: Any]) ?? [:]
+            if isCodeTool(toolName) && !mayRunCode {
+                sendJSON(fd: fd, object: ["jsonrpc": "2.0", "id": idVal, "error": ["code": -32001, "message": Self.codeAccessMessage]])
+                return
+            }
             if toolName == "generate_image" {
                 let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !prompt.isEmpty else {
@@ -1599,6 +1680,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
     }
 
     private func executeBuiltInMCPTool(name: String, args: [String: Any]) -> String {
+        // `tool_*` modules add or replace tools here too, but never the hot_* tools that manage them.
+        if !name.hasPrefix("hot_"), let hot = runtime?.runHotTool(name: name, args: args) { return hot.result }
         switch name {
         case "system_info":
             let p = ProcessInfo.processInfo
@@ -1717,6 +1800,17 @@ final class BuiltInMCPServer: @unchecked Sendable {
             } catch {
                 return "Error: \(error.localizedDescription)"
             }
+
+        case "hot_unload_module":
+            do {
+                return Self.prettyJSONString(try hotSwap.moduleManager.unloadModule(
+                    name: (args["module"] as? String) ?? "", force: (args["force"] as? Bool) ?? false))
+            } catch {
+                return "Error: \(error.localizedDescription)"
+            }
+
+        case "jepa_learn":
+            do { return Self.prettyJSONString(try jepa.learnFromEpisodes()) } catch { return "Error: \(error.localizedDescription)" }
 
         case "hot_upgrade":
             do {
@@ -3195,8 +3289,12 @@ final class BuiltInMCPServer: @unchecked Sendable {
         ])
     }
 
-    private func handleAPIToolInvoke(fd: Int32, toolName: String, body: Data) async {
-        let validNames = Set(Self.builtInToolSpecs.compactMap { $0["name"] as? String })
+    private func handleAPIToolInvoke(fd: Int32, toolName: String, body: Data, mayRunCode: Bool) async {
+        if isCodeTool(toolName) && !mayRunCode {
+            sendJSON(fd: fd, status: 403, statusText: "Forbidden", object: ["error": ["message": Self.codeAccessMessage]])
+            return
+        }
+        let validNames = Set(toolSpecs().compactMap { $0["name"] as? String })
         guard validNames.contains(toolName) else {
             sendJSON(fd: fd, status: 404, statusText: "Not Found", object: [
                 "error": ["message": "Unknown MCP tool: \(toolName)"]
@@ -3510,6 +3608,19 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "ok": false,
                 "error": ["message": error.localizedDescription]
             ])
+        }
+    }
+
+    private func handleHotModuleUnload(fd: Int32, body: Data) {
+        let obj = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any]) ?? [:]
+        let name = (obj["module"] as? String) ?? (obj["name"] as? String) ?? ""
+        do {
+            sendJSON(fd: fd, object: try hotSwap.moduleManager.unloadModule(name: name, force: (obj["force"] as? Bool) ?? false))
+        } catch {
+            var status = (400, "Bad Request")
+            if case HotSwapError.moduleNotFound = error { status = (404, "Not Found") }
+            if case HotSwapError.oldModuleBusy = error { status = (409, "Conflict") }
+            sendJSON(fd: fd, status: status.0, statusText: status.1, object: ["ok": false, "error": ["message": error.localizedDescription]])
         }
     }
 
@@ -3829,6 +3940,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "/api/v1/hot/load": ["post": ["summary": "Level 1 BEAM-style hot load (.dylib/.so or live Swift source) into Current slot"]],
                 "/api/v1/hot/invoke": ["post": ["summary": "Invoke Current version of a hot-loaded module"]],
                 "/api/v1/hot/purge": ["post": ["summary": "BEAM-style purge of drained Old module version (dlclose)"]],
+                "/api/v1/hot/unload": ["post": ["summary": "Remove a hot module completely (not restored at startup)"]],
+                "/api/v1/jepa/learn": ["post": ["summary": "Train JEPA on recorded episodes; kept only if held-out episodes improve"]],
                 "/api/v1/hot/upgrade": ["post": ["summary": "Level 2 .appup/.relup stateful upgrade (suspend, migrations, code_change, optional zero-downtime execv, resume)"]],
                 "/api/v1/hot/patch": ["post": ["summary": "Level 3 otp_patch_apply with runtime_dependencies, SHA-256 check, backup & sanity_check()"]],
                 "/api/v1/hot/rollback": ["post": ["summary": "Roll back an applied Level 3 patch from its backup snapshot"]],

@@ -81,7 +81,7 @@ extension DesktopApp {
         let providerID = (body["provider"] as? String) ?? "local"
         guard providerID != "agy", providerID != DesktopClaudeCLI.providerID else { return [] } // they bring their own tools
         let canDraw = defaultImageEngine() != nil
-        return LocalTools.schema.filter { tool in
+        return LocalTools.activeSchema.filter { tool in
             canDraw || ((tool["function"] as? [String: Any])?["name"] as? String) != "generate_image"
         }
     }
@@ -135,7 +135,44 @@ extension DesktopApp {
         default:
             break
         }
-        return LocalTools.execute(name: name, args: args, memoryStore: memoryStore)
+        let outcome = LocalTools.execute(name: name, args: args, memoryStore: memoryStore)
+        runtime?.recordTool(prompt: lastPrompt, name: name, args: args, summary: outcome.summary,
+                            isError: LocalTools.isErrorResult(outcome.result, summary: outcome.summary))
+        return outcome
+    }
+
+    // MARK: - JEPA & hot modules
+
+    /// `/desktop-api/runtime`: GET status; POST jepa, jepa/learn, hot/load, hot/unload. Changes need the window's key.
+    func handleRuntime(method: String, segments: [String], body: [String: Any]?, headers: [String: String],
+                       reply: (Int, String, [String: Any]) -> Void) -> Bool {
+        guard segments.first == "runtime" else { return false }
+        guard let runtime else { reply(503, "Service Unavailable", ["error": "The Zigvee runtime is not available."]); return true }
+        if method == "POST", headers["x-zigvee-key"] != sessionKey {
+            reply(403, "Forbidden", ["error": "Runtime changes are only accepted from the Zigvee window."])
+            return true
+        }
+        do {
+            switch (method, segments.dropFirst().joined(separator: "/")) {
+            case ("GET", ""):
+                reply(200, "OK", runtime.summary())
+            case ("POST", "jepa"):
+                guard let enabled = body?["enabled"] as? Bool else { reply(400, "Bad Request", ["error": "Missing 'enabled'."]); return true }
+                runtime.jepaEnabled = enabled
+                reply(200, "OK", ["jepa_enabled": runtime.jepaEnabled])
+            case ("POST", "jepa/learn"):
+                reply(200, "OK", try runtime.jepa.learnFromEpisodes())
+            case ("POST", "hot/load"):
+                reply(200, "OK", try runtime.loadModule(name: (body?["name"] as? String) ?? "", file: expandPath((body?["path"] as? String) ?? "")))
+            case ("POST", "hot/unload"):
+                reply(200, "OK", try runtime.hotSwap.moduleManager.unloadModule(name: (body?["name"] as? String) ?? ""))
+            default:
+                return false
+            }
+        } catch {
+            reply(400, "Bad Request", ["error": error.localizedDescription])
+        }
+        return true
     }
 
     // MARK: - Small stores (persisted in zigvee.db)

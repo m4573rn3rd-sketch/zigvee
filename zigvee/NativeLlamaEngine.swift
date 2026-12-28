@@ -624,7 +624,7 @@ final class NativeLlamaBackend: ChatBackend {
 
         let res = try await engine.generate(
             messages: messages,
-            tools: enableTools ? LocalTools.schema : nil,
+            tools: enableTools ? LocalTools.activeSchema : nil,
             temperature: temperature,
             maxTokens: maxTokens,
             enableThinking: enableThinking,

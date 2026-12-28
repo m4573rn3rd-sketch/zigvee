@@ -46,6 +46,9 @@ struct CLIOptions: Equatable {
     var jepaCriticCandidate: String? = nil
     var jepaContextText: String? = nil
     var jepaTrainPath: URL? = nil
+    var jepaLearn: Bool = false
+    var hotUnloadName: String? = nil
+    var noHotModules: Bool = false
     var imageModelPath: URL? = nil
     var imageModelsDir: URL? = nil
     var musicEngineDir: URL? = nil
@@ -200,6 +203,12 @@ struct CLIOptions: Equatable {
                 opts.jepaContextText = try requireValue(arg)
             case "--jepa-train":
                 opts.jepaTrainPath = expandPath(try requireValue(arg))
+            case "--jepa-learn":
+                opts.jepaLearn = true
+            case "--hot-unload":
+                opts.hotUnloadName = try requireValue(arg)
+            case "--no-hot-modules":
+                opts.noHotModules = true
             case "--image-model":
                 opts.imageModelPath = expandPath(try requireValue(arg))
             case "--image-models-dir":
@@ -392,6 +401,9 @@ struct CLIOptions: Equatable {
           --jepa-critic <text>      Score a candidate claim against --jepa-context & zigvee.db memory in embedding space
           --jepa-context <text>     Context/state input for --jepa-critic
           --jepa-train <file.json>  Train JEPA Context Encoder + Predictor (stop-gradient EMA Target Encoder) from JSON pairs
+          --jepa-learn              Train JEPA on recorded tool/AutoLoop episodes (kept only if held-out episodes improve)
+          --hot-unload <name>       Remove a saved hot module without loading it
+          --no-hot-modules          Start without loading saved hot modules (safe mode)
           --image-model <path>      Optional diffusion model (.gguf/.safetensors) for MCP image generation
           --image-models-dir <dir>  Optional directory containing image diffusion models
           --music-engine-dir <dir>  Optional directory containing music engine (ace-lm / ace-synth)

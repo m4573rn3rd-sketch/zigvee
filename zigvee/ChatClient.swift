@@ -86,7 +86,7 @@ final class ChatClient: ChatBackend {
             "chat_template_kwargs": ["enable_thinking": enableThinking]
         ]
         if enableTools {
-            payload["tools"] = LocalTools.schema
+            payload["tools"] = LocalTools.activeSchema
             payload["tool_choice"] = "auto"
         }
         if let modelName, !modelName.isEmpty {

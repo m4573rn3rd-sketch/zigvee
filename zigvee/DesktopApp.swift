@@ -88,6 +88,13 @@ final class DesktopApp: @unchecked Sendable {
     private let directoryLock = NSLock()
     private var customDirectories: [String: URL] = [:]
     let services = DesktopServices()
+    var runtime: ZigveeRuntime? { ZigveeRuntime.existing(databaseURL: databaseURL) }
+    /// Newest user message, so tools the window runs afterwards can be recorded against it.
+    private var latestPrompt = ""
+    var lastPrompt: String {
+        get { lock.lock(); defer { lock.unlock() }; return latestPrompt }
+        set { lock.lock(); defer { lock.unlock() }; latestPrompt = newValue }
+    }
     let studioLock = NSLock()
     var studioJobs: [String: [String: Any]] = [:]
 
@@ -764,6 +771,7 @@ final class DesktopApp: @unchecked Sendable {
         default:
             if handleTools(method: method, segments: segments, query: query, body: body, headers: request.headers, reply: reply) { return true }
             if handleModelManager(method: method, segments: segments, query: query, body: body, reply: reply) { return true }
+            if handleRuntime(method: method, segments: segments, body: body, headers: request.headers, reply: reply) { return true }
             if handleTrainer(method: method, segments: segments, query: query, body: body, reply: reply) { return true }
             if handleOptimizerAndRAG(method: method, segments: segments, query: query, body: body, reply: reply) { return true }
             reply(404, "Not Found", ["error": "Unknown desktop API route: \(method) \(path)"])
@@ -824,8 +832,26 @@ final class DesktopApp: @unchecked Sendable {
         return payload
     }
 
-    private func streamChat(body: [String: Any], fd: Int32, server: BuiltInWebServer) {
+    /// Lets the shared runtime add context to the newest user message. The saved conversation is not changed.
+    func bodyWithRuntimeContext(_ body: [String: Any], settings: [String: Any]) -> [String: Any] {
+        guard var messages = body["messages"] as? [[String: Any]],
+              let index = messages.lastIndex(where: { ($0["role"] as? String) == "user" }),
+              let prompt = messages[index]["content"] as? String, !prompt.isEmpty else { return body }
+        lastPrompt = prompt
+        guard let runtime else { return body }
+        let provider = (body["provider"] as? String) ?? (settings["provider"] as? String) ?? "local"
+        let endpoint = (settings["baseURL"] as? String).flatMap { URL(string: $0) }
+        let isRemote = provider != "local" || ZigveeRuntime.isRemoteEndpoint(endpoint)
+        messages[index]["content"] = runtime.prepareTurn(prompt: prompt, isRemote: isRemote)
+        var updated = body
+        updated["messages"] = messages
+        return updated
+    }
+
+    private func streamChat(body rawBody: [String: Any], fd: Int32, server: BuiltInWebServer) {
         let settings = activeSettings()
+        let body = bodyWithRuntimeContext(rawBody, settings: settings)
+        let prompt = lastPrompt
         func fail(_ status: Int, _ reason: String, _ message: String) {
             server.sendJSON(fd: fd, status: status, reason: reason, object: ["error": message], extraHeaders: ["Cache-Control": "no-store"])
         }
@@ -859,6 +885,9 @@ final class DesktopApp: @unchecked Sendable {
         relay.finished.wait()
         session.invalidateAndCancel()
 
+        if relay.headersSent, relay.transportError == nil {
+            runtime?.finishTurn(prompt: prompt, reply: Self.replyText(fromSSE: relay.transcript))
+        }
         if !relay.headersSent {
             if let error = relay.transportError {
                 fail(502, "Bad Gateway", "Could not reach \(service): \(error.localizedDescription)")
@@ -867,6 +896,16 @@ final class DesktopApp: @unchecked Sendable {
                 fail(502, "Bad Gateway", "\(service) answered HTTP \(relay.status). \(Self.upstreamErrorMessage(text))")
             }
         }
+    }
+
+    /// Joins the visible reply text out of OpenAI-style streaming chunks.
+    static func replyText(fromSSE data: Data) -> String {
+        String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { line -> String? in
+            guard line.hasPrefix("data:"), let json = line.dropFirst(5).data(using: .utf8),
+                  let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any],
+                  let choice = (object["choices"] as? [[String: Any]])?.first else { return nil }
+            return (choice["delta"] as? [String: Any])?["content"] as? String
+        }.joined()
     }
 
     static func upstreamErrorMessage(_ text: String) -> String {
@@ -893,6 +932,8 @@ private final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked 
     private(set) var headersSent = false
     private(set) var errorBody = Data()
     private(set) var transportError: Error?
+    /// First part of the stream sent to the window, kept for scoring the reply.
+    private(set) var transcript = Data()
 
     private let translator: SSETranslator?
 
@@ -923,6 +964,7 @@ private final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked 
         if headersSent {
             // A failed write means the user pressed Stop / closed the window: cancel generation upstream.
             let out = translator?.feed(data) ?? data
+            if transcript.count < 524_288 { transcript.append(out) }
             if !out.isEmpty, !server.sendAll(fd: fd, data: out) {
                 dataTask.cancel()
             }
@@ -995,6 +1037,7 @@ enum DesktopLauncher {
         #endif
 
         let app = DesktopApp(secretsDirectory: DesktopApp.defaultSecretsDirectory)
+        ZigveeRuntime.activate(databaseURL: app.databaseURL, storageDir: options.hotStorageDir)
         let server = BuiltInWebServer(config: BuiltInWebServerConfig(host: "127.0.0.1", port: options.guiPort, rootDirectory: root, maxBodyBytes: 128 * 1024 * 1024))
         server.routeHandler = { request, fd, server in
             app.handle(request: request, fd: fd, server: server)

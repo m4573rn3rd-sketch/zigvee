@@ -233,6 +233,10 @@ final class HotModuleManager: @unchecked Sendable {
 
     private let lock = NSLock()
     private var slots: [String: ModuleSlotPair] = [:]
+    /// Serializes load/unload/sync so a sync never sees a module loaded but not yet saved. Taken before `lock`.
+    private let changeLock = NSRecursiveLock()
+    private var savedNames: Set<String> = []       // modules seen in `hot_modules`
+    private var issues: [String: (sha256: String, message: String)] = [:]
     let storageDir: URL
     private let database: ZigveeDatabase?
 
@@ -274,10 +278,12 @@ final class HotModuleManager: @unchecked Sendable {
             _ = dlclose(h)
         }
         #endif
-        try? FileManager.default.removeItem(atPath: mod.stagedPath)
+        // The saved Current copy must outlive this process so the next one can restore it.
+        let isSaved = database?.listHotModules()?.contains { $0.path == mod.stagedPath } ?? false
+        if !isSaved { try? FileManager.default.removeItem(atPath: mod.stagedPath) }
     }
 
-    private func openDynamicLibrary(name: String, requestedVersion: String?, sourceURL: URL) throws -> LoadedHotModuleVersion {
+    private func openDynamicLibrary(name: String, requestedVersion: String?, sourceURL: URL, alreadyStaged: Bool = false) throws -> LoadedHotModuleVersion {
         #if os(Windows)
         throw HotSwapError.unsupportedPlatform("POSIX dlopen hot-module loading is supported on macOS and Linux; Windows uses Level 2/3 upgrades.")
         #else
@@ -289,18 +295,21 @@ final class HotModuleManager: @unchecked Sendable {
         let stageDir = storageDir.appendingPathComponent("modules")
         try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
         let uniqueName = "\(name)-\(UUID().uuidString.prefix(8).lowercased()).\(ext)"
-        let stagedURL = stageDir.appendingPathComponent(uniqueName)
-        try FileManager.default.copyItem(at: sourceURL, to: stagedURL)
+        let stagedURL = alreadyStaged ? sourceURL : stageDir.appendingPathComponent(uniqueName)
+        if !alreadyStaged { try FileManager.default.copyItem(at: sourceURL, to: stagedURL) }
+        func discardStagedCopy() {
+            if !alreadyStaged { try? FileManager.default.removeItem(at: stagedURL) }
+        }
 
         guard let handle = dlopen(stagedURL.path, RTLD_NOW | RTLD_LOCAL) else {
             let err = dlerror().map { String(cString: $0) } ?? "unknown dlopen error"
-            try? FileManager.default.removeItem(at: stagedURL)
+            discardStagedCopy()
             throw HotSwapError.dlopenFailed(err)
         }
 
         guard let invokeSym = dlsym(handle, "zigvee_module_invoke") else {
             _ = dlclose(handle)
-            try? FileManager.default.removeItem(at: stagedURL)
+            discardStagedCopy()
             throw HotSwapError.symbolMissing("zigvee_module_invoke")
         }
         let invokeFn = unsafeBitCast(invokeSym, to: ZVModuleInvokeFn.self)
@@ -396,6 +405,8 @@ final class HotModuleManager: @unchecked Sendable {
     ) throws -> [String: Any] {
         let cleanName = try sanitizeModuleName(name)
         let url = expandPath(libraryPath)
+        changeLock.lock()
+        defer { changeLock.unlock() }
 
         // Check BEAM 2-version constraint BEFORE dlopen so we never leak a handle
         var pendingPurge: LoadedHotModuleVersion? = nil
@@ -490,7 +501,113 @@ final class HotModuleManager: @unchecked Sendable {
             oldPath: demoted?.stagedPath ?? "",
             stateJSON: migratedState
         )
+        issues[cleanName] = nil
         return response
+    }
+
+    func currentVersion(name: String) -> (version: String, sha256: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return slots[name]?.current.map { ($0.version, $0.sha256) }
+    }
+
+    func loadedModuleNames() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return slots.filter { $0.value.current != nil }.keys.sorted()
+    }
+
+    /// Saved modules this process could not restore, as "name: reason".
+    func syncIssues() -> [String] {
+        changeLock.lock()
+        defer { changeLock.unlock() }
+        return issues.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value.message)" }
+    }
+
+    /// Matches loaded modules to `hot_modules`: restores saved ones, adopts newer versions, and drops ones another
+    /// process unloaded. Only checksum-verified files inside this runtime's own modules folder are opened.
+    func syncFromDatabase() {
+        #if !os(Windows)
+        changeLock.lock()
+        defer { changeLock.unlock() }
+        guard let rows = database?.listHotModules() else { return }
+        let names = Set(rows.map(\.name))
+        for gone in savedNames.subtracting(names) {
+            issues[gone] = nil
+            detach(name: gone)
+        }
+        savedNames = names
+
+        let folder = storageDir.appendingPathComponent("modules").standardizedFileURL.path + "/"
+        for row in rows where !row.path.isEmpty {
+            if currentVersion(name: row.name)?.sha256 == row.sha256 || issues[row.name]?.sha256 == row.sha256 { continue }
+            do {
+                let url = URL(fileURLWithPath: row.path).standardizedFileURL
+                guard url.path.hasPrefix(folder) else { throw HotSwapError.pathTraversal(row.path) }
+                guard FileManager.default.fileExists(atPath: url.path) else {
+                    throw HotSwapError.dlopenFailed("saved file is missing; load the module again")
+                }
+                let actual = try HotSwapRuntimeInfo.sha256Hex(fileAt: url)
+                guard actual == row.sha256 else {
+                    throw HotSwapError.checksumMismatch(file: url.lastPathComponent, expected: row.sha256, actual: actual)
+                }
+                let loaded = try openDynamicLibrary(name: row.name, requestedVersion: row.version, sourceURL: url, alreadyStaged: true)
+                lock.lock()
+                var pair = slots[row.name] ?? ModuleSlotPair()
+                let replaced = pair.old
+                replaced?.purged = true
+                let closeNow = replaced?.inFlightCalls == 0
+                pair.old = pair.current
+                pair.current = loaded
+                pair.stateJSON = row.stateJSON
+                slots[row.name] = pair
+                lock.unlock()
+                if closeNow, let replaced { closeHandle(replaced) }
+                issues[row.name] = nil
+            } catch {
+                issues[row.name] = (row.sha256, error.localizedDescription)
+            }
+        }
+        #endif
+    }
+
+    /// Removes a module entirely (Current, Old and its saved copy). Other processes drop it on their next sync.
+    func unloadModule(name: String, force: Bool = false) throws -> [String: Any] {
+        let cleanName = try sanitizeModuleName(name)
+        changeLock.lock()
+        defer { changeLock.unlock() }
+        let saved = database?.listHotModules()?.first { $0.name == cleanName }
+        lock.lock()
+        let pair = slots[cleanName]
+        let busy = (pair?.current?.inFlightCalls ?? 0) + (pair?.old?.inFlightCalls ?? 0)
+        lock.unlock()
+        guard pair != nil || saved != nil else { throw HotSwapError.moduleNotFound(cleanName) }
+        if busy > 0 && !force {
+            throw HotSwapError.oldModuleBusy(module: cleanName, oldVersion: pair?.current?.version ?? "", inFlight: busy)
+        }
+        try database?.deleteHotModule(name: cleanName)
+        savedNames.remove(cleanName)
+        issues[cleanName] = nil
+        detach(name: cleanName)
+        // Not loaded here (e.g. safe mode): remove the saved copy directly, but only from our own folder.
+        if pair?.current == nil, let path = saved?.path {
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            if url.path.hasPrefix(storageDir.appendingPathComponent("modules").standardizedFileURL.path + "/") {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        return ["ok": true, "module": cleanName, "unloaded": true, "deferred_until_drained": busy > 0]
+    }
+
+    /// Takes a module out of service; versions still executing close when their last call returns.
+    private func detach(name: String) {
+        lock.lock()
+        let pair = slots.removeValue(forKey: name)
+        let versions = [pair?.current, pair?.old].compactMap { $0 }
+        versions.forEach { $0.purged = true }
+        let idle = versions.filter { $0.inFlightCalls == 0 }
+        lock.unlock()
+        idle.forEach(closeHandle)
     }
 
     private static func mergeCodeChangeInput(stateJSON: String, extraJSON: String) -> String {
@@ -569,6 +686,8 @@ final class HotModuleManager: @unchecked Sendable {
         var toCloseNow: LoadedHotModuleVersion? = nil
         var purgedVersion = ""
         var deferredClose = false
+        changeLock.lock()
+        defer { changeLock.unlock() }
 
         lock.lock()
         guard var pair = slots[cleanName] else {

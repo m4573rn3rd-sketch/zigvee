@@ -628,7 +628,7 @@ final class MemoryStoreTests: XCTestCase {
         let status = await MCPClient.inspectServer(clientCfg)
         XCTAssertTrue(status.isOnline)
         XCTAssertTrue(status.serverInfo.contains("zigvee-mcp"))
-        XCTAssertEqual(status.discoveredTools.count, 8)
+        XCTAssertEqual(status.discoveredTools.count, BuiltInMCPServer.builtInToolSpecs.count)
         XCTAssertTrue(status.discoveredTools.contains(where: { $0.name == "generate_image" }))
         XCTAssertTrue(status.discoveredTools.contains(where: { $0.name == "generate_music" }))
         XCTAssertTrue(status.discoveredTools.contains(where: { $0.name == "generate_video" }))

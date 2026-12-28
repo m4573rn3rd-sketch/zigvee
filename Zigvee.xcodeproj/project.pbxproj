@@ -33,6 +33,7 @@
 		A10000170000000000000001 /* AutoLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* AutoLoop.swift */; };
 		A10000180000000000000001 /* HotCodeSwap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000190000000000000001 /* HotCodeSwap.swift */; };
 		A10000190000000000000001 /* JEPAEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000200000000000000001 /* JEPAEngine.swift */; };
+		A100F0010000000000000001 /* ZigveeRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F0010000000000000001 /* ZigveeRuntime.swift */; };
 		A10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		B10000020000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		B10000030000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -65,6 +66,7 @@
 		B10000360000000000000001 /* AutoLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* AutoLoop.swift */; };
 		B10000370000000000000001 /* HotCodeSwap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000190000000000000001 /* HotCodeSwap.swift */; };
 		B10000380000000000000001 /* JEPAEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000200000000000000001 /* JEPAEngine.swift */; };
+		B100F0010000000000000001 /* ZigveeRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F0010000000000000001 /* ZigveeRuntime.swift */; };
 		B10000250000000000000001 /* AceStepTokenizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000180000000000000001 /* AceStepTokenizer.swift */; };
 		B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000190000000000000001 /* AceStepMLXEngine.swift */; };
 		B10000270000000000000001 /* MusicStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* MusicStudio.swift */; };
@@ -113,7 +115,9 @@
 		C10000360000000000000001 /* AutoLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* AutoLoop.swift */; };
 		C10000370000000000000001 /* HotCodeSwap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000190000000000000001 /* HotCodeSwap.swift */; };
 		C10000380000000000000001 /* JEPAEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000200000000000000001 /* JEPAEngine.swift */; };
+		C100F0010000000000000001 /* ZigveeRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F0010000000000000001 /* ZigveeRuntime.swift */; };
 		C10000350000000000000001 /* ModelOptimizerWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000230000000000000001 /* ModelOptimizerWindowView.swift */; };
+		C100F0020000000000000001 /* RuntimeWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C200F0020000000000000001 /* RuntimeWindowView.swift */; };
 		C10000980000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000990000000000000001 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C10000A10000000000000001 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = M20000010000000000000001 /* MLX */; };
@@ -174,6 +178,7 @@
 		A20000180000000000000001 /* AutoLoop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoLoop.swift; sourceTree = "<group>"; };
 		A20000190000000000000001 /* HotCodeSwap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotCodeSwap.swift; sourceTree = "<group>"; };
 		A20000200000000000000001 /* JEPAEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JEPAEngine.swift; sourceTree = "<group>"; };
+		A200F0010000000000000001 /* ZigveeRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZigveeRuntime.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* zigveeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = zigveeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000110000000000000001 /* CLIOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIOptionsTests.swift; sourceTree = "<group>"; };
 		B20000120000000000000001 /* ToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolsTests.swift; sourceTree = "<group>"; };
@@ -202,6 +207,7 @@
 		C20000210000000000000001 /* MusicEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicEngines.swift; sourceTree = "<group>"; };
 		C20000220000000000000001 /* VideoStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoStudio.swift; sourceTree = "<group>"; };
 		C20000230000000000000001 /* ModelOptimizerWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelOptimizerWindowView.swift; sourceTree = "<group>"; };
+		C200F0020000000000000001 /* RuntimeWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeWindowView.swift; sourceTree = "<group>"; };
 		C20000040000000000000001 /* ZigveeGUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ZigveeGUI.entitlements; sourceTree = "<group>"; };
 		C20000150000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C20000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -284,6 +290,7 @@
 				A20000180000000000000001 /* AutoLoop.swift */,
 				A20000190000000000000001 /* HotCodeSwap.swift */,
 				A20000200000000000000001 /* JEPAEngine.swift */,
+				A200F0010000000000000001 /* ZigveeRuntime.swift */,
 				A20000040000000000000001 /* LlamaServer.swift */,
 				A20000050000000000000001 /* ChatClient.swift */,
 			);
@@ -336,6 +343,7 @@
 				C20000210000000000000001 /* MusicEngines.swift */,
 				C20000220000000000000001 /* VideoStudio.swift */,
 				C20000230000000000000001 /* ModelOptimizerWindowView.swift */,
+				C200F0020000000000000001 /* RuntimeWindowView.swift */,
 				C20000050000000000000001 /* Assets.xcassets */,
 				C20000060000000000000001 /* AppIcon.xcf */,
 				C20000040000000000000001 /* ZigveeGUI.entitlements */,
@@ -502,6 +510,7 @@
 				A10000170000000000000001 /* AutoLoop.swift in Sources */,
 				A10000180000000000000001 /* HotCodeSwap.swift in Sources */,
 				A10000190000000000000001 /* JEPAEngine.swift in Sources */,
+				A100F0010000000000000001 /* ZigveeRuntime.swift in Sources */,
 				A10000040000000000000001 /* LlamaServer.swift in Sources */,
 				A10000050000000000000001 /* ChatClient.swift in Sources */,
 			);
@@ -541,6 +550,7 @@
 				B10000360000000000000001 /* AutoLoop.swift in Sources */,
 				B10000370000000000000001 /* HotCodeSwap.swift in Sources */,
 				B10000380000000000000001 /* JEPAEngine.swift in Sources */,
+				B100F0010000000000000001 /* ZigveeRuntime.swift in Sources */,
 				B10000250000000000000001 /* AceStepTokenizer.swift in Sources */,
 				B10000260000000000000001 /* AceStepMLXEngine.swift in Sources */,
 				B10000270000000000000001 /* MusicStudio.swift in Sources */,
@@ -589,7 +599,9 @@
 				C10000360000000000000001 /* AutoLoop.swift in Sources */,
 				C10000370000000000000001 /* HotCodeSwap.swift in Sources */,
 				C10000380000000000000001 /* JEPAEngine.swift in Sources */,
+				C100F0010000000000000001 /* ZigveeRuntime.swift in Sources */,
 				C10000350000000000000001 /* ModelOptimizerWindowView.swift in Sources */,
+				C100F0020000000000000001 /* RuntimeWindowView.swift in Sources */,
 				C10000140000000000000001 /* LlamaServer.swift in Sources */,
 				C10000150000000000000001 /* ChatClient.swift in Sources */,
 			);

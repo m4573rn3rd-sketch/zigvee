@@ -2620,6 +2620,13 @@ enum AutoLoop {
             }
         }
 
+        // JEPA remembers which kinds of tasks succeeded, across runs.
+        let runtime = ZigveeRuntime.shared(database: db, storageDir: options.hotStorageDir)
+        func recordTaskOutcome(_ task: AutoLoopTask, committed: Bool, detail: String) {
+            runtime.recordEpisode(state: task.title, action: "autoloop \(task.category) \(task.file)",
+                                  outcome: "\(committed ? "committed" : "reverted"): \(detail)", reward: committed ? 1 : -1, tags: ["autoloop"])
+        }
+
         while iteration < maxIterations && Date() < deadline {
             cycle += 1
             await waitWhilePaused(mode: "cycle", taskTitle: "Cycle \(cycle)", targetFile: "", taskID: nil, startedAt: isoFmt.string(from: Date()))
@@ -2653,6 +2660,13 @@ enum AutoLoop {
                 #endif
                 if completedIDs.contains(t.id) || retiredIDs.contains(t.id) || isAlreadyDone(t) { continue }
                 cycleQueue.append(("Curated", t))
+            }
+            // Curated tasks similar to past successes go first; requests stay ahead of them, ties keep their order.
+            if runtime.jepaEnabled, let firstCurated = cycleQueue.firstIndex(where: { $0.mode == "Curated" }) {
+                let ranked = cycleQueue[firstCurated...].enumerated()
+                    .map { (offset: $0.offset, item: $0.element, score: runtime.jepa.expectedReward(state: $0.element.task.title, tag: "autoloop") ?? 0) }
+                    .sorted { $0.score != $1.score ? $0.score > $1.score : $0.offset < $1.offset }
+                cycleQueue.replaceSubrange(firstCurated..., with: ranked.map(\.item))
             }
             if let warnTask = discoverCompilerWarningTask(repoRoot: repoRoot, retiredIDs: retiredIDs) {
                 cycleQueue.append(("Bug & Warning Fixer", warnTask))
@@ -2938,6 +2952,7 @@ enum AutoLoop {
                             )
                             rollback()
                             reverted += 1
+                            recordTaskOutcome(task, committed: false, detail: xcReason)
                             updateMCPTask(status: "failed", stage: "Reverted (Xcode)", error: String(xcReason.prefix(180)), finished: true)
                             try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(xcReason.prefix(240)))
                             reportRows.append("| \(iteration) | `\(task.id)` | ↩️ REVERTED (Xcode) | \(xcReason.prefix(120)) |")
@@ -2952,6 +2967,7 @@ enum AutoLoop {
                     _ = runProcess("git", args: ["commit", "-m", "autoloop(\(task.id)): \(task.title)"], cwd: repoRoot)
                     let sha = runProcess("git", args: ["rev-parse", "--short", "HEAD"], cwd: repoRoot).output.trimmingCharacters(in: .whitespacesAndNewlines)
                     accepted += 1
+                    recordTaskOutcome(task, committed: true, detail: detailMsg)
                     if usedRepair { repaired += 1 }
                     completedIDs.insert(task.id)
                     let tag = usedRepair ? "COMMITTED (self-repaired)" : "COMMITTED"
@@ -2969,6 +2985,7 @@ enum AutoLoop {
                 } else {
                     rollback()
                     reverted += 1
+                    recordTaskOutcome(task, committed: false, detail: detailMsg)
                     taskFailures[task.id, default: 0] += 1
                     // Retire autonomous tasks after 1 attempt and curated tasks after 2 failures so it NEVER loops endlessly on stuck tasks
                     if modeLabel != "Curated" || (taskFailures[task.id] ?? 0) >= 2 {
@@ -3009,6 +3026,10 @@ enum AutoLoop {
         }
 
         publishLiveState(running: false, mode: "Idle", taskTitle: "Completed", targetFile: "", attempt: 0, stage: "AutoLoop finished (\(accepted) committed)")
+
+        if runtime.jepaEnabled, let learned = try? runtime.jepa.learnFromEpisodes() {
+            TerminalIO.writeOut("[\(timestamp())] \(ZigveeRuntime.learnText(learned))\n")
+        }
 
         if options.autoloopOvernight && Date() < deadline && brainstormRound < 3 {
             brainstormRound += 1
