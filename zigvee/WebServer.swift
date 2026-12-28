@@ -16,8 +16,8 @@ struct BuiltInWebServerConfig: Equatable {
     var databasePath: URL? = nil
     var apiSeedUser: String? = nil
     var apiSeedPassword: String? = nil
-    /// Largest request body accepted. The desktop GUI raises it so rendered storyboard videos can be saved.
-    var maxBodyBytes: Int = 10 * 1024 * 1024
+    /// Largest request body accepted (supports 25 MB Web Suite uploads & rendered storyboard videos).
+    var maxBodyBytes: Int = 26 * 1024 * 1024
 }
 
 /// 100% Swift cross-platform (macOS + Linux) HTTP/1.1 static web server + SQLite JSON REST API.
@@ -30,6 +30,7 @@ final class BuiltInWebServer: @unchecked Sendable {
     private var running = false
     private var actualPort: UInt16 = 0
     private var sqliteStore: SQLiteStore? = nil
+    private var webSuiteAPI: WebSuiteAPI? = nil
 
     /// Optional hook consulted before the built-in routes. Return `true` when the request was fully
     /// handled (response already written to `fd`). Used by the desktop GUI mode (`zigvee --gui`) to add
@@ -82,7 +83,7 @@ final class BuiltInWebServer: @unchecked Sendable {
             return
         }
 
-        // Open SQLite store & seed API account if configured
+        // Open SQLite store, Web Suite backend & seed API account if configured
         if let dbPath = config.databasePath {
             let store = try SQLiteStore(databaseURL: dbPath)
             if let user = config.apiSeedUser?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -90,7 +91,9 @@ final class BuiltInWebServer: @unchecked Sendable {
                !user.isEmpty, !pass.isEmpty {
                 try store.upsertUser(username: user, password: pass, role: "admin")
             }
+            let suite = try WebSuiteAPI(databaseURL: dbPath)
             self.sqliteStore = store
+            self.webSuiteAPI = suite
         }
 
         // Ignore SIGPIPE so disconnecting HTTP clients never terminate the server process
@@ -199,15 +202,18 @@ final class BuiltInWebServer: @unchecked Sendable {
         stateLock.lock()
         let fd = listenFD
         let store = sqliteStore
+        let suite = webSuiteAPI
         listenFD = -1
         running = false
         actualPort = 0
         sqliteStore = nil
+        webSuiteAPI = nil
         stateLock.unlock()
         if fd >= 0 {
             shutdown(fd, Int32(SHUT_RDWR))
             close(fd)
         }
+        suite?.close()
         store?.close()
     }
 
@@ -383,6 +389,10 @@ final class BuiltInWebServer: @unchecked Sendable {
             return
         }
 
+        if let suite = currentWebSuiteAPI(), suite.handle(request: req, fd: fd, server: self) {
+            return
+        }
+
         let method = req.method
         let rawTarget = req.target
         let headOnly = (method == "HEAD")
@@ -497,6 +507,12 @@ final class BuiltInWebServer: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         return sqliteStore
+    }
+
+    private func currentWebSuiteAPI() -> WebSuiteAPI? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return webSuiteAPI
     }
 
     // MARK: - Authenticated SQLite REST API (/api/*)

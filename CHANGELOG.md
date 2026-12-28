@@ -8,17 +8,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ---
 
-### Fixed
-- **[Web/API]** The MCP server now waits 31 minutes for a model's reply. It used to stop at 15 minutes and mark the cut-off reply as finished, which also defeated AutoLoop's longer limit.
-- **[All]** Tests no longer write to fixed names in the shared temp folder, which crashed them when another user account had run them first.
-- **[All]** Fixed five AutoLoop faults behind most of 72 recorded overnight failures: the model is now shown real member signatures instead of local variables, sees every method name already in use, gets error summaries without warning noise, has 30 minutes per remote reply (cut-off replies are reported as timeouts), and no longer turns its own wrong guesses into "lessons". Useful lessons from those runs are now built in.
-- **[Web/API]** Security: an MCP server running without a key or login no longer lets other machines or other websites load or run hot-swap code. Remote hot-swap now needs `--mcp-api-key` or a login; requests from the same machine still work.
-- **[All]** Stored JEPA memory vectors are recomputed after training, so searches no longer compare vectors from different encoder versions.
-
 ## [Unreleased]
 
 ### Added
 - **[Linux]** Every push to `main` is now also built and tested on Linux ARM64 by a self-hosted Raspberry Pi runner (`.github/workflows/pi-arm64.yml`). It never runs pull requests, and it does not deploy.
+- **[Web/API]** Ported the full **Zigvee Web Suite** (`zigvee/WebSuiteAPI.swift`, `zigvee/WebServer.swift`, `website/portal.html`, `website/css/zigvee-suite.css`, `website/js/zigvee-suite.js`, `website/users/*.html`) to 100% native Swift backed by SQLite (`zigvee.db`) — zero Python/Flask required:
+  - Cookie-authenticated User Portal (`/portal.html`, `/users/*`, `/api/register`, `/api/login`, `/api/logout`, `/api/me`) with sysadmin approval workflow and PBKDF2-SHA256 verification.
+  - Sysadmin Console (`/users/sysadmin.html`, `/api/admin/users`, `/api/admin/teams`, `/api/admin/channels`) and Fail2Ban Security Dashboard (`/users/security.html`, `/api/security/fail2ban`).
+  - Built-in Webmail with Drafts & Multipart Attachments (`/users/mail.html`, `/api/emails/*`, `/api/attachments/*`), Realtime Team Chat + SSE streaming & Presence (`/users/chat.html`, `/api/chat/*`), Support Tickets (`/users/tickets.html`, `/api/tickets/*`), Time Clock with CSV export (`/users/timeclock.html`, `/api/timeclock/*`), and Cloud Drive with Folders, Multipart Upload, Inline Preview & Public Share Links (`/users/files.html`, `/api/drive/*`, `/share/<token>`).
 - **[All]** Connected JEPA and Hot-Swap to the whole program through one shared Swift runtime (`zigvee/ZigveeRuntime.swift`), used by CLI chat, `LocalTools`, `LocalRAG`, the desktop backend, the MCP server and AutoLoop:
   - Hot modules can now extend Zigvee: `tool_<name>` adds or replaces a chat/MCP tool, `hook_chat` adds context to a turn, `hook_rag` reorders search results. Saved modules are restored at startup after a SHA-256 check, and loads/unloads reach other running Zigvee processes that share `zigvee.db`.
   - JEPA reranks RAG hits, recalls past tool results for similar requests (local models only), scores replies, and orders curated AutoLoop tasks by past success. `learnFromEpisodes()` keeps new weights only if held-out episodes improve.
@@ -61,6 +58,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
+- **[Web/API]** The MCP server now waits 31 minutes for a model's reply. It used to stop at 15 minutes and mark the cut-off reply as finished, which also defeated AutoLoop's longer limit.
+- **[All]** Tests no longer write to fixed names in the shared temp folder, which crashed them when another user account had run them first.
+- **[All]** Fixed five AutoLoop faults behind most of 72 recorded overnight failures: the model is now shown real member signatures instead of local variables, sees every method name already in use, gets error summaries without warning noise, has 30 minutes per remote reply (cut-off replies are reported as timeouts), and no longer turns its own wrong guesses into "lessons". Useful lessons from those runs are now built in.
+- **[Web/API]** Security: an MCP server running without a key or login no longer lets other machines or other websites load or run hot-swap code. Remote hot-swap now needs `--mcp-api-key` or a login; requests from the same machine still work.
+- **[All]** Stored JEPA memory vectors are recomputed after training, so searches no longer compare vectors from different encoder versions.
 - **[All]** Fixed Round 2 AutoLoop reliability bottlenecks identified from 42 post-`b181e81` `autoloop_errors` rows across Raspberry Pi & Azure (`zigvee/AutoLoop.swift`): added `.appendExtension` mode (`primaryTypeName` + `applyAppendExtension`) for autonomous feature tasks so new `static func` helpers never fail `<<<SEARCH`/`===REPLACE` or `preserve_search`, added `enum case` extraction in `discoverAutonomousTestTask`, added auto-preserve helper recovery in `applySearchReplace`, fixed repeated `<<<SEARCH` parsing & added 6-line repetition-loop abort + escalating self-repair temperatures (`0.25` → `0.50` → `0.70`) with `frequency_penalty`, added `extractCompilerErrors` to strip Linux Swift 6.1 driver-flag noise from repair prompts & `zigvee.db`, and seeded 2 new Swift lessons (`ChatTemplateFamily` cases / `SQLiteStore(databaseURL:)` and `URL` file writing).
 - **[All]** Fixed the top 4 recurring AutoLoop failure causes identified from 216 `autoloop_errors` rows in `zigvee.db` (`zigvee/AutoLoop.swift`): added EOF/code-fence fallback in `extractSearchReplace`, indentation-tolerant fuzzy matching & Swift brace-balance pre-check in `applySearchReplace`, `init(...)`/property signatures in `discoverAutonomousTestTask`, narrower 14-line tail anchors in `discoverAutonomousFeatureTask`, exact `server.boundPort` + `async throws` guidance in `test_desktop_optimizer_rag_http`, and 4 new `seedLessons` covering `BuiltInWebServer`, `MemoryStore`, `CLIOptions`, and `ChatTemplateFamily`.
 - **[All]** Fixed an unescaped newline inside the embedded JEPA Planner JavaScript (`split("\\n")`) in `BuiltInMCPServer.renderLandingPageHTML()` (`zigvee/MCPServer.swift`) that caused a browser `SyntaxError` on the `/` MCP Web Console, and added a regression assertion in `Tests/ZigveeLinuxTests/LinuxCoreTests.swift`.

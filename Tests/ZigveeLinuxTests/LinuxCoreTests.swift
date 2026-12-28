@@ -1610,4 +1610,223 @@ final class LinuxCoreTests: XCTestCase {
         let leakyMD = goodMD + "\nServer at 10.0.0.42"
         XCTAssertFalse(AutoLoop.isCleanPublicWikiMarkdown(leakyMD, existingLength: 0).ok)
     }
+
+    func testWebSuitePortalAuthMailChatDriveTicketsTimeclockAndSecurity() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-suite-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let usersDir = tmp.appendingPathComponent("users", isDirectory: true)
+        try FileManager.default.createDirectory(at: usersDir, withIntermediateDirectories: true)
+        try Data("<!doctype html><title>Zigvee Home</title>".utf8).write(to: tmp.appendingPathComponent("index.html"))
+        try Data("<!doctype html><title>Zigvee Portal</title>".utf8).write(to: tmp.appendingPathComponent("portal.html"))
+        try Data("<!doctype html><title>Sysadmin</title>".utf8).write(to: usersDir.appendingPathComponent("sysadmin.html"))
+        try Data("<!doctype html><title>User Home</title>".utf8).write(to: usersDir.appendingPathComponent("home.html"))
+
+        let dbURL = tmp.appendingPathComponent("suite.db")
+        let server = BuiltInWebServer(config: BuiltInWebServerConfig(
+            host: "127.0.0.1",
+            port: 0,
+            rootDirectory: tmp,
+            databasePath: dbURL
+        ))
+        try server.start()
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(server.boundPort)"
+
+        // Helper for raw HTTP requests with optional cookie + custom content-type
+        func suiteReq(
+            _ method: String,
+            _ path: String,
+            cookie: String? = nil,
+            contentType: String = "application/json",
+            body: Data? = nil
+        ) throws -> (status: Int, headers: [String: String], data: Data) {
+            var req = URLRequest(url: URL(string: base + path)!)
+            req.httpMethod = method
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            if let cookie { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            req.httpBody = body
+            // Disable auto-redirect so we can verify 302 guards explicitly
+            final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+                func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+                    completionHandler(nil)
+                }
+            }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.httpShouldSetCookies = false
+            let session = URLSession(configuration: cfg, delegate: NoRedirect(), delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+
+            let sem = DispatchSemaphore(value: 0)
+            var outStatus = 0
+            var outHeaders: [String: String] = [:]
+            var outData = Data()
+            var outErr: Error?
+            session.dataTask(with: req) { data, resp, err in
+                if let http = resp as? HTTPURLResponse {
+                    outStatus = http.statusCode
+                    for (k, v) in http.allHeaderFields {
+                        outHeaders[String(describing: k).lowercased()] = String(describing: v)
+                    }
+                }
+                outData = data ?? Data()
+                outErr = err
+                sem.signal()
+            }.resume()
+            _ = sem.wait(timeout: .now() + 10)
+            if let outErr { throw outErr }
+            return (outStatus, outHeaders, outData)
+        }
+
+        func jsonObj(_ data: Data) -> [String: Any] {
+            (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        }
+
+        func extractCookie(_ headers: [String: String]) -> String? {
+            guard let sc = headers["set-cookie"] else { return nil }
+            return sc.split(separator: ";").first.map(String.init)
+        }
+
+        // 1. Health & unauthenticated /users guard redirects to /portal.html
+        let health = try suiteReq("GET", "/health")
+        XCTAssertEqual(health.status, 200)
+        XCTAssertEqual(jsonObj(health.data)["status"] as? String, "ok")
+
+        let anonUsers = try suiteReq("GET", "/users/home.html")
+        XCTAssertEqual(anonUsers.status, 302)
+        XCTAssertEqual(anonUsers.headers["location"], "/portal.html")
+
+        // 2. Register sysadmin (auto-approved + cookie) and pending user alice
+        let regAdmin = try suiteReq("POST", "/api/register", body: Data("{\"username\":\"sysadmin\",\"password\":\"adminpass123\"}".utf8))
+        XCTAssertEqual(regAdmin.status, 201)
+        let adminCookie = try XCTUnwrap(extractCookie(regAdmin.headers))
+        XCTAssertEqual(jsonObj(regAdmin.data)["redirect"] as? String, "/users/sysadmin.html")
+
+        let regAlice = try suiteReq("POST", "/api/register", body: Data("{\"username\":\"alice\",\"password\":\"alicepass123\"}".utf8))
+        XCTAssertEqual(regAlice.status, 201)
+        XCTAssertEqual(jsonObj(regAlice.data)["pending"] as? Bool, true)
+
+        // Pending user cannot log in yet
+        let loginPending = try suiteReq("POST", "/api/login", body: Data("{\"username\":\"alice\",\"password\":\"alicepass123\"}".utf8))
+        XCTAssertEqual(loginPending.status, 403)
+
+        // Admin lists users & approves alice
+        let adminUsers = try suiteReq("GET", "/api/admin/users", cookie: adminCookie)
+        XCTAssertEqual(adminUsers.status, 200)
+        let userList = jsonObj(adminUsers.data)["users"] as? [[String: Any]] ?? []
+        let aliceRow = try XCTUnwrap(userList.first(where: { ($0["username"] as? String) == "alice" }))
+        let aliceId = try XCTUnwrap(aliceRow["id"] as? Int)
+
+        let approve = try suiteReq("POST", "/api/admin/users/\(aliceId)/approve", cookie: adminCookie)
+        XCTAssertEqual(approve.status, 200)
+        XCTAssertEqual(jsonObj(approve.data)["status"] as? String, "approved")
+
+        // Alice logs in & checks /api/me and admin guard
+        let loginAlice = try suiteReq("POST", "/api/login", body: Data("{\"username\":\"alice\",\"password\":\"alicepass123\"}".utf8))
+        XCTAssertEqual(loginAlice.status, 200)
+        let aliceCookie = try XCTUnwrap(extractCookie(loginAlice.headers))
+
+        let meAlice = try suiteReq("GET", "/api/me", cookie: aliceCookie)
+        XCTAssertEqual(meAlice.status, 200)
+        XCTAssertEqual(jsonObj(meAlice.data)["email"] as? String, "alice@zigvee.com")
+        XCTAssertEqual(jsonObj(meAlice.data)["is_admin"] as? Bool, false)
+
+        let forbidSec = try suiteReq("GET", "/users/security.html", cookie: aliceCookie)
+        XCTAssertEqual(forbidSec.status, 403)
+
+        // 3. Teams, Channels & Chat
+        let createTeam = try suiteReq("POST", "/api/admin/teams", cookie: adminCookie, body: Data("{\"name\":\"Engineering\",\"description\":\"Core Swift team\"}".utf8))
+        XCTAssertEqual(createTeam.status, 201)
+        let teamObj = try XCTUnwrap(jsonObj(createTeam.data)["team"] as? [String: Any])
+        let defChanId = try XCTUnwrap(teamObj["default_channel_id"] as? Int)
+
+        let addMember = try suiteReq("POST", "/api/admin/channels/\(defChanId)/members", cookie: adminCookie, body: Data("{\"user_id\":\(aliceId)}".utf8))
+        XCTAssertEqual(addMember.status, 201)
+
+        let sendMsg = try suiteReq("POST", "/api/chat/messages", cookie: aliceCookie, body: Data("{\"channel_id\":\(defChanId),\"body\":\"Hello Zigvee Swift chat!\"}".utf8))
+        XCTAssertEqual(sendMsg.status, 201)
+        let listMsgs = try suiteReq("GET", "/api/chat/messages?channel_id=\(defChanId)", cookie: adminCookie)
+        XCTAssertEqual(listMsgs.status, 200)
+        let msgs = jsonObj(listMsgs.data)["messages"] as? [[String: Any]] ?? []
+        XCTAssertEqual(msgs.count, 1)
+        XCTAssertEqual(msgs.first?["body"] as? String, "Hello Zigvee Swift chat!")
+
+        // 4. Webmail: draft -> send -> local inbox delivery
+        let draftRes = try suiteReq("POST", "/api/emails/draft", cookie: adminCookie, body: Data("{\"to\":\"alice@zigvee.com\",\"subject\":\"Welcome\",\"body_text\":\"Hi Alice\"}".utf8))
+        XCTAssertEqual(draftRes.status, 201)
+        let draftId = try XCTUnwrap(jsonObj(draftRes.data)["id"] as? Int)
+
+        let sendMail = try suiteReq("POST", "/api/emails/send", cookie: adminCookie, body: Data("{\"draft_id\":\(draftId),\"to\":\"alice@zigvee.com\",\"subject\":\"Welcome to Zigvee\",\"body_text\":\"All 100% Swift!\"}".utf8))
+        XCTAssertEqual(sendMail.status, 201)
+
+        let aliceInbox = try suiteReq("GET", "/api/emails?folder=inbox", cookie: aliceCookie)
+        XCTAssertEqual(aliceInbox.status, 200)
+        let inboxEmails = jsonObj(aliceInbox.data)["emails"] as? [[String: Any]] ?? []
+        XCTAssertEqual(inboxEmails.count, 1)
+        XCTAssertEqual(inboxEmails.first?["subject"] as? String, "Welcome to Zigvee")
+
+        // 5. Support Tickets + Comments
+        let createTicket = try suiteReq("POST", "/api/tickets", cookie: aliceCookie, body: Data("{\"title\":\"Setup SSL cert\",\"description\":\"Enable TLS on zigvee.com\",\"priority\":\"high\",\"category\":\"server\"}".utf8))
+        XCTAssertEqual(createTicket.status, 201)
+        let ticketObj = try XCTUnwrap(jsonObj(createTicket.data)["ticket"] as? [String: Any])
+        let ticketId = try XCTUnwrap(ticketObj["id"] as? Int)
+
+        let addComment = try suiteReq("POST", "/api/tickets/\(ticketId)/comments", cookie: adminCookie, body: Data("{\"body\":\"Done!\",\"is_internal\":false}".utf8))
+        XCTAssertEqual(addComment.status, 201)
+        let getTicket = try suiteReq("GET", "/api/tickets/\(ticketId)", cookie: aliceCookie)
+        XCTAssertEqual(getTicket.status, 200)
+        let comments = jsonObj(getTicket.data)["comments"] as? [[String: Any]] ?? []
+        XCTAssertEqual(comments.count, 1)
+
+        // 6. Time Clock: clock-in -> clock-out -> CSV export
+        let cin = try suiteReq("POST", "/api/timeclock/clock-in", cookie: aliceCookie, body: Data("{\"note\":\"Building Swift suite\"}".utf8))
+        XCTAssertEqual(cin.status, 201)
+        let cout = try suiteReq("POST", "/api/timeclock/clock-out", cookie: aliceCookie, body: Data("{\"note\":\"Finished shift\"}".utf8))
+        XCTAssertEqual(cout.status, 200)
+        let csv = try suiteReq("GET", "/api/timeclock/export.csv", cookie: aliceCookie)
+        XCTAssertEqual(csv.status, 200)
+        let csvStr = String(data: csv.data, encoding: .utf8) ?? ""
+        XCTAssertTrue(csvStr.contains("id,username,clock_in_utc"))
+        XCTAssertTrue(csvStr.contains("alice"))
+
+        // 7. Cloud Drive: create folder -> multipart upload -> share -> public /share/<token> download
+        let mkDir = try suiteReq("POST", "/api/drive/folders", cookie: aliceCookie, body: Data("{\"name\":\"Docs\"}".utf8))
+        XCTAssertEqual(mkDir.status, 201)
+        let folderObj = try XCTUnwrap(jsonObj(mkDir.data)["folder"] as? [String: Any])
+        let folderId = try XCTUnwrap(folderObj["id"] as? Int)
+
+        let boundary = "----ZigveeTestBoundary99"
+        let multipartBody = [
+            "--\(boundary)\r\n",
+            "Content-Disposition: form-data; name=\"folder_id\"\r\n\r\n",
+            "\(folderId)\r\n",
+            "--\(boundary)\r\n",
+            "Content-Disposition: form-data; name=\"files\"; filename=\"notes.txt\"\r\n",
+            "Content-Type: text/plain\r\n\r\n",
+            "Hello Zigvee Drive!\r\n",
+            "--\(boundary)--\r\n"
+        ].joined()
+        let uploadRes = try suiteReq("POST", "/api/drive/upload", cookie: aliceCookie, contentType: "multipart/form-data; boundary=\(boundary)", body: Data(multipartBody.utf8))
+        XCTAssertEqual(uploadRes.status, 201)
+        let uploadedFiles = jsonObj(uploadRes.data)["files"] as? [[String: Any]] ?? []
+        let uploadedId = try XCTUnwrap(uploadedFiles.first?["id"] as? Int)
+
+        let shareRes = try suiteReq("POST", "/api/drive/files/\(uploadedId)/share", cookie: aliceCookie, body: Data("{\"shared\":true}".utf8))
+        XCTAssertEqual(shareRes.status, 200)
+        let shareURL = try XCTUnwrap((jsonObj(shareRes.data)["file"] as? [String: Any])?["share_url"] as? String)
+        XCTAssertTrue(shareURL.hasPrefix("/share/"))
+
+        // Public unauthenticated download via /share/<token>
+        let pubDl = try suiteReq("GET", shareURL)
+        XCTAssertEqual(pubDl.status, 200)
+        XCTAssertEqual(String(data: pubDl.data, encoding: .utf8), "Hello Zigvee Drive!")
+
+        // 8. Fail2Ban Security Dashboard (admin-only)
+        let f2b = try suiteReq("GET", "/api/security/fail2ban", cookie: adminCookie)
+        XCTAssertEqual(f2b.status, 200)
+        XCTAssertEqual(jsonObj(f2b.data)["ok"] as? Bool, true)
+        XCTAssertNotNil(jsonObj(f2b.data)["summary"])
+    }
 }
