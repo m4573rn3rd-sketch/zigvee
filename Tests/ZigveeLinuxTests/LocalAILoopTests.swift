@@ -483,7 +483,7 @@ final class LocalAILoopTests: XCTestCase {
         var req = URLRequest(url: URL(string: "\(base)/desktop-api/rag/index")!)
         req.httpMethod = "POST"
         req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await URLSession.shared.data(for: req)
         XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode ?? 0, 200)
 
         req = URLRequest(url: URL(string: "\(base)/desktop-api/rag/search?q=FTS5")!)
@@ -498,7 +498,7 @@ final class LocalAILoopTests: XCTestCase {
         req = URLRequest(url: URL(string: "\(base)/desktop-api/optimizer/models")!)
         req.httpMethod = "GET"
         req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
-        let (optimizerData, optimizerResp) = try await URLSession.shared.data(for: req)
+        let (_, optimizerResp) = try await URLSession.shared.data(for: req)
         XCTAssertEqual((optimizerResp as? HTTPURLResponse)?.statusCode ?? 0, 200)
     }
 
