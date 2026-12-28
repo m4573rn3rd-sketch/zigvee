@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zigvee.com — Time Clock</title>
+  <link rel="icon" type="image/x-icon" href="/img/favicon.ico">
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=14">
+  <script src="/js/zigvee-suite.js?v=14" defer></script>
+</head>
+<body data-page="timeclock">
+  <header class="navbar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/users/home.html">zigvee.com</a>
+      <button
+        class="nav-toggle"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="nav-menu"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+      <nav id="nav-menu" class="nav-menu" aria-label="Primary">
+        <a class="nav-btn btn-link" href="/users/home.html">&larr; Home</a>
+        <a class="nav-link" href="/users/mail.html">Webmail</a>
+        <a class="nav-link" href="/users/chat.html">Chat</a>
+        <a class="nav-link" href="/users/tickets.html">Tickets</a>
+        <a class="nav-link is-active" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-link" href="/users/files.html">Files</a>
+        <a class="nav-link" href="/users/security.html" data-admin-only hidden>Security</a>
+        <span class="nav-user" id="nav-username"></span>
+        <button class="nav-btn" type="button" data-logout>Log Out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="timeclock-shell" class="dashboard-shell timeclock-page">
+    <section class="dashboard-hero timeclock-hero">
+      <div class="tc-hero-left">
+        <div class="tc-status-row">
+          <span id="tc-status-dot" class="status-dot" aria-hidden="true"></span>
+          <span id="tc-status-badge" class="badge badge-muted">CLOCKED OUT</span>
+        </div>
+        <h1 class="auth-title">Time Clock</h1>
+        <p id="tc-shift-meta" class="auth-subtitle">Ready to start your shift.</p>
+        <div id="tc-timer" class="tc-timer" aria-live="off">00:00:00</div>
+      </div>
+
+      <div class="tc-controls">
+        <div class="form-field tc-note-field">
+          <label for="tc-note-input">Shift Note <span class="field-optional">(optional)</span></label>
+          <input id="tc-note-input" type="text" maxlength="300" placeholder="e.g. Morning shift, maintenance, on-call...">
+        </div>
+        <div class="tc-action-row">
+          <button id="tc-clock-in-btn" class="btn-primary tc-btn-in" type="button">Clock In</button>
+          <button id="tc-clock-out-btn" class="nav-btn nav-btn-danger tc-btn-out" type="button" hidden>Clock Out</button>
+          <a id="tc-export-btn" class="nav-btn btn-link" href="/api/timeclock/export.csv">Export CSV</a>
+          <button id="tc-refresh-btn" class="nav-btn" type="button">Refresh</button>
+        </div>
+        <p id="tc-feedback" class="auth-message" role="status" hidden></p>
+      </div>
+    </section>
+
+    <section class="dashboard-grid" aria-label="Time summary">
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">Current Status</span>
+        <strong id="tc-stat-status" class="stat-value tc-stat-text">Off Clock</strong>
+      </div>
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">Today</span>
+        <strong id="tc-stat-today" class="stat-value">0h 00m</strong>
+      </div>
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">This Week</span>
+        <strong id="tc-stat-week" class="stat-value">0h 00m</strong>
+      </div>
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">Total Shifts</span>
+        <strong id="tc-stat-shifts" class="stat-value">0</strong>
+      </div>
+    </section>
+
+    <section id="tc-team-panel" class="security-panel" aria-labelledby="tc-team-heading" hidden>
+      <div class="pane-header">
+        <h2 id="tc-team-heading" class="pane-title">Team Time Status (Sysadmin)</h2>
+        <span id="tc-team-active-badge" class="badge badge-unban">0 clocked in</span>
+      </div>
+      <div class="table-wrap">
+        <table class="security-table">
+          <thead>
+            <tr>
+              <th>User</th>
+              <th>Status</th>
+              <th>Clocked In Since</th>
+              <th>Today</th>
+              <th>This Week</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="tc-team-body">
+            <tr><td colspan="6" class="mail-empty">Loading team status...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="security-panel" aria-labelledby="tc-history-heading">
+      <div class="pane-header">
+        <h2 id="tc-history-heading" class="pane-title">Timesheet History</h2>
+        <div id="tc-admin-filters" class="security-filters" hidden>
+          <select id="tc-user-filter" class="fmt-select" aria-label="Filter by user">
+            <option value="all">All Users</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="security-table">
+          <thead>
+            <tr>
+              <th id="tc-col-user" hidden>User</th>
+              <th>Clock In</th>
+              <th>Clock Out</th>
+              <th>Duration</th>
+              <th>Status</th>
+              <th>Note</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="tc-entries-body">
+            <tr><td colspan="7" class="mail-empty">Loading time entries...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

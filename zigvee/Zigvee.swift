@@ -1305,10 +1305,13 @@ struct LocalAI {
 
     static func runWebServerMode(options: CLIOptions) async {
         let env = ProcessInfo.processInfo.environment
-        let dbURL: URL? = options.webDBPath ?? env["ZIGVEE_WEB_DB"].flatMap { raw in
+        let envDB: URL? = env["ZIGVEE_WEB_DB"].flatMap { raw in
             let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? nil : expandPath(t)
+            if t.isEmpty || t.lowercased() == "none" { return nil }
+            return expandPath(t)
         }
+        let disableDB = (env["ZIGVEE_WEB_DB"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none")
+        let dbURL: URL? = options.webDBPath ?? envDB ?? (disableDB ? nil : ZigveeDatabase.defaultDatabaseURL)
         let seedUser = options.apiUser ?? env["ZIGVEE_API_USER"]
         let seedPass = options.apiPassword ?? env["ZIGVEE_API_PASSWORD"]
 
@@ -1342,6 +1345,7 @@ struct LocalAI {
         TerminalIO.writeOut("  Rendered:      .html, .css, .js, .svg, .json, images & static assets\n")
         if let db = dbURL {
             TerminalIO.writeOut("  SQLite DB:     \(db.path)\n")
+            TerminalIO.writeOut("  Web Suite:     http://\(cfg.host):\(server.boundPort)/portal.html  (Mail, Chat, Files, Tickets, Time Clock, Security)\n")
             TerminalIO.writeOut("  Data API:      /api/auth/login  |  /api/data[/:collection[/:id]]  |  /api/collections\n")
         }
         TerminalIO.writeOut("  Health check:  http://\(cfg.host):\(server.boundPort)/_health\n")

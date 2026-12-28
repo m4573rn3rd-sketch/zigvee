@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zigvee.com — User Home</title>
+  <link rel="icon" type="image/x-icon" href="/img/favicon.ico">
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=14">
+  <script src="/js/zigvee-suite.js?v=14" defer></script>
+</head>
+<body data-page="user-home">
+  <header class="navbar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/users/home.html">zigvee.com</a>
+      <button
+        class="nav-toggle"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="nav-menu"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+      <nav id="nav-menu" class="nav-menu" aria-label="Primary">
+        <a class="nav-link is-active" href="/users/home.html">User Home</a>
+        <a class="nav-link" href="/users/mail.html">Webmail</a>
+        <a class="nav-link" href="/users/chat.html">Chat</a>
+        <a class="nav-link" href="/users/tickets.html">Tickets</a>
+        <a class="nav-link" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-link" href="/users/files.html">Files</a>
+        <a class="nav-link" href="/users/security.html" data-admin-only hidden>Security</a>
+        <span class="nav-user" id="nav-username"></span>
+        <button class="nav-btn" type="button" data-logout>Log Out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="dashboard-shell">
+    <section class="dashboard-hero">
+      <div>
+        <h1 class="auth-title">Welcome, <span id="home-username">...</span></h1>
+        <p class="auth-subtitle">Signed in as <strong id="home-email">...</strong></p>
+      </div>
+      <div class="dashboard-hero-actions">
+        <a class="btn-primary btn-link" href="/users/mail.html">Open Webmail</a>
+        <a class="nav-btn nav-btn-accent btn-link" href="/users/chat.html">Open Chat</a>
+        <a class="nav-btn btn-link" href="/users/tickets.html">Tickets</a>
+        <a class="nav-btn btn-link" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-btn btn-link" href="/users/files.html">Files</a>
+        <button id="home-compose-popout" class="nav-btn" type="button">Compose Mail &#8599;</button>
+        <a class="nav-btn btn-link" href="/users/security.html" data-admin-only hidden>Security Logs</a>
+      </div>
+    </section>
+
+    <section class="dashboard-grid" aria-label="Mailbox summary">
+      <a class="stat-card" href="/users/mail.html">
+        <span class="stat-label">Unread Mail</span>
+        <strong id="stat-unread" class="stat-value">0</strong>
+      </a>
+      <a class="stat-card" href="/users/mail.html">
+        <span class="stat-label">Inbox</span>
+        <strong id="stat-inbox" class="stat-value">0</strong>
+      </a>
+      <a class="stat-card" href="/users/mail.html?folder=sent">
+        <span class="stat-label">Sent</span>
+        <strong id="stat-sent" class="stat-value">0</strong>
+      </a>
+      <a class="stat-card" href="/users/mail.html?folder=drafts">
+        <span class="stat-label">Drafts</span>
+        <strong id="stat-drafts" class="stat-value">0</strong>
+      </a>
+    </section>
+  </main>
+</body>
+</html>
