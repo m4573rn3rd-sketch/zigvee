@@ -62,6 +62,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
+- **[All]** AutoLoop now shows the model real function bodies when it writes tests, rejects a new helper whose name already exists anywhere in the app, and no longer teaches a wrong rule about `MemoryStore` topics.
 - **[Linux]** Simplified an AutoLoop expression that the x86_64 CI compiler could not check in time, which had been failing every build since JEPA task ranking was added.
 - **[macOS]** The Mac app builds again: `WebSuiteAPI.swift` had reused the llama framework's IDs in the Xcode project, so Xcode skipped it.
 - **[Linux]** Failing tests are now listed on the GitHub Actions run page.

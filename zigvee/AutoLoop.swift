@@ -117,7 +117,7 @@ enum AutoLoop {
         "`URLSession.shared.data(for:)` returns a plain `URLResponse` — read the status with `(resp as? HTTPURLResponse)?.statusCode`.",
         "NEVER invent types: Zigvee has no `CLIError`, `CLIOptionsParser` or `Database`. `CLIOptions.parse` throws `NSError`; new code that must throw should use `NSError(domain:code:userInfo:)`.",
         "Tuples and `Any` are not `Equatable` — compare each tuple element in its own `XCTAssertEqual`, and use `XCTAssertNil` for nil checks.",
-        "`MemoryStore` treats an empty topic as MEMORY.md and accepts hyphenated topics; only a blank entry throws `.emptyEntry`. `MemoryFileInfo` has `name`, `topic`, `url`, `bytes`, `modifiedDate`.",
+        "In `MemoryStore`, an empty topic is stored in the file `MEMORY.md`, but `MemoryFileInfo.topic` reports it as `memory`. Hyphenated topics are valid; `..`, `/` and `\\` throw `.invalidTopic`; only a blank entry throws `.emptyEntry`. `MemoryFileInfo` has `name`, `topic`, `url`, `bytes`, `modifiedDate`.",
         "`LocalRAG.chunkText` never uses chunks smaller than 120 characters, whatever `maxChars` is; do not guess exact chunk counts.",
         "Write nested types with their parent, e.g. `BuiltInWebServer.ParsedHTTPRequest`, not `ParsedHTTPRequest`."
     ]
@@ -127,6 +127,7 @@ enum AutoLoop {
         rule.contains("SwiftDriver") || rule.contains("SwiftCompile normal") || rule.contains("drop or rename `REPLACE`")
             || rule.contains("isValidMIMEType") || rule.hasPrefix("Check exact behavior for `")
             || rule.contains("declared in scope when editing snippets")
+            || rule.contains("treats an empty topic as MEMORY.md and accepts")
     }
 
     static let forbiddenPatterns: [String] = [
@@ -1434,7 +1435,8 @@ enum AutoLoop {
     static func applyAppendExtension(
         fileURL: URL,
         typeName: String,
-        swiftCode: String
+        swiftCode: String,
+        projectFunctions: [String: [String]] = [:]
     ) -> (ok: Bool, info: String) {
         guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
             return (false, "Target file not found: \(fileURL.path)")
@@ -1453,7 +1455,10 @@ enum AutoLoop {
         }
         let fnName = fnMatch[1]
         if content.contains("func \(fnName)(") || content.contains("func \(fnName)<") {
-            return (false, "Method `\(fnName)` already exists in \(fileURL.lastPathComponent)")
+            return (false, "Method `\(fnName)` already exists in \(fileURL.lastPathComponent). Write a helper that does something different, under a new name")
+        }
+        if let other = projectFunctions[fnName]?.first {
+            return (false, "A function named `\(fnName)` already exists in \(other). Write a helper that does something different, under a new name")
         }
         let block: String
         let firstNonComment = cleanedLines.first(where: {
@@ -1959,6 +1964,68 @@ enum AutoLoop {
         return Set(re.matches(in: source, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: 1)) }).sorted()
     }
 
+    /// Picks a run of complete, non-private functions from a source file, with their bodies, for a test prompt.
+    /// `rotation` moves the starting point so later cycles cover different functions.
+    static func functionExcerpts(in source: String, rotation: Int, maxCharacters: Int = 3400) -> String {
+        let lines = source.components(separatedBy: .newlines)
+        let funcPattern = #"^    (?:(?:static|mutating|@\w+)\s+)*(?:func\s+\w|init[?(])"#
+        let typePattern = #"^(?:(?:public|internal|final|private|fileprivate|indirect)\s+)*(?:enum|struct|class|actor|extension)\s+[A-Z]"#
+        var owner = ""
+        var found: [(owner: String, text: String)] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if line.range(of: typePattern, options: .regularExpression) != nil {
+                owner = line.contains("private ") ? "" : line.components(separatedBy: "{")[0].trimmingCharacters(in: .whitespaces)
+            }
+            guard !owner.isEmpty, line.range(of: funcPattern, options: .regularExpression) != nil else {
+                i += 1
+                continue
+            }
+            // This repository indents members by 4 spaces, so the body ends at the next `    }`.
+            var end = i
+            if !line.hasSuffix("}") {
+                end = i + 1
+                while end < lines.count && lines[end] != "    }" && lines[end] != "}" { end += 1 }
+            }
+            if end < lines.count && lines[end] != "}" {
+                let text = lines[i...end].joined(separator: "\n")
+                if text.count <= maxCharacters / 2 { found.append((owner, text)) }
+            }
+            i = end + 1
+        }
+        guard !found.isEmpty else { return "" }
+        // A stride of 5 spreads consecutive visits across the file.
+        let start = (max(0, rotation) * 5) % found.count
+        var out: [String] = []
+        var used = 0
+        var lastOwner = ""
+        for k in 0..<found.count {
+            let item = found[(start + k) % found.count]
+            let cost = item.text.count + (item.owner == lastOwner ? 1 : item.owner.count + 12)
+            if used + cost > maxCharacters { break }
+            if item.owner != lastOwner {
+                out.append("// Inside \(item.owner)")
+                lastOwner = item.owner
+            }
+            out.append(item.text)
+            used += cost
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// Function name → files that define it, across the whole app, so helpers are not duplicated between types.
+    static func projectFunctionIndex(repoRoot: URL) -> [String: [String]] {
+        let folder = repoRoot.appendingPathComponent("zigvee")
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".swift") }.sorted()
+        var index: [String: [String]] = [:]
+        for file in files {
+            guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8) else { continue }
+            for name in functionNames(in: text) { index[name, default: []].append(file) }
+        }
+        return index
+    }
+
     private static func discoverAutonomousFeatureTask(
         repoRoot: URL,
         cycle: Int,
@@ -2006,6 +2073,7 @@ enum AutoLoop {
 
                 IMPORTANT:
                 - A `static func` cannot use instance members without an instance passed in as a parameter.
+                - The name must also be new to the whole project: general helpers such as `formatByteCount`, `sanitizeString` or `isoNow` already exist elsewhere.
                 - Do not throw custom error types; use `NSError(domain:code:userInfo:)` if you must throw.
                 - Write a `static func` inside `extension \(typeName) { ... }` (100% self-contained using only Foundation/Swift stdlib types — do NOT call any undefined helper functions or access private properties!).
                 - Must compile cleanly on macOS, Linux ARM64/x86_64, and Windows (avoid macOS-only APIs like `DateComponentsFormatter` or `AppKit`).
@@ -2030,8 +2098,10 @@ enum AutoLoop {
             let relPath = autonomousTargetFiles[(cycle + offset + 3) % count]
             let fullURL = repoRoot.appendingPathComponent(relPath)
             guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
-            let scopedSigs = memberSignatures(in: text)
-            guard !scopedSigs.isEmpty else { continue }
+            // Bodies matter more than a long signature list: a test can only assert what the code really does.
+            let excerpts = functionExcerpts(in: text, rotation: cycle)
+            let scopedSigs = memberSignatures(in: text, limit: 40, maxCharacters: 1800)
+            guard !scopedSigs.isEmpty, !excerpts.isEmpty else { continue }
             let extraHint = relPath.hasSuffix("CLIOptions.swift")
                 ? "\nValid CLI flags in CLIOptions.parse (ALWAYS pass \"zigvee\" as argv[0], NEVER invent flags):\n--model, --models-dir, --ctx-size, --temp, --max-tokens, --no-tools, --yes, --no-think, --list-models, --serve-mcp, --mcp-port, --serve-web, --web-port, --inspect-model, --optimize-model, --quantize, --prune, --benchmark-model, --benchmark-history, --rag-index, --rag-search, --db-stats, --json, --autoloop, --overnight, --forever, --hours, --max-iterations, --autoloop-branch, --autoloop-report\n"
                 : ""
@@ -2049,16 +2119,22 @@ enum AutoLoop {
                 requireXcode: false,
                 skipIfContains: "func \(fnName)(",
                 prompt: """
-                Write ONE brand-new Swift XCTest method named `func \(fnName)() throws` for `LocalAILoopTests` that tests real edge cases (empty inputs, invalid inputs, boundary values, Unicode, or error handling) of APIs in `\(relPath)` so bugs are caught before they happen.
+                Write ONE brand-new Swift XCTest method named `func \(fnName)() throws` for `LocalAILoopTests` that tests real edge cases (empty inputs, invalid inputs, boundary values, Unicode, or error handling) of the functions below from `\(relPath)` so bugs are caught before they happen.
 
-                Available types & methods in `\(relPath)` (call static methods on the exact enclosing type shown!):
+                Source code to test (test one or two of these functions):
+                ```swift
+                \(excerpts)
+                ```
+
+                Other available types & methods in `\(relPath)` (call static methods on the exact enclosing type shown!):
                 \(scopedSigs.joined(separator: "\n"))
                 \(extraHint)
                 Rules:
-                - Use ONLY verified types, parameter labels, and CLI flags from the list above.
+                - Use ONLY types, parameter labels, and CLI flags shown above.
+                - Work out every expected value by reading the source code above. Never guess what a function returns.
                 - If you need temporary files or SQLite DBs, ALWAYS use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` + `createDirectory` + `defer { try? FileManager.default.removeItem(at: tmp) }`.
                 - Test must be 100% deterministic and pass twice in a row.
-                - Keep it under 40 lines, and only assert behavior you can be sure of from the signatures.
+                - Keep it under 40 lines, and unwrap optionals with `try XCTUnwrap(...)` before comparing them.
 
                 Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
                 """
@@ -2886,7 +2962,10 @@ enum AutoLoop {
                         lastCandidate = code
                         let targetURL = repoRoot.appendingPathComponent(task.file)
                         let typeName = task.extensionTypeName ?? primaryTypeName(in: (try? String(contentsOf: targetURL, encoding: .utf8)) ?? "", filename: task.file) ?? "Zigvee"
-                        applyResult = applyAppendExtension(fileURL: targetURL, typeName: typeName, swiftCode: code)
+                        applyResult = applyAppendExtension(
+                            fileURL: targetURL, typeName: typeName, swiftCode: code,
+                            projectFunctions: projectFunctionIndex(repoRoot: repoRoot)
+                        )
                     } else {
                         guard let sr = extractSearchReplace(rawOut) else {
                             detailMsg = "Could not extract <<<SEARCH/===REPLACE/>>>END block"
