@@ -1629,7 +1629,9 @@ final class LinuxCoreTests: XCTestCase {
             host: "127.0.0.1",
             port: 0,
             rootDirectory: tmp,
-            databasePath: dbURL
+            databasePath: dbURL,
+            apiSeedUser: "zigvee",
+            apiSeedPassword: "seeded-test-password"
         ))
         try server.start()
         defer { server.stop() }
@@ -1823,10 +1825,20 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual(pubDl.status, 200)
         XCTAssertEqual(String(data: pubDl.data, encoding: .utf8), "Hello Zigvee Drive!")
 
-        // 8. Fail2Ban Security Dashboard (admin-only)
+        // 8. Fail2Ban Security Dashboard (admin-only) + verify seeded role='admin' user ("zigvee") has full admin access
         let f2b = try suiteReq("GET", "/api/security/fail2ban", cookie: adminCookie)
         XCTAssertEqual(f2b.status, 200)
         XCTAssertEqual(jsonObj(f2b.data)["ok"] as? Bool, true)
         XCTAssertNotNil(jsonObj(f2b.data)["summary"])
+
+        let loginSeeded = try suiteReq("POST", "/api/login", body: Data("{\"username\":\"zigvee\",\"password\":\"seeded-test-password\"}".utf8))
+        XCTAssertEqual(loginSeeded.status, 200)
+        XCTAssertEqual(jsonObj(loginSeeded.data)["redirect"] as? String, "/users/sysadmin.html")
+        let seededCookie = try XCTUnwrap(extractCookie(loginSeeded.headers))
+        let meSeeded = try suiteReq("GET", "/api/me", cookie: seededCookie)
+        XCTAssertEqual(meSeeded.status, 200)
+        XCTAssertEqual(jsonObj(meSeeded.data)["is_admin"] as? Bool, true)
+        let f2bSeeded = try suiteReq("GET", "/api/security/fail2ban", cookie: seededCookie)
+        XCTAssertEqual(f2bSeeded.status, 200)
     }
 }
