@@ -2743,10 +2743,16 @@ enum AutoLoop {
             }
             // Curated tasks similar to past successes go first; requests stay ahead of them, ties keep their order.
             if runtime.jepaEnabled, let firstCurated = cycleQueue.firstIndex(where: { $0.mode == "Curated" }) {
-                let ranked = cycleQueue[firstCurated...].enumerated()
-                    .map { (offset: $0.offset, item: $0.element, score: runtime.jepa.expectedReward(state: $0.element.task.title, tag: "autoloop") ?? 0) }
-                    .sorted { $0.score != $1.score ? $0.score > $1.score : $0.offset < $1.offset }
-                cycleQueue.replaceSubrange(firstCurated..., with: ranked.map(\.item))
+                // Plain typed steps: chained closures here were too slow to type-check on the Linux CI server.
+                let curated = Array(cycleQueue[firstCurated...])
+                let scores: [Double] = curated.map { entry in
+                    Double(runtime.jepa.expectedReward(state: entry.task.title, tag: "autoloop") ?? 0)
+                }
+                let order: [Int] = curated.indices.sorted { (a: Int, b: Int) -> Bool in
+                    if scores[a] != scores[b] { return scores[a] > scores[b] }
+                    return a < b
+                }
+                cycleQueue.replaceSubrange(firstCurated..., with: order.map { (i: Int) in curated[i] })
             }
             if let warnTask = discoverCompilerWarningTask(repoRoot: repoRoot, retiredIDs: retiredIDs) {
                 cycleQueue.append(("Bug & Warning Fixer", warnTask))
