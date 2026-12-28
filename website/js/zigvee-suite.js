@@ -1,4 +1,32 @@
+(function applySavedZigveeTheme() {
+  try {
+    const saved = localStorage.getItem("zigvee-theme");
+    if (saved === "light" || saved === "dark") {
+      document.documentElement.setAttribute("data-theme", saved);
+    }
+  } catch (_) {}
+})();
+
+function initZigveeThemeToggle() {
+  const root = document.documentElement;
+  const btns = document.querySelectorAll("[data-theme-toggle]");
+  const refresh = () => {
+    const isLight = root.getAttribute("data-theme") === "light";
+    btns.forEach((b) => { b.textContent = isLight ? "Dark Mode" : "Light Mode"; });
+  };
+  refresh();
+  btns.forEach((b) => {
+    b.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("zigvee-theme", next); } catch (_) {}
+      refresh();
+    });
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  initZigveeThemeToggle();
   initNavbar();
   initNavClock();
   initLogoutButtons();
