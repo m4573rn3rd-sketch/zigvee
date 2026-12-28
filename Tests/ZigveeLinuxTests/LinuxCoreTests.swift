@@ -1509,6 +1509,12 @@ final class LinuxCoreTests: XCTestCase {
 
         // 5. Mark reverted -> Retry sets back to requested -> Delete removes it
         try db.updateAutoLoopFeatureStatus(id: featID, status: "reverted", rationale: "test")
+        let (notProposed, _) = try await httpJSON("POST", "/api/v1/autoloop/features/reject", body: ["id": featID])
+        XCTAssertEqual(notProposed, 409)
+        try db.updateAutoLoopFeatureStatus(id: featID, status: "proposed")
+        let (rejected, rejectedBody) = try await httpJSON("POST", "/api/v1/autoloop/features/reject", body: ["id": featID])
+        XCTAssertEqual(rejected, 200)
+        XCTAssertEqual(rejectedBody["status"] as? String, "rejected")
         let (cr, jr) = try await httpJSON("POST", "/api/v1/autoloop/features/retry", body: ["id": featID])
         XCTAssertEqual(cr, 200)
         XCTAssertEqual(jr["status"] as? String, "requested")

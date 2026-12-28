@@ -932,6 +932,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
         case ("POST", "/api/v1/autoloop/features/retry"):
             handleAutoLoopFeatureRetry(fd: fd, body: req.body)
 
+        case ("POST", "/api/v1/autoloop/features/reject"):
+            handleAutoLoopFeatureReject(fd: fd, body: req.body)
+
         case ("POST", "/api/v1/autoloop/features/delete"):
             handleAutoLoopFeatureDelete(fd: fd, body: req.body)
 
@@ -1408,7 +1411,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "status": ["type": "string", "description": "Optional status filter: requested, in_progress, committed, proposed, reverted."]
+                        "status": ["type": "string", "description": "Optional status filter: requested, in_progress, committed, proposed, reverted, rejected."]
                     ],
                     "required": []
                 ]
@@ -3927,7 +3930,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     "get": ["summary": "List AutoLoop feature requests, built/committed features, and build counts from zigvee.db"],
                     "post": ["summary": "Post a new feature request into zigvee.db for AutoLoop to build next"]
                 ],
-                "/api/v1/autoloop/features/retry": ["post": ["summary": "Re-queue a feature back to status=requested"]],
+                "/api/v1/autoloop/features/retry": ["post": ["summary": "Approve a proposed idea, or re-queue a reverted feature (status=requested)"]],
+                "/api/v1/autoloop/features/reject": ["post": ["summary": "Reject a proposed idea so AutoLoop neither builds nor repeats it"]],
                 "/api/v1/autoloop/features/delete": ["post": ["summary": "Delete a feature entry from autoloop_features"]],
                 "/api/v1/models": ["get": ["summary": "List available chat and image generation models"]],
                 "/api/v1/tools": ["get": ["summary": "List MCP tools and JSON schemas"]],
@@ -4222,8 +4226,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
                   <button type="button" class="feat-filter-btn primary" data-filter="all">All</button>
                   <button type="button" class="feat-filter-btn" data-filter="committed">✅ Built / Committed</button>
                   <button type="button" class="feat-filter-btn" data-filter="requested">⏳ Requested</button>
-                  <button type="button" class="feat-filter-btn" data-filter="proposed">💡 Proposed</button>
+                  <button type="button" class="feat-filter-btn" data-filter="proposed">💡 Waiting for approval</button>
                   <button type="button" class="feat-filter-btn" data-filter="reverted">↩️ Reverted</button>
+                  <button type="button" class="feat-filter-btn" data-filter="rejected">🚫 Rejected</button>
                 </div>
                 <button type="button" id="feat-refresh-btn">Refresh Tracker</button>
               </div>
@@ -5057,7 +5062,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 builtPill.style.color = "var(--ok)";
               }
               if (reqPill) {
-                reqPill.textContent = `${(counts.requested || 0) + (counts.in_progress || 0)} queued`;
+                reqPill.textContent = `${(counts.requested || 0) + (counts.in_progress || 0)} queued · ${counts.proposed || 0} to approve`;
                 reqPill.style.color = ((counts.requested || 0) + (counts.in_progress || 0)) > 0 ? "var(--accent)" : "var(--muted)";
               }
               const tbody = document.getElementById("feat-tracker-body");
@@ -5093,7 +5098,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 const td7 = document.createElement("td");
                 if (st === "reverted" || st === "proposed") {
                   const rBtn = document.createElement("button");
-                  rBtn.type = "button"; rBtn.textContent = "↻ Queue"; rBtn.style.padding = "0.2rem 0.5rem"; rBtn.style.marginRight = "0.3rem";
+                  rBtn.type = "button"; rBtn.textContent = st === "proposed" ? "✓ Approve" : "↻ Queue"; rBtn.style.padding = "0.2rem 0.5rem"; rBtn.style.marginRight = "0.3rem";
                   rBtn.onclick = async () => {
                     await fetch("/api/v1/autoloop/features/retry", {
                       method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
@@ -5102,6 +5107,18 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     pollAutoLoopTracker();
                   };
                   td7.appendChild(rBtn);
+                }
+                if (st === "proposed") {
+                  const nBtn = document.createElement("button");
+                  nBtn.type = "button"; nBtn.textContent = "🚫 Reject"; nBtn.style.padding = "0.2rem 0.5rem"; nBtn.style.marginRight = "0.3rem";
+                  nBtn.onclick = async () => {
+                    await fetch("/api/v1/autoloop/features/reject", {
+                      method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
+                      body: JSON.stringify({ id: f.id })
+                    });
+                    pollAutoLoopTracker();
+                  };
+                  td7.appendChild(nBtn);
                 }
                 const dBtn = document.createElement("button");
                 dBtn.type = "button"; dBtn.textContent = "✕"; dBtn.style.padding = "0.2rem 0.45rem";
@@ -5573,6 +5590,26 @@ final class BuiltInMCPServer: @unchecked Sendable {
         do {
             try db.updateAutoLoopFeatureStatus(id: id, status: "requested", commitSHA: "", rationale: "Re-queued by user for AutoLoop")
             sendJSON(fd: fd, object: ["ok": true, "id": id, "status": "requested"])
+        } catch {
+            sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["error": ["message": error.localizedDescription]])
+        }
+    }
+
+    /// Keeps the rejected idea on record so AutoLoop does not suggest it again.
+    private func handleAutoLoopFeatureReject(fd: Int32, body: Data) {
+        guard let db = database,
+              let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let id = (obj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: ["error": ["message": "Field 'id' is required."]])
+            return
+        }
+        guard db.listAutoLoopFeatures(limit: 1000, status: "proposed").contains(where: { ($0["id"] as? String) == id }) else {
+            sendJSON(fd: fd, status: 409, statusText: "Conflict", object: ["error": ["message": "Only ideas waiting for approval can be rejected."]])
+            return
+        }
+        do {
+            try db.updateAutoLoopFeatureStatus(id: id, status: "rejected", rationale: "Rejected by user")
+            sendJSON(fd: fd, object: ["ok": true, "id": id, "status": "rejected"])
         } catch {
             sendJSON(fd: fd, status: 500, statusText: "Internal Server Error", object: ["error": ["message": error.localizedDescription]])
         }
