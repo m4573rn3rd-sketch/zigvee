@@ -1479,7 +1479,7 @@ final class BuiltInMailServer: @unchecked Sendable {
     }
 
     private func imapCapabilityString(stream: MailSocketStream) -> String {
-        "IMAP4rev1 LITERAL+ UIDPLUS ID NAMESPACE AUTH=PLAIN" + ((!stream.isTLS && currentTLSContext() != nil) ? " STARTTLS" : "")
+        "IMAP4rev1 LITERAL+ UIDPLUS MOVE ID NAMESPACE AUTH=PLAIN" + ((!stream.isTLS && currentTLSContext() != nil) ? " STARTTLS" : "")
     }
 
     private func handleIMAPSession(stream: MailSocketStream) {
@@ -1705,7 +1705,7 @@ final class BuiltInMailServer: @unchecked Sendable {
                     isUID: true, userId: user.id, folder: folder, deletedUIDs: &deletedUIDs
                 )
 
-            case "FETCH", "SEARCH", "STORE", "COPY":
+            case "FETCH", "SEARCH", "STORE", "COPY", "MOVE":
                 guard let user = authedUser, let folder = selectedFolder else {
                     stream.write("\(tag) NO Select a mailbox first\r\n"); continue
                 }
@@ -1904,6 +1904,38 @@ final class BuiltInMailServer: @unchecked Sendable {
             } else {
                 stream.write("\(tag) OK COPY completed\r\n")
             }
+
+        case "MOVE":
+            let mParts = args.split(separator: " ", maxSplits: 1).map(String.init)
+            guard mParts.count >= 2 else { stream.write("\(tag) BAD MOVE syntax\r\n"); return }
+            let rawDest = parseIMAPTokens(mParts[1]).first ?? "INBOX"
+            let destFolder = mapIMAPFolder(rawDest)
+            ensureCustomMailboxIfNeeded(userId: userId, rawName: rawDest, mappedFolder: destFolder)
+            let targets = selectSequence(rows: rows, spec: mParts[0], isUID: isUID)
+            if destFolder == folder {
+                stream.write("\(tag) OK MOVE completed\r\n")
+                return
+            }
+            var srcUIDs: [String] = []
+            var dstUIDs: [String] = []
+            var movedItems: [(Int, Int64)] = []
+            for (seqNum, row) in targets {
+                if let newId = copyEmail(emailId: row.id, userId: userId, destFolder: destFolder) {
+                    srcUIDs.append("\(row.id)")
+                    dstUIDs.append("\(newId)")
+                    movedItems.append((seqNum, row.id))
+                }
+            }
+            if !movedItems.isEmpty {
+                let movedUIDSet = Set(movedItems.map { $0.1 })
+                expungeDeleted(userId: userId, folder: folder, uids: movedUIDSet)
+                stream.write("* OK [COPYUID 1 \(srcUIDs.joined(separator: ",")) \(dstUIDs.joined(separator: ","))] Moved\r\n")
+                for (seqNum, uid) in movedItems.reversed() {
+                    deletedUIDs.remove(uid)
+                    stream.write("* \(seqNum) EXPUNGE\r\n")
+                }
+            }
+            stream.write("\(tag) OK MOVE completed\r\n")
 
         default:
             stream.write("\(tag) BAD Unsupported command \(cmd)\r\n")
@@ -2150,22 +2182,17 @@ final class BuiltInMailServer: @unchecked Sendable {
 
     private func expungeDeleted(userId: Int64, folder: String, uids: Set<Int64>) {
         guard !uids.isEmpty else { return }
-        let permanentDelete = (folder == "trash" || folder == "notes" || folder.hasPrefix("notes/"))
         dbLock.lock()
         defer { dbLock.unlock() }
         guard let db else { return }
         for uid in uids {
             var stmt: OpaquePointer?
-            if permanentDelete {
-                if sqlite3_prepare_v2(db, "DELETE FROM emails WHERE id = ? AND user_id = ?", -1, &stmt, nil) == SQLITE_OK, let stmt {
-                    sqlite3_bind_int64(stmt, 1, uid); sqlite3_bind_int64(stmt, 2, userId)
-                    _ = sqlite3_step(stmt); sqlite3_finalize(stmt)
-                }
-            } else {
-                if sqlite3_prepare_v2(db, "UPDATE emails SET prev_folder = folder, folder = 'trash', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?", -1, &stmt, nil) == SQLITE_OK, let stmt {
-                    sqlite3_bind_int64(stmt, 1, uid); sqlite3_bind_int64(stmt, 2, userId)
-                    _ = sqlite3_step(stmt); sqlite3_finalize(stmt)
-                }
+            if sqlite3_prepare_v2(db, "DELETE FROM emails WHERE id = ? AND user_id = ? AND folder = ?", -1, &stmt, nil) == SQLITE_OK, let stmt {
+                sqlite3_bind_int64(stmt, 1, uid)
+                sqlite3_bind_int64(stmt, 2, userId)
+                sqlite3_bind_text(stmt, 3, folder, -1, Self.transient)
+                _ = sqlite3_step(stmt)
+                sqlite3_finalize(stmt)
             }
         }
     }

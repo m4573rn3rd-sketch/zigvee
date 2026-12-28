@@ -2168,6 +2168,8 @@ async function initWebmail() {
   const viewerEl = document.getElementById("mail-viewer");
   const folderTitleEl = document.getElementById("folder-title");
   const folderBtns = document.querySelectorAll(".folder-btn");
+  const customFoldersListEl = document.getElementById("custom-folders-list");
+  const newMailFolderBtn = document.getElementById("new-mail-folder-btn");
   const refreshBtn = document.getElementById("mail-refresh");
   const emptyTrashBtn = document.getElementById("empty-trash-btn");
   const searchForm = document.getElementById("mail-search-form");
@@ -2225,6 +2227,111 @@ async function initWebmail() {
   let activeDraftId = null;
   let pendingFiles = [];
   let savedDraftAttachments = [];
+  let customFolders = [];
+
+  const getFolderLabel = (folderKey) => {
+    if (FOLDER_LABELS[folderKey]) return FOLDER_LABELS[folderKey];
+    const found = customFolders.find((f) => f.key === folderKey);
+    return found ? found.name : folderKey;
+  };
+
+  const renderCustomFolders = (folders) => {
+    if (Array.isArray(folders)) customFolders = folders;
+    if (!customFoldersListEl || isPopout) return;
+    customFoldersListEl.replaceChildren();
+    customFolders.forEach((f) => {
+      const row = document.createElement("div");
+      row.className = "custom-folder-row";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "folder-btn";
+      btn.dataset.folder = f.key;
+      if (currentFolder === f.key) btn.classList.add("is-active");
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "custom-folder-name";
+      nameSpan.textContent = f.name;
+      nameSpan.title = f.name;
+
+      const badge = document.createElement("span");
+      badge.className = f.unread > 0 ? "badge" : "badge badge-muted";
+      badge.textContent = String(f.unread > 0 ? f.unread : f.total || 0);
+      badge.hidden = (f.total || 0) <= 0;
+
+      btn.append(nameSpan, badge);
+      btn.addEventListener("click", () => {
+        selectedId = null;
+        shellEl.classList.remove("is-reading");
+        showViewer();
+        renderViewerEmpty("Select a message to read.");
+        loadFolder(f.key);
+      });
+
+      const actWrap = document.createElement("div");
+      actWrap.className = "custom-folder-actions";
+
+      const renBtn = document.createElement("button");
+      renBtn.type = "button";
+      renBtn.className = "folder-icon-btn";
+      renBtn.title = `Rename ${f.name}`;
+      renBtn.setAttribute("aria-label", `Rename ${f.name}`);
+      renBtn.textContent = "\u270e";
+      renBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const nextName = window.prompt("Rename folder:", f.name);
+        if (!nextName || !nextName.trim() || nextName.trim() === f.name) return;
+        const r = await fetch(`/api/emails/folders/${f.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ name: nextName.trim() }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          const wasActive = currentFolder === f.key;
+          renderCustomFolders(d.folders || []);
+          notifySync();
+          if (wasActive && d.folder && d.folder.key) {
+            await loadFolder(d.folder.key);
+          }
+        } else {
+          const err = await r.json().catch(() => ({}));
+          window.alert(err.error || "Could not rename folder.");
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "folder-icon-btn";
+      delBtn.title = `Delete ${f.name}`;
+      delBtn.setAttribute("aria-label", `Delete ${f.name}`);
+      delBtn.textContent = "\u00d7";
+      delBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!window.confirm(`Delete folder "${f.name}"? Messages inside will be moved to Trash.`)) return;
+        const r = await fetch(`/api/emails/folders/${f.id}`, {
+          method: "DELETE",
+          credentials: "same-origin",
+        });
+        if (r.ok) {
+          const d = await r.json();
+          renderCustomFolders(d.folders || []);
+          updateBadges(d.counts);
+          notifySync();
+          if (currentFolder === f.key) {
+            selectedId = null;
+            renderViewerEmpty("Folder deleted.");
+            await loadFolder("inbox");
+          }
+        }
+      });
+
+      actWrap.append(renBtn, delBtn);
+      row.append(btn, actWrap);
+      customFoldersListEl.appendChild(row);
+    });
+  };
 
   if (isPopout && composePopoutBtn) {
     composePopoutBtn.hidden = true;
@@ -2729,6 +2836,52 @@ async function initWebmail() {
         actions.appendChild(restoreBtn);
       }
 
+      const moveSelect = document.createElement("select");
+      moveSelect.className = "mail-move-select";
+      moveSelect.setAttribute("aria-label", "Move message to folder");
+      const defaultOpt = document.createElement("option");
+      defaultOpt.value = "";
+      defaultOpt.textContent = "Move to\u2026";
+      moveSelect.appendChild(defaultOpt);
+      const moveTargets = [
+        { key: "inbox", name: "Inbox" },
+        { key: "sent", name: "Sent" },
+        { key: "drafts", name: "Drafts" },
+        { key: "trash", name: "Trash" },
+        ...customFolders.map((f) => ({ key: f.key, name: f.name })),
+      ];
+      moveTargets.forEach((t) => {
+        if (t.key === m.folder) return;
+        const opt = document.createElement("option");
+        opt.value = t.key;
+        opt.textContent = t.name;
+        moveSelect.appendChild(opt);
+      });
+      moveSelect.addEventListener("change", async () => {
+        const dest = moveSelect.value;
+        if (!dest) return;
+        const r = await fetch(`/api/emails/${m.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ folder: dest }),
+        });
+        if (r.ok) {
+          selectedId = null;
+          notifySync();
+          if (isPopout) {
+            window.close();
+          } else {
+            shellEl.classList.remove("is-reading");
+            renderViewerEmpty(`Moved to ${getFolderLabel(dest)}.`);
+            await loadFolder(currentFolder);
+          }
+        } else {
+          moveSelect.value = "";
+        }
+      });
+      actions.appendChild(moveSelect);
+
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "nav-btn nav-btn-danger";
@@ -2848,9 +3001,9 @@ async function initWebmail() {
   const loadFolder = async (folder, silent = false) => {
     if (isPopout) return;
     currentFolder = folder;
-    folderTitleEl.textContent = FOLDER_LABELS[folder] || "Inbox";
+    folderTitleEl.textContent = getFolderLabel(folder);
     emptyTrashBtn.hidden = folder !== "trash";
-    folderBtns.forEach((b) => {
+    document.querySelectorAll(".folder-btn").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.folder === folder);
     });
 
@@ -2871,6 +3024,8 @@ async function initWebmail() {
         return;
       }
       const data = await res.json();
+      if (Array.isArray(data.folders)) renderCustomFolders(data.folders);
+      folderTitleEl.textContent = getFolderLabel(folder);
       updateBadges(data.counts);
 
       listEl.replaceChildren();
@@ -2879,7 +3034,7 @@ async function initWebmail() {
         empty.className = "mail-empty";
         empty.textContent = currentQuery
           ? `No messages matching "${currentQuery}".`
-          : `No messages in ${FOLDER_LABELS[folder] || folder}.`;
+          : `No messages in ${getFolderLabel(folder)}.`;
         listEl.appendChild(empty);
         return;
       }
@@ -2987,6 +3142,34 @@ async function initWebmail() {
       loadFolder(btn.dataset.folder);
     });
   });
+
+  if (newMailFolderBtn) {
+    newMailFolderBtn.addEventListener("click", async () => {
+      const name = window.prompt("New folder name (e.g. Receipts or Work/2026):");
+      if (!name || !name.trim()) return;
+      const r = await fetch("/api/emails/folders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        renderCustomFolders(d.folders || []);
+        notifySync();
+        if (d.folder && d.folder.key) {
+          selectedId = null;
+          shellEl.classList.remove("is-reading");
+          showViewer();
+          renderViewerEmpty("Select a message to read.");
+          await loadFolder(d.folder.key);
+        }
+      } else {
+        const err = await r.json().catch(() => ({}));
+        window.alert(err.error || "Could not create folder.");
+      }
+    });
+  }
 
   refreshBtn.addEventListener("click", () => loadFolder(currentFolder));
 

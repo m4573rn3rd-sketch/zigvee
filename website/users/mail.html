@@ -6,8 +6,8 @@
   <title>zigvee.com — Webmail</title>
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="alternate icon" type="image/x-icon" href="/img/favicon.ico?v=2">
-  <link rel="stylesheet" href="/css/zigvee-suite.css?v=15">
-  <script src="/js/zigvee-suite.js?v=16" defer></script>
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=16">
+  <script src="/js/zigvee-suite.js?v=17" defer></script>
 </head>
 <body data-page="webmail">
   <header class="navbar">
@@ -72,6 +72,14 @@
           <span>Trash</span>
           <span id="badge-trash" class="badge badge-muted" hidden>0</span>
         </button>
+      </div>
+
+      <div class="mail-custom-folders-section">
+        <div class="mail-custom-folders-header">
+          <span class="mail-custom-folders-title">Folders</span>
+          <button id="new-mail-folder-btn" class="mail-folder-add-btn" type="button" title="Create new folder">+ New</button>
+        </div>
+        <div id="custom-folders-list" class="mail-folders"></div>
       </div>
 
       <div class="mail-account-box">
