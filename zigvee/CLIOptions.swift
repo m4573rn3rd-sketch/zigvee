@@ -74,6 +74,16 @@ struct CLIOptions: Equatable {
     var webDBPath: URL? = nil
     var apiUser: String? = nil
     var apiPassword: String? = nil
+    var serveMail: Bool = false
+    var mailDomain: String? = nil
+    var smtpPort: UInt16 = 25
+    var submissionPort: UInt16 = 587
+    var imapsPort: UInt16 = 993
+    var imapPort: UInt16 = 0
+    var mailTLSCert: String? = nil
+    var mailTLSKey: String? = nil
+    var dkimKey: String? = nil
+    var dkimSelector: String = "mail"
     var fail2banEvent: Bool = false
     var fail2banImportPath: String? = nil
     var fail2banBackfillGeoIP: Bool = false
@@ -297,6 +307,34 @@ struct CLIOptions: Equatable {
                 opts.apiUser = try requireValue(arg)
             case "--api-password":
                 opts.apiPassword = try requireValue(arg)
+            case "--serve-mail":
+                opts.serveMail = true
+            case "--mail-domain":
+                opts.mailDomain = try requireValue(arg)
+            case "--smtp-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else { throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --smtp-port: \(val)"]) }
+                opts.smtpPort = p
+            case "--submission-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else { throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --submission-port: \(val)"]) }
+                opts.submissionPort = p
+            case "--imaps-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else { throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --imaps-port: \(val)"]) }
+                opts.imapsPort = p
+            case "--imap-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else { throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --imap-port: \(val)"]) }
+                opts.imapPort = p
+            case "--mail-tls-cert":
+                opts.mailTLSCert = expandPath(try requireValue(arg)).path
+            case "--mail-tls-key":
+                opts.mailTLSKey = expandPath(try requireValue(arg)).path
+            case "--dkim-key":
+                opts.dkimKey = expandPath(try requireValue(arg)).path
+            case "--dkim-selector":
+                opts.dkimSelector = try requireValue(arg)
             case "--fail2ban-event":
                 opts.fail2banEvent = true
             case "--fail2ban-import":
@@ -460,6 +498,16 @@ struct CLIOptions: Equatable {
           --web-db <path>           SQLite database file for /api/* REST endpoints (or ZIGVEE_WEB_DB)
           --api-user <user>         Seed/update API username in SQLite (or ZIGVEE_API_USER)
           --api-password <pass>     Seed/update API password in SQLite (or ZIGVEE_API_PASSWORD)
+          --serve-mail              Run built-in 100% Swift Mail Server (SMTP 25, Submission 587, IMAPS 993) backed by zigvee.db
+          --mail-domain <domain>    Primary mail domain (default: zigvee.com or ZIGVEE_MAIL_DOMAIN)
+          --smtp-port <port>        Inbound SMTP port (default: 25; 0 disables)
+          --submission-port <port>  Authenticated Submission port (default: 587; 0 disables)
+          --imaps-port <port>       Implicit TLS IMAP4rev1 port (default: 993; 0 disables)
+          --imap-port <port>        Plain/STARTTLS IMAP4rev1 port (default: 0; set 143 to enable)
+          --mail-tls-cert <pem>     TLS certificate chain PEM for STARTTLS/IMAPS (or ZIGVEE_MAIL_TLS_CERT)
+          --mail-tls-key <pem>      TLS private key PEM for STARTTLS/IMAPS (or ZIGVEE_MAIL_TLS_KEY)
+          --dkim-key <pem>          RSA private key PEM for DKIM signing (or ZIGVEE_DKIM_KEY)
+          --dkim-selector <sel>     DKIM DNS selector (default: mail or ZIGVEE_DKIM_SELECTOR)
           --fail2ban-event          Record a Fail2Ban ban/unban event + GeoIP into zigvee.db (--jail, --action, --ip)
           --fail2ban-import <log>   Import Fail2Ban log events into zigvee.db (use '-' for stdin)
           --fail2ban-backfill-geoip Resolve missing GeoIP locations in zigvee.db fail2ban_events

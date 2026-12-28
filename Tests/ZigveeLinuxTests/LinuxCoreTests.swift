@@ -1880,4 +1880,202 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual(f2bSummary["total_unbans"] as? Int, 1)
         XCTAssertEqual(f2bSummary["active_bans"] as? Int, 1)
     }
+
+    func testBuiltInSwiftMailServerSMTPSubmissionIMAPMIMEAndDKIM() throws {
+        // 1. CLI option parsing for --serve-mail
+        let mailOpts = try CLIOptions.parse([
+            "zigvee", "--serve-mail", "--mail-domain", "zigvee.com",
+            "--smtp-port", "2525", "--submission-port", "2587", "--imaps-port", "0", "--imap-port", "2143"
+        ])
+        XCTAssertTrue(mailOpts.serveMail)
+        XCTAssertEqual(mailOpts.mailDomain, "zigvee.com")
+        XCTAssertEqual(mailOpts.smtpPort, 2525)
+        XCTAssertEqual(mailOpts.submissionPort, 2587)
+        XCTAssertEqual(mailOpts.imapPort, 2143)
+
+        // 2. Pure-Swift MIME builder + parser + RFC 2047 + DKIM canonicalizer
+        let sampleAtt = ParsedEmailAttachment(filename: "report.txt", contentType: "text/plain", data: Data("Swift Mail OK".utf8))
+        let builtMIME = ZigveeMIME.buildRFC5322(
+            from: "sender@example.org",
+            to: "zigvee@zigvee.com",
+            subject: "Hello from Zigvee Swift Mail",
+            messageId: "<test-1@zigvee.com>",
+            bodyText: "Plain body text.",
+            bodyHTML: "<p>HTML <b>body</b></p>",
+            attachments: [sampleAtt]
+        )
+        let parsedMIME = ZigveeMIME.parse(rawData: builtMIME)
+        XCTAssertEqual(parsedMIME.subject, "Hello from Zigvee Swift Mail")
+        XCTAssertTrue(parsedMIME.bodyText.contains("Plain body text."))
+        XCTAssertTrue(parsedMIME.bodyHTML.contains("<b>body</b>"))
+        XCTAssertEqual(parsedMIME.attachments.count, 1)
+        XCTAssertEqual(parsedMIME.attachments.first?.filename, "report.txt")
+        XCTAssertEqual(String(data: parsedMIME.attachments.first?.data ?? Data(), encoding: .utf8), "Swift Mail OK")
+        XCTAssertEqual(ZigveeMIME.decodeRFC2047("=?UTF-8?B?SGVsbG8gWmlndmVl?="), "Hello Zigvee")
+        XCTAssertEqual(ZigveeDKIM.canonicalizeBodyRelaxed("hello   world  \r\n\r\n"), "hello world\r\n")
+
+        // 3. Spin up BuiltInMailServer on localhost ephemeral-ish free ports backed by temp SQLite DB
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-mail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("mail.db")
+        let store = try SQLiteStore(databaseURL: dbURL)
+        try store.upsertUser(username: "zigvee", password: "mail-test-pass-123", role: "admin")
+        store.close()
+
+        // Pick 3 free ports via temporary bound sockets or high range
+        func freePort() -> UInt16 {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = 0
+            _ = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    #if canImport(Darwin)
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif os(Windows)
+                    zvBind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
+                }
+            }
+            var bound = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &bound) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+            }
+            return UInt16(bigEndian: bound.sin_port)
+        }
+
+        let smtpPort = freePort()
+        let subPort = freePort()
+        let imapPort = freePort()
+
+        let mailServer = BuiltInMailServer(config: BuiltInMailServerConfig(
+            host: "127.0.0.1",
+            mailDomain: "zigvee.com",
+            databaseURL: dbURL,
+            smtpPort: smtpPort,
+            submissionPort: subPort,
+            imapsPort: 0,
+            imapPort: imapPort
+        ))
+        try mailServer.start()
+        defer { mailServer.stop() }
+
+        func connectLocal(port: UInt16) throws -> (Int32, MailSocketStream) {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = port.bigEndian
+            let rc = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard rc == 0 else { close(fd); throw NSError(domain: "MailTest", code: 1) }
+            var tv = timeval(tv_sec: 10, tv_usec: 0)
+            _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            return (fd, MailSocketStream(fd: fd))
+        }
+
+        // 4. Inbound SMTP delivery + open-relay rejection
+        do {
+            let (fd, s) = try connectLocal(port: smtpPort)
+            defer { close(fd) }
+            XCTAssertTrue(s.readLine()?.hasPrefix("220 ") == true)
+            s.write("EHLO remote.example\r\n")
+            while let l = s.readLine() { if l.hasPrefix("250 ") { break } }
+            s.write("MAIL FROM:<alice@external.example>\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("250 ") == true)
+            // Unauthenticated external relay MUST be denied (554)
+            s.write("RCPT TO:<victim@other.example>\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("554 ") == true)
+            // Local @zigvee.com recipient accepted
+            s.write("RCPT TO:<zigvee@zigvee.com>\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("250 ") == true)
+            s.write("DATA\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("354 ") == true)
+            s.writeData(builtMIME)
+            s.write("\r\n.\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("250 ") == true)
+            s.write("QUIT\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("221 ") == true)
+        }
+
+        // 5. Authenticated SMTP Submission (AUTH PLAIN -> local delivery + Sent copy)
+        do {
+            let (fd, s) = try connectLocal(port: subPort)
+            defer { close(fd) }
+            XCTAssertTrue(s.readLine()?.hasPrefix("220 ") == true)
+            s.write("EHLO client.local\r\n")
+            while let l = s.readLine() { if l.hasPrefix("250 ") { break } }
+            let authPayload = Data("\0zigvee@zigvee.com\0mail-test-pass-123".utf8).base64EncodedString()
+            s.write("AUTH PLAIN \(authPayload)\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("235 ") == true)
+            s.write("MAIL FROM:<zigvee@zigvee.com>\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("250 ") == true)
+            s.write("RCPT TO:<zigvee@zigvee.com>\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("250 ") == true)
+            s.write("DATA\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("354 ") == true)
+            s.write("From: zigvee@zigvee.com\r\nTo: zigvee@zigvee.com\r\nSubject: Submission Self-Test\r\n\r\nSent via Swift Submission!\r\n.\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("250 ") == true)
+            s.write("QUIT\r\n")
+            _ = s.readLine()
+        }
+
+        // 6. IMAP4rev1 login, LIST, SELECT INBOX, FETCH BODY[], STORE +FLAGS (\Seen \Flagged), LOGOUT
+        do {
+            let (fd, s) = try connectLocal(port: imapPort)
+            defer { close(fd) }
+            XCTAssertTrue(s.readLine()?.hasPrefix("* OK ") == true)
+
+            func imapCmd(_ tag: String, _ cmd: String) -> [String] {
+                s.write("\(tag) \(cmd)\r\n")
+                var lines: [String] = []
+                while let l = s.readLine() {
+                    lines.append(l)
+                    if l.hasPrefix("\(tag) ") { break }
+                }
+                return lines
+            }
+
+            let loginRes = imapCmd("A1", "LOGIN \"zigvee@zigvee.com\" \"mail-test-pass-123\"")
+            XCTAssertTrue(loginRes.last?.hasPrefix("A1 OK ") == true)
+
+            let listRes = imapCmd("A2", "LIST \"\" \"*\"")
+            XCTAssertTrue(listRes.contains(where: { $0.contains("\"INBOX\"") }))
+            XCTAssertTrue(listRes.contains(where: { $0.contains("\"Sent\"") }))
+
+            let selRes = imapCmd("A3", "SELECT INBOX")
+            XCTAssertTrue(selRes.contains(where: { $0.contains("* 2 EXISTS") }))
+
+            let fetchRes = imapCmd("A4", "FETCH 1 (UID FLAGS BODY[])")
+            let joinedFetch = fetchRes.joined(separator: "\n")
+            XCTAssertTrue(joinedFetch.contains("Hello from Zigvee Swift Mail"))
+            XCTAssertTrue(joinedFetch.contains("report.txt"))
+
+            let storeRes = imapCmd("A5", "STORE 1 +FLAGS (\\Seen \\Flagged)")
+            XCTAssertTrue(storeRes.last?.hasPrefix("A5 OK ") == true)
+
+            let sentRes = imapCmd("A6", "SELECT Sent")
+            XCTAssertTrue(sentRes.contains(where: { $0.contains("* 1 EXISTS") }))
+
+            let byeRes = imapCmd("A7", "LOGOUT")
+            XCTAssertTrue(byeRes.last?.hasPrefix("A7 OK ") == true)
+        }
+    }
 }
