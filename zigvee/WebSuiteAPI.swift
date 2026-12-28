@@ -85,7 +85,8 @@ final class WebSuiteAPI: @unchecked Sendable {
     struct SessionUser {
         let userId: Int64
         let username: String
-        var isAdmin: Bool { username.lowercased() == "sysadmin" }
+        let role: String
+        var isAdmin: Bool { role.lowercased() == "admin" || username.lowercased() == "sysadmin" }
     }
 
     struct MultipartFile {
@@ -723,7 +724,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             return
         }
 
-        guard let row = queryRow("SELECT id, username, password_hash, status FROM users WHERE username = ? COLLATE NOCASE", [.text(username)]),
+        guard let row = queryRow("SELECT id, username, password_hash, role, status FROM users WHERE username = ? COLLATE NOCASE", [.text(username)]),
               ZigveeCrypto.verifyPassword(password, storedHash: row.string("password_hash")) else {
             sendErr(fd: fd, server: server, status: 401, reason: "Unauthorized", message: "Invalid username or password.")
             return
@@ -741,9 +742,10 @@ final class WebSuiteAPI: @unchecked Sendable {
 
         let uid = row.int64("id")
         let uname = row.string("username")
+        let isAdmin = row.string("role").lowercased() == "admin" || uname.lowercased() == "sysadmin"
         let token = createSession(userId: uid, username: uname)
         touchUserOnline(userId: uid)
-        let target = (uname.lowercased() == "sysadmin") ? "/users/sysadmin.html" : "/users/home.html"
+        let target = isAdmin ? "/users/sysadmin.html" : "/users/home.html"
         sendOK(fd: fd, server: server, status: 200, reason: "OK", payload: [
             "ok": true,
             "username": uname,
@@ -832,7 +834,7 @@ final class WebSuiteAPI: @unchecked Sendable {
     private func apiAdminListUsers(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer) {
         guard requireAdmin(req, fd: fd, server: server) != nil else { return }
         let rows = queryRows("""
-            SELECT id, username, status, created_at
+            SELECT id, username, role, status, created_at
             FROM users
             ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, id DESC
             """)
@@ -842,12 +844,13 @@ final class WebSuiteAPI: @unchecked Sendable {
             let st = r.string("status", default: "approved")
             counts[st] = (counts[st] ?? 0) + 1
             let uname = r.string("username")
+            let isAdmin = r.string("role").lowercased() == "admin" || uname.lowercased() == "sysadmin"
             users.append([
                 "id": r.int64("id"),
                 "username": uname,
                 "email": "\(uname)@\(mailDomain)",
                 "status": st,
-                "is_admin": uname.lowercased() == "sysadmin",
+                "is_admin": isAdmin,
                 "created_at": r.string("created_at")
             ])
         }
@@ -855,19 +858,20 @@ final class WebSuiteAPI: @unchecked Sendable {
     }
 
     private func apiAdminDecideUser(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer, targetId: Int64, decision: String) {
-        guard requireAdmin(req, fd: fd, server: server) != nil else { return }
+        guard let sess = requireAdmin(req, fd: fd, server: server) else { return }
         let dec = decision.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard dec == "approve" || dec == "deny" else {
             sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "Invalid action.")
             return
         }
-        guard let row = queryRow("SELECT id, username, status FROM users WHERE id = ?", [.int(targetId)]) else {
+        guard let row = queryRow("SELECT id, username, role, status FROM users WHERE id = ?", [.int(targetId)]) else {
             sendErr(fd: fd, server: server, status: 404, reason: "Not Found", message: "User not found.")
             return
         }
         let uname = row.string("username")
-        guard uname.lowercased() != "sysadmin" else {
-            sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "Cannot modify sysadmin status.")
+        let targetIsAdmin = row.string("role").lowercased() == "admin" || uname.lowercased() == "sysadmin"
+        guard !targetIsAdmin && targetId != sess.userId else {
+            sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "Cannot modify admin status.")
             return
         }
         let newStatus = (dec == "approve") ? "approved" : "denied"
@@ -878,13 +882,15 @@ final class WebSuiteAPI: @unchecked Sendable {
     }
 
     private func apiAdminDeleteUser(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer, targetId: Int64) {
-        guard requireAdmin(req, fd: fd, server: server) != nil else { return }
-        guard let row = queryRow("SELECT id, username FROM users WHERE id = ?", [.int(targetId)]) else {
+        guard let sess = requireAdmin(req, fd: fd, server: server) else { return }
+        guard let row = queryRow("SELECT id, username, role FROM users WHERE id = ?", [.int(targetId)]) else {
             sendErr(fd: fd, server: server, status: 404, reason: "Not Found", message: "User not found.")
             return
         }
-        guard row.string("username").lowercased() != "sysadmin" else {
-            sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "Cannot delete sysadmin.")
+        let uname = row.string("username")
+        let targetIsAdmin = row.string("role").lowercased() == "admin" || uname.lowercased() == "sysadmin"
+        guard !targetIsAdmin && targetId != sess.userId else {
+            sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "Cannot delete an admin account.")
             return
         }
         let attRows = queryRows("SELECT a.stored_name FROM attachments a JOIN emails e ON e.id = a.email_id WHERE e.user_id = ?", [.int(targetId)])
@@ -3150,7 +3156,7 @@ final class WebSuiteAPI: @unchecked Sendable {
     private func lookupSession(token: String) -> SessionUser? {
         let now = Date().timeIntervalSince1970
         guard let row = queryRow("""
-            SELECT s.user_id, u.username, u.status, s.expires_at
+            SELECT s.user_id, u.username, u.role, u.status, s.expires_at
             FROM suite_sessions s JOIN users u ON u.id = s.user_id
             WHERE s.token = ? LIMIT 1
             """, [.text(token)]) else { return nil }
@@ -3158,7 +3164,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             _ = try? runSQL("DELETE FROM suite_sessions WHERE token = ?", [.text(token)])
             return nil
         }
-        return SessionUser(userId: row.int64("user_id"), username: row.string("username"))
+        return SessionUser(userId: row.int64("user_id"), username: row.string("username"), role: row.string("role", default: "user"))
     }
 
     private func currentSession(_ req: BuiltInWebServer.ParsedHTTPRequest) -> SessionUser? {
