@@ -299,4 +299,52 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertFalse(AutoLoop.applyAppendTest(testsURL: file, swiftCode: "func testA() {\n    for i in 0..<2 {\n}").ok)
         XCTAssertTrue(AutoLoop.applyAppendTest(testsURL: file, swiftCode: "func testA() {\n}").ok)
     }
+
+    func testAutoLoopShowsFunctionBodiesAndRejectsProjectDuplicates() throws {
+        let code = """
+        enum Maths {
+            static func double(_ x: Int) -> Int {
+                if x == 0 {
+                    return 0
+                }
+                return x * 2
+            }
+            private static func secret() -> Int {
+                42
+            }
+            static func one() -> Int { 1 }
+        }
+        private enum Hidden {
+            static func nope() -> Int { 0 }
+        }
+        """
+        let shown = AutoLoop.functionExcerpts(in: code, rotation: 0)
+        XCTAssertTrue(shown.hasPrefix("// Inside enum Maths\n    static func double(_ x: Int) -> Int {"))
+        XCTAssertTrue(shown.contains("return x * 2\n    }\n    static func one() -> Int { 1 }"))
+        XCTAssertFalse(shown.contains("secret"))
+        XCTAssertFalse(shown.contains("nope"))
+        XCTAssertTrue(AutoLoop.functionExcerpts(in: code, rotation: 1).hasPrefix("// Inside enum Maths\n    static func one()"))
+        XCTAssertLessThanOrEqual(AutoLoop.functionExcerpts(in: code, rotation: 0, maxCharacters: 90).count, 90)
+
+        let app = tmp.appendingPathComponent("zigvee")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try code.write(to: app.appendingPathComponent("Maths.swift"), atomically: true, encoding: .utf8)
+        let target = app.appendingPathComponent("Other.swift")
+        try "enum Other {\n}\n".write(to: target, atomically: true, encoding: .utf8)
+        let index = AutoLoop.projectFunctionIndex(repoRoot: tmp)
+        XCTAssertEqual(index["double"], ["Maths.swift"])
+        let duplicate = AutoLoop.applyAppendExtension(fileURL: target, typeName: "Other", swiftCode: "static func double() -> Int { 2 }", projectFunctions: index)
+        XCTAssertFalse(duplicate.ok)
+        XCTAssertTrue(duplicate.info.contains("Maths.swift"))
+        XCTAssertTrue(AutoLoop.applyAppendExtension(fileURL: target, typeName: "Other", swiftCode: "static func triple() -> Int { 3 }", projectFunctions: index).ok)
+    }
+
+    func testMemoryLessonMatchesRealBehavior() throws {
+        let store = MemoryStore(directory: tmp.appendingPathComponent("notes"))
+        XCTAssertEqual(try store.appendEntry(topic: "", entry: "hello").lastPathComponent, "MEMORY.md")
+        XCTAssertEqual(store.listFiles().map(\.topic), ["memory"])
+        XCTAssertNoThrow(try store.appendEntry(topic: "a-b", entry: "hello"))
+        for bad in ["..", "a/b", "a\\b"] { XCTAssertThrowsError(try store.appendEntry(topic: bad, entry: "hello")) }
+        XCTAssertTrue(AutoLoop.seedLessons.contains { $0.contains("reports it as `memory`") })
+    }
 }
