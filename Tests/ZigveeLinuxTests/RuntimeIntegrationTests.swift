@@ -457,4 +457,40 @@ final class RuntimeIntegrationTests: XCTestCase {
         DispatchQueue.concurrentPerform(iterations: 200) { i in box.value = [i: i] }
         XCTAssertEqual(box.value.count, 1)
     }
+
+    func testAutoLoopTurnsItsOwnIdeasIntoWork() throws {
+        let long = String(repeating: "        print(\"row\")\n", count: 8)
+        let source = "enum List {\n    static func show() {\n\(long)    }\n    static func wipe() {\n\(long)        db.delete()\n    }\n    static func tiny() {\n    }\n}\n"
+        XCTAssertEqual(AutoLoop.ideaFunctions(in: source, used: [], rotation: 0).map(\.name), ["show"], "risky and trivial functions are skipped")
+        XCTAssertTrue(AutoLoop.ideaFunctions(in: source, used: ["show"], rotation: 0).isEmpty)
+
+        let reply = "**TITLE:** Show row numbers\nFUNCTION: `List.show()`\nCHANGE: Print the number before each row, for example \"1. row\".\nWHY: Easier to read."
+        let idea = try XCTUnwrap(AutoLoop.parseIdea(reply, functions: ["show"], tried: []))
+        XCTAssertEqual(idea.title, "Show row numbers")
+        XCTAssertEqual(idea.function, "show")
+        XCTAssertEqual(idea.why, "Easier to read.")
+        XCTAssertNil(AutoLoop.parseIdea(reply, functions: ["other"], tried: []))
+        XCTAssertNil(AutoLoop.parseIdea(reply, functions: ["show"], tried: ["Idea: show row numbers"]))
+        XCTAssertNil(AutoLoop.parseIdea("TITLE: Tidy up\nFUNCTION: show\nCHANGE: Refactor the loop into a helper function", functions: ["show"], tried: []))
+        XCTAssertNil(AutoLoop.parseIdea("TITLE: Real-time Collaboration", functions: ["show"], tried: []))
+
+        // Nothing runs before approval.
+        let repo = try makeRepo(["List.swift": source])
+        try AutoLoop.proposeIdea(idea, id: "idea_x", file: "zigvee/List.swift", database: db)
+        XCTAssertEqual(AutoLoop.ideasAwaitingApproval(database: db), 1)
+        XCTAssertTrue(AutoLoop.discoverUserRequestedFeatureTasks(repoRoot: repo, database: db, retiredIDs: []).isEmpty)
+        try db.updateAutoLoopFeatureStatus(id: "idea_x", status: "requested")
+        let row = try XCTUnwrap(db.listAutoLoopFeatures(limit: 5, status: "requested").first)
+        let step = AutoLoop.PlanStep(stored: (row["description"] as? String) ?? "")
+        XCTAssertEqual(step.function, "show")
+        try AutoLoop.storePlan([step], requestID: "idea_x", title: "Idea: Show row numbers", category: "feature", file: "zigvee/List.swift", database: db)
+        XCTAssertEqual(AutoLoop.discoverUserRequestedFeatureTasks(repoRoot: repo, database: db, retiredIDs: []).map(\.mode), [.replaceSnippet])
+
+        // Every listed file must exist and offer something to study.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for file in AutoLoop.ideaFiles {
+            let text = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertFalse(AutoLoop.ideaFunctions(in: text, used: [], rotation: 1).isEmpty, file)
+        }
+    }
 }

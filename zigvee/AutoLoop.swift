@@ -2526,47 +2526,31 @@ enum AutoLoop {
             return (true, "clean")
         }
 
+        /// Lets the model study real code and think of one improvement. It waits as "proposed" until the user approves it.
         func runBrainstormRound(_ roundNum: Int) async {
-            TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Autonomous Feature Brainstorm Round #\(roundNum) -> zigvee.db ===\n"))
-            let existing = db.listAutoLoopFeatures(limit: 30)
-            let existingList = existing.map { "- [\(( $0["status"] as? String ) ?? "")] \(( $0["title"] as? String ) ?? "")" }.joined(separator: "\n")
-            let prompt = """
-            You are advising Brandon on new practical features for Zigvee (a 100% Swift cross-platform AI app for macOS, Windows, Linux ARM64/x86_64, CLI, MCP Server, Picture/Video/Music Studios, unified SQLite `zigvee.db`, Model Optimizer, and FTS5 Local RAG).
-
-            Already tracked/built features (DO NOT repeat these):
-            \(existingList.isEmpty ? "(none yet)" : existingList)
-
-            Propose 3 concrete, practical NEW features or developer polish improvements for Zigvee in Swift.
-            Format EACH feature on its own line using EXACT pipe-separated fields:
-            IDEA | <short title> | <feature|polish|test|docs> | <primary target file like zigvee/Zigvee.swift> | <1-sentence concrete spec> | <1-sentence user benefit>
-
-            Output ONLY the 3 lines starting with `IDEA |`.
-            """
-            guard let raw = try? await generateSwift(prompt: prompt, maxTokens: 700, logHandle: logHandle) else {
+            TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Thinking of an improvement (#\(roundNum)) ===\n"))
+            // A second file gets a chance if the first reply is unusable.
+            for offset in 0..<2 {
+                let file = ideaFiles[(roundNum * 2 + offset) % ideaFiles.count]
+                guard let source = try? String(contentsOf: repoRoot.appendingPathComponent(file), encoding: .utf8) else { continue }
+                let past = db.listAutoLoopFeatures(limit: 1000)
+                let used = Set(past.compactMap { row -> String? in
+                    (row["targetFile"] as? String) == file ? PlanStep(stored: (row["description"] as? String) ?? "").function : nil
+                })
+                let choices = ideaFunctions(in: source, used: used, rotation: roundNum)
+                guard !choices.isEmpty else { continue }
+                let titles = past.compactMap { $0["title"] as? String }.filter { $0.hasPrefix("Idea: ") && !$0.contains(" — step ") }
+                publishLiveState(running: true, mode: "Brainstorm", taskTitle: "Thinking of an improvement", targetFile: file, attempt: 1, stage: "Studying \(choices.count) function(s)")
+                guard let raw = try? await generateSwift(prompt: ideaPrompt(file: file, functions: choices, tried: titles), maxTokens: 300, temperature: 0.6, logHandle: logHandle) else { return }
+                guard let idea = parseIdea(raw, functions: Set(choices.map(\.name)), tried: titles) else {
+                    TerminalIO.writeOut("[\(timestamp())] No usable idea for \(file)\n")
+                    continue
+                }
+                let slug = idea.title.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression)
+                let id = "idea_\(slug.prefix(40))"
+                do { try proposeIdea(idea, id: id, file: file, database: db) } catch { return }
+                TerminalIO.writeOut("[\(timestamp())] 💡 Waiting for approval: \(idea.title) [\(file), \(idea.function)]\n")
                 return
-            }
-            for line in stripANSI(raw).components(separatedBy: .newlines) {
-                let s = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard s.uppercased().hasPrefix("IDEA |") else { continue }
-                let parts = s.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
-                guard parts.count >= 5 else { continue }
-                let title = parts[1]
-                let cat = ["feature", "polish", "test", "docs"].contains(parts[2].lowercased()) ? parts[2].lowercased() : "feature"
-                let target = parts[3]
-                let desc = parts[4]
-                let rationale = parts.count > 5 ? parts[5] : ""
-                let slug = title.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-                guard !slug.isEmpty else { continue }
-                try? db.upsertAutoLoopFeature(
-                    id: "idea_\(slug.prefix(40))",
-                    title: title,
-                    category: cat,
-                    status: "proposed",
-                    targetFile: target,
-                    description: desc,
-                    rationale: rationale
-                )
-                TerminalIO.writeOut("[\(timestamp())] 💡 Saved idea to zigvee.db (`autoloop_features`): \(title) [\(target)]\n")
             }
         }
 
@@ -2698,6 +2682,12 @@ enum AutoLoop {
                 let file = resolvedRequestFile(row, repoRoot: repoRoot)
                 let source = (try? String(contentsOf: repoRoot.appendingPathComponent(file), encoding: .utf8)) ?? ""
                 let changeable = Set(changeableFunctions(in: source).keys)
+                // An approved idea already names its function, so it needs no plan.
+                let ready = PlanStep(stored: desc)
+                if let name = ready.function, changeable.contains(name) {
+                    try? storePlan([ready], requestID: id, title: title, category: (row["category"] as? String) ?? "feature", file: file, database: db)
+                    continue
+                }
                 publishLiveState(running: true, mode: "Planning", taskTitle: title, targetFile: file, attempt: 1, stage: "Splitting the request into small steps")
                 let reply = try? await generateSwift(
                     prompt: planPrompt(title: title, description: desc, file: file, source: source), maxTokens: 400, logHandle: logHandle
@@ -3135,9 +3125,8 @@ enum AutoLoop {
 
             if hasRequests { continue }
 
-            // Ideas wait for someone to pick them, so do not pile up more.
-            let waitingIdeas = db.listAutoLoopFeatures(limit: 10, status: "proposed").count
-            if options.autoloopOvernight && waitingIdeas < 10 && Date() < deadline && (isForever || brainstormRound < 4) {
+            // Ideas wait for the user's approval; stop thinking of more while enough are waiting.
+            if options.autoloopOvernight && ideasAwaitingApproval(database: db) < maxWaitingIdeas && Date() < deadline && (isForever || brainstormRound < 4) {
                 brainstormRound += 1
                 await waitWhilePaused(mode: "Brainstorm", taskTitle: "Brainstorm Round #\(brainstormRound)", targetFile: "zigvee.db", taskID: nil, startedAt: isoFmt.string(from: Date()))
                 await runBrainstormRound(brainstormRound)
@@ -3155,11 +3144,6 @@ enum AutoLoop {
 
         if runtime.jepaEnabled, let learned = try? runtime.jepa.learnFromEpisodes() {
             TerminalIO.writeOut("[\(timestamp())] \(ZigveeRuntime.learnText(learned))\n")
-        }
-
-        if options.autoloopOvernight && Date() < deadline && brainstormRound < 3 {
-            brainstormRound += 1
-            await runBrainstormRound(brainstormRound)
         }
 
         #if os(macOS)
@@ -3679,7 +3663,8 @@ extension AutoLoop {
                 recipe = """
 
                 How to fix "mutation of captured var": the project has `LockedValue`, a thread-safe box.
-                Change `var x = start` to `let x = LockedValue(start)`, then use `x.value` everywhere `x` was read or written,
+                Change `var x = start` to `let x = LockedValue(start)`.
+                If it has a type, change `var x: T = start` to `let x = LockedValue<T>(start)`: the start value goes in the parentheses, never the type. Then use `x.value` everywhere `x` was read or written,
                 for example `x.value = data`, `x.value.status = 200` and `return x.value`. Change nothing else.
                 """
             }
@@ -3986,5 +3971,90 @@ extension AutoLoop {
             It must work on macOS, Linux and Windows. Throw `NSError(domain:code:userInfo:)` if you must throw.
             """
         )
+    }
+
+    // MARK: The loop's own ideas
+
+    /// Files whose behavior users see. Sign-in, mail, web access and command-running code is left out on purpose:
+    /// an unattended small model should not redesign those.
+    static let ideaFiles = [
+        "zigvee/TerminalUI.swift", "zigvee/LocalRAG.swift", "zigvee/ModelOptimizer.swift", "zigvee/MemoryStore.swift",
+        "zigvee/Zigvee.swift", "zigvee/MusicModels.swift", "zigvee/CLIOptions.swift", "zigvee/ZigveeDatabase.swift"
+    ]
+
+    struct Idea: Equatable {
+        let title: String
+        let function: String
+        let change: String
+        let why: String
+    }
+
+    /// A few whole functions to study, skipping ones already improved and any that handle secrets, deletion or processes.
+    static func ideaFunctions(in source: String, used: Set<String>, rotation: Int, maxCharacters: Int = 4200) -> [(name: String, code: String)] {
+        let risky = #"(?i)password|secret|api_?key|token|authoriz|delete|drop table|removeItem|Process\(\)|exit\("#
+        let all = changeableFunctions(in: source)
+            .filter { !used.contains($0.key) && $0.value.count >= 160 && $0.value.range(of: risky, options: .regularExpression) == nil }
+            .sorted { $0.key < $1.key }
+        guard !all.isEmpty else { return [] }
+        var picked: [(name: String, code: String)] = []
+        var size = 0
+        for k in 0..<all.count {
+            let item = all[(max(0, rotation) * 3 + k) % all.count]
+            if size + item.value.count > maxCharacters { continue }
+            picked.append((item.key, item.value))
+            size += item.value.count
+            if picked.count == 5 { break }
+        }
+        return picked
+    }
+
+    static func ideaPrompt(file: String, functions: [(name: String, code: String)], tried: [String]) -> String {
+        let done = tried.prefix(12).map { "- \($0)" }.joined(separator: "\n")
+        return """
+        Zigvee is a local AI app: chat, document search, memory notes, model tools and music, on macOS, Linux and Windows.
+        Study this code from `\(file)` and think of ONE small improvement that a user would notice, made by changing ONE of these functions.
+        Good: clearer output, a missing case handled, a more useful result, a wrong or confusing result fixed.
+        Bad: comments, renaming, refactoring, logging, or anything needing new files or libraries.
+        \(done.isEmpty ? "" : "\nAlready tried, choose something else:\n\(done)\n")
+        ```swift
+        \(functions.map(\.code).joined(separator: "\n\n"))
+        ```
+
+        Answer with exactly these four lines:
+        TITLE: short name of the improvement
+        FUNCTION: the one function to change (\(functions.map(\.name).joined(separator: ", ")))
+        CHANGE: exactly what the function should do differently, with an example
+        WHY: what the user gains
+        """
+    }
+
+    static let maxWaitingIdeas = 10
+
+    static func ideasAwaitingApproval(database: ZigveeDatabase) -> Int {
+        database.listAutoLoopFeatures(limit: 1000, status: "proposed").filter { (($0["title"] as? String) ?? "").hasPrefix("Idea: ") }.count
+    }
+
+    /// Saves an idea without queuing it. Only the user's approval turns "proposed" into "requested".
+    static func proposeIdea(_ idea: Idea, id: String, file: String, database: ZigveeDatabase) throws {
+        try database.upsertAutoLoopFeature(
+            id: id, title: "Idea: \(idea.title)", category: "feature", status: "proposed", targetFile: file,
+            description: PlanStep(function: idea.function, work: "\(idea.change) Why: \(idea.why)").stored, rationale: idea.why
+        )
+    }
+
+    /// nil if the reply is incomplete, names an unknown function, repeats an idea, or changes nothing a user would see.
+    static func parseIdea(_ reply: String, functions: Set<String>, tried: [String]) -> Idea? {
+        func field(_ name: String) -> String? {
+            firstRegexMatch("(?m)^[\\s*#-]*\(name)[*]*:[*\\s]*(.+)$", in: stripANSI(reply))?[1]
+                .replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let title = field("TITLE"), let change = field("CHANGE"), let raw = field("FUNCTION"),
+              let function = firstRegexMatch(#"(?:\w+\.)?(\w+)"#, in: raw)?[1], functions.contains(function),
+              title.count >= 5, change.count >= 20 else { return nil }
+        let short = String(title.prefix(80))
+        if tried.contains(where: { $0.lowercased() == "idea: \(short)".lowercased() }) { return nil }
+        let pointless = #"(?i)\b(rename|refactor|comments?|documentation|logging)\b"#
+        if "\(title) \(change)".range(of: pointless, options: .regularExpression) != nil { return nil }
+        return Idea(title: short, function: function, change: String(change.prefix(400)), why: String((field("WHY") ?? "").prefix(200)))
     }
 }
