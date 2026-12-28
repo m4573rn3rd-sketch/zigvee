@@ -1542,5 +1542,60 @@ final class LinuxCoreTests: XCTestCase {
             preserveSearch: false
         )
         XCTAssertFalse(brokenRes.ok)
+
+        // 7. Round-2 telemetry fixes: repeated <<<SEARCH header recovery, preserve_search auto-helper recovery,
+        //    primaryTypeName + applyAppendExtension, unclosed ```swift fence recovery & Linux compiler error extraction
+        let repeatedSearchOut = "<<<SEARCH\n<<<SEARCH\n    func bye() -> String { \"bye\" }\n===REPLACE\n    func bye() -> String { \"goodbye\" }\n>>>END"
+        let repeatedParsed = try XCTUnwrap(AutoLoop.extractSearchReplace(repeatedSearchOut))
+        XCTAssertFalse(repeatedParsed.search.contains("<<<SEARCH"))
+        XCTAssertTrue(repeatedParsed.replace.contains("goodbye"))
+
+        // Auto-preserve recovery when model outputs ONLY the new helper inside ===REPLACE
+        let autoPreserveRes = AutoLoop.applySearchReplace(
+            fileURL: targetSwift,
+            search: "    func bye() -> String { \"bye\" }\n}",
+            replace: "    func wave() -> String { \"wave\" }",
+            preserveSearch: true
+        )
+        XCTAssertTrue(autoPreserveRes.ok, "Expected auto-preserve recovery for standalone helper: \(autoPreserveRes.info)")
+        let afterAutoPreserve = try String(contentsOf: targetSwift, encoding: .utf8)
+        XCTAssertTrue(afterAutoPreserve.contains("func bye()"))
+        XCTAssertTrue(afterAutoPreserve.contains("func wave()"))
+
+        // primaryTypeName + applyAppendExtension (both bare static func and duplicate rejection)
+        let extType = AutoLoop.primaryTypeName(in: afterAutoPreserve, filename: "zigvee/Zigvee.swift")
+        XCTAssertEqual(extType, "Demo")
+        let extRes = AutoLoop.applyAppendExtension(
+            fileURL: targetSwift,
+            typeName: "Demo",
+            swiftCode: "static func pingHelper() -> String { \"pong\" }"
+        )
+        XCTAssertTrue(extRes.ok, "Expected applyAppendExtension to succeed: \(extRes.info)")
+        let afterExt = try String(contentsOf: targetSwift, encoding: .utf8)
+        XCTAssertTrue(afterExt.contains("extension Demo {"))
+        XCTAssertTrue(afterExt.contains("static func pingHelper()"))
+        let dupExt = AutoLoop.applyAppendExtension(
+            fileURL: targetSwift,
+            typeName: "Demo",
+            swiftCode: "static func pingHelper() -> String { \"pong\" }"
+        )
+        XCTAssertFalse(dupExt.ok, "Expected duplicate method in extension to be rejected")
+
+        // Unclosed ```swift fence recovery at EOF
+        let unclosedSwift = "```swift\nstatic func ok() -> Int { 42 }"
+        XCTAssertEqual(AutoLoop.extractSwiftBlock(unclosedSwift), "static func ok() -> Int { 42 }")
+
+        // Compiler error extractor strips huge Swift 6.1 driver flag lines while preserving concrete error + caret
+        let noisyLog = [
+            String(repeating: "-Xcc -enable-experimental-feature DebugDescriptionMacro -external-plugin-path /opt/swift ", count: 10),
+            "swift runtime: unable to protect path to swift-backtrace at 0x7fff0000; disabling backtracing.",
+            "/tmp/LocalAILoopTests.swift:483:27: error: value of type 'URL' has no member 'write'",
+            "483 |     try url.write(to: url)",
+            "    |             `- error: value of type 'URL' has no member 'write'"
+        ].joined(separator: "\n")
+        let extractedErr = AutoLoop.extractCompilerErrors(noisyLog)
+        XCTAssertTrue(extractedErr.contains("value of type 'URL' has no member 'write'"))
+        XCTAssertFalse(extractedErr.contains("-enable-experimental-feature"))
+        XCTAssertFalse(extractedErr.contains("swift-backtrace"))
     }
 }
