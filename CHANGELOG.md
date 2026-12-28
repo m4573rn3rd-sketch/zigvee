@@ -11,6 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** Merged 7 reviewed autonomous AutoLoop contributions from Azure (`autoloop/azure-x86_64`) and Raspberry Pi (`autoloop/pi-arm64`): `testLocalAI_SQLiteStorePasswordHashing()` (`Tests/ZigveeLinuxTests/LocalAILoopTests.swift`) plus pure-Swift helper extensions `ModelBenchmarker.calculateAverage(_:)`, `ZigveeDatabase.validateAPIKey(provider:apiKey:)`, `BuiltInWebServer.sanitizeURLPath(_:)`, `MemoryStore.sanitizeTopic(_:)`, `QwenChatFormatter.sanitizeInput(_:)`, and `SQLiteStore.sanitizeSQL(_:)`.
 - **[All]** Added an **AutoLoop Workspace Config, User Feature Request Queue & Build Tracker** (`zigvee/AutoLoop.swift`, `zigvee/MCPServer.swift`, `zigvee/ZigveeDatabase.swift`):
   - Configure the target codebase directory from the MCP Web Console (`GET/POST /api/v1/autoloop/config` → `zigvee.db` `autoloop/workspace_dir`), dynamically picked up by `zigvee --autoloop` on startup and between cycles.
   - Post new feature requests directly into `zigvee.db` (`POST /api/v1/autoloop/features` or MCP tool `autoloop_post_feature`), prioritized first by `AutoLoop` ahead of curated/autonomous tasks, with Retry (`POST /api/v1/autoloop/features/retry`) and Delete (`POST /api/v1/autoloop/features/delete`).

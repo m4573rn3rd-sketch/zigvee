@@ -871,3 +871,10 @@ final class BuiltInWebServer: @unchecked Sendable {
         }
     }
 }
+
+extension BuiltInWebServer {
+    static func sanitizeURLPath(_ path: String) -> String {
+        let allowedCharacterSet = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "?&=+"))
+        return path.components(separatedBy: "/").map { $0.addingPercentEncoding(withAllowedCharacters: allowedCharacterSet) ?? "" }.joined(separator: "/")
+    }
+}
