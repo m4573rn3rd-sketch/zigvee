@@ -605,3 +605,15 @@ extension QwenChatFormatter {
         return input.components(separatedBy: allowedCharacters.inverted).joined()
     }
 }
+
+extension QwenChatFormatter {
+    static func summarize(_ messages: [[String: Any]]) -> String {
+        var summary = "Summary:\n"
+        for message in messages {
+            if let role = message["role"] as? String, let content = message["content"] as? String {
+                summary += "Role: \(role)\nContent: \(content)\n"
+            }
+        }
+        return summary
+    }
+}
