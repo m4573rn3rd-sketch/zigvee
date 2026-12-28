@@ -1,7 +1,8 @@
-import XCTest
+import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import XCTest
 @testable import zigvee
 
 /// JEPA + Hot-Swap working through the shared `ZigveeRuntime` in tools, RAG, chat, the desktop backend and the MCP server.

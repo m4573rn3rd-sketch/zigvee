@@ -338,8 +338,10 @@ final class ZigveeRuntime: @unchecked Sendable {
 
     static func learnText(_ res: [String: Any]) -> String {
         if let reason = res["reason"] as? String { return "JEPA: \(reason)" }
-        return String(format: "JEPA learned from %d episodes: held-out margin %.4f -> %.4f (%@)",
-                      (res["episodes"] as? Int) ?? 0, (res["margin_before"] as? Double) ?? 0, (res["margin_after"] as? Double) ?? 0,
-                      (res["accepted"] as? Bool) == true ? "kept" : "no improvement, discarded")
+        let outcome = (res["accepted"] as? Bool) == true ? "kept" : "no improvement, discarded"
+        let ep = (res["episodes"] as? Int) ?? 0
+        let before = String(format: "%.4f", (res["margin_before"] as? Double) ?? 0)
+        let after = String(format: "%.4f", (res["margin_after"] as? Double) ?? 0)
+        return "JEPA learned from \(ep) episodes: held-out margin \(before) -> \(after) (\(outcome))"
     }
 }
