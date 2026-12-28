@@ -16,6 +16,7 @@ struct AutoLoopTask: Sendable {
     enum Mode: String, Sendable {
         case searchReplace
         case appendTest
+        case appendExtension
     }
 
     let id: String
@@ -26,7 +27,32 @@ struct AutoLoopTask: Sendable {
     let preserveSearch: Bool
     let requireXcode: Bool
     let skipIfContains: String?
+    let extensionTypeName: String?
     let prompt: String
+
+    init(
+        id: String,
+        category: String,
+        mode: Mode,
+        title: String,
+        file: String,
+        preserveSearch: Bool,
+        requireXcode: Bool,
+        skipIfContains: String?,
+        extensionTypeName: String? = nil,
+        prompt: String
+    ) {
+        self.id = id
+        self.category = category
+        self.mode = mode
+        self.title = title
+        self.file = file
+        self.preserveSearch = preserveSearch
+        self.requireXcode = requireXcode
+        self.skipIfContains = skipIfContains
+        self.extensionTypeName = extensionTypeName
+        self.prompt = prompt
+    }
 }
 
 private final class LiveStreamSink: @unchecked Sendable {
@@ -83,7 +109,9 @@ enum AutoLoop {
         "`BuiltInWebServer` exposes `server.boundPort` (NOT `server.port` and NOT `server.host`); build loopback URLs as `\"http://127.0.0.1:\\(server.boundPort)\"` and mark HTTP test methods `async throws` when using `try await URLSession.shared.data(for:)`.",
         "`MemoryStore` is initialized with `MemoryStore(directory: tmpURL)` (NOT `MemoryStore()` or `baseDirectory:`); `appendEntry` returns `URL`, `forget` returns `Int`, and `read` returns `String`.",
         "`CLIOptions` uses `.temperature` (NOT `.temp`), and `CLIOptions.parse([\"zigvee\"])` succeeds with defaults — test errors with an unknown flag like `\"--unknown-xyz\"` or out-of-range `--temp \"5.0\"`.",
-        "`ChatTemplateFamily.detect(architecture:template:)` lives on `ChatTemplateFamily` (NOT `QwenChatFormatter`); `ZigveeCrypto.hashPassword` / `verifyPassword` live on `ZigveeCrypto` (NOT `SQLiteStore`)."
+        "`ChatTemplateFamily.detect(architecture:template:)` lives on `ChatTemplateFamily` (NOT `QwenChatFormatter`); its cases are ONLY `.qwenChatML`, `.gemma`, `.phi4`, `.llama3` (NO `.unknown` case).",
+        "`ZigveeCrypto.hashPassword` / `verifyPassword` live on `ZigveeCrypto` (NOT `SQLiteStore`); `SQLiteStore` initializes with `SQLiteStore(databaseURL:)` (NOT `directory:`).",
+        "Swift Foundation `URL` has NO `.write(to:)` method — write files with `try \"text\".write(to: fileURL, atomically: true, encoding: .utf8)` or `try Data(...).write(to: fileURL)`."
     ]
 
     static let forbiddenPatterns: [String] = [
@@ -1169,38 +1197,59 @@ enum AutoLoop {
                 return ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        if let start = text.range(of: "func test"), let end = text.range(of: "}", options: .backwards), end.lowerBound > start.lowerBound {
-            return String(text[start.lowerBound...end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Fallback for an unclosed ```swift fence truncated at EOF
+        if let reOpen = try? NSRegularExpression(pattern: #"```(?:swift)?\s*\r?\n([\s\S]+)$"#) {
+            let ns = text as NSString
+            if let m = reOpen.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges >= 2 {
+                let candidate = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !candidate.isEmpty && hasBalancedBraces(candidate) {
+                    return candidate
+                }
+            }
+        }
+        for anchor in ["extension ", "func test", "static func ", "func "] {
+            if let start = text.range(of: anchor), let end = text.range(of: "}", options: .backwards), end.lowerBound > start.lowerBound {
+                let candidate = String(text[start.lowerBound...end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if hasBalancedBraces(candidate) {
+                    return candidate
+                }
+            }
         }
         return nil
     }
 
     static func extractSearchReplace(_ raw: String) -> (search: String, replace: String)? {
         let text = stripANSI(raw)
-        if let re = try? NSRegularExpression(pattern: #"<<<SEARCH\r?\n([\s\S]*?)\r?\n===REPLACE\r?\n([\s\S]*?)\r?\n>>>END"#) {
-            let ns = text as NSString
-            if let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges >= 3 {
-                return (ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2)))
-            }
+        // Find the ===REPLACE marker first, then look backwards for the nearest <<<SEARCH so repeated <<<SEARCH headers never poison the search block.
+        guard let replaceMarker = text.range(of: "\n===REPLACE\n")
+            ?? text.range(of: "\r\n===REPLACE\r\n")
+            ?? text.range(of: "\n===REPLACE\r\n")
+            ?? text.range(of: "\r\n===REPLACE\n") else {
+            return nil
         }
-        // Fallback when a model writes <<<SEARCH ... ===REPLACE ... but omits >>>END at EOF or closes with ```
-        if let reFallback = try? NSRegularExpression(pattern: #"<<<SEARCH\r?\n([\s\S]*?)\r?\n===REPLACE\r?\n([\s\S]+)$"#) {
-            let ns = text as NSString
-            if let m = reFallback.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges >= 3 {
-                let s = ns.substring(with: m.range(at: 1))
-                var r = ns.substring(with: m.range(at: 2))
-                // Strip trailing >>>END or markdown closing fence if present
-                if let fenceRange = r.range(of: "\n```") {
-                    r = String(r[..<fenceRange.lowerBound])
-                }
-                r = r.replacingOccurrences(of: #"\r?\n>>>END[\s\S]*$"#, with: "", options: .regularExpression)
-                if !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                   !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return (s, r)
-                }
-            }
+        let beforeReplace = text[..<replaceMarker.lowerBound]
+        guard let searchMarker = beforeReplace.range(of: "<<<SEARCH\n", options: .backwards)
+            ?? beforeReplace.range(of: "<<<SEARCH\r\n", options: .backwards) else {
+            return nil
         }
-        return nil
+        let searchPart = String(text[searchMarker.upperBound..<replaceMarker.lowerBound])
+        let afterReplace = text[replaceMarker.upperBound...]
+        var replacePart: String
+        if let endMarker = afterReplace.range(of: "\n>>>END") ?? afterReplace.range(of: "\r\n>>>END") {
+            replacePart = String(afterReplace[..<endMarker.lowerBound])
+        } else {
+            // Fallback when model omits >>>END at EOF or closes with a markdown fence
+            replacePart = String(afterReplace)
+            if let fenceRange = replacePart.range(of: "\n```") {
+                replacePart = String(replacePart[..<fenceRange.lowerBound])
+            }
+            replacePart = replacePart.replacingOccurrences(of: #"\r?\n>>>END[\s\S]*$"#, with: "", options: .regularExpression)
+        }
+        if searchPart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+           replacePart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+        return (searchPart, replacePart)
     }
 
     /// Locates `search` inside `content` either verbatim OR via trimmed-line matching (tolerating indentation drift
@@ -1306,14 +1355,34 @@ enum AutoLoop {
         guard let located = locateSearchBlock(in: content, search: search, replace: replace) else {
             return (false, "Exact SEARCH block not found in \(fileURL.lastPathComponent)")
         }
-        let finalReplace = located.adjustedReplace
+        var finalReplace = located.adjustedReplace
         if preserveSearch {
             let replaceTrimmed = finalReplace.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+            var droppedLine: String? = nil
             for sLine in search.components(separatedBy: .newlines) {
                 let st = sLine.trimmingCharacters(in: .whitespaces)
                 if st.isEmpty || st == "}" || st == "]" || st == ")" { continue }
                 if !replaceTrimmed.contains(st) && !replaceTrimmed.contains(st + ",") {
-                    return (false, "preserve_search guard rejected edit: dropped existing line `\(st)`")
+                    droppedLine = st
+                    break
+                }
+            }
+            if let dropped = droppedLine {
+                // Auto-preserve recovery: when a local coder writes ONLY a new standalone Swift helper method
+                // in ===REPLACE and forgets to copy the search anchor, insert it cleanly before the anchor's
+                // closing type brace `}` instead of rejecting a valid helper.
+                let trimmedCandidate = finalReplace.trimmingCharacters(in: .whitespacesAndNewlines)
+                let matchedOriginal = String(content[located.range])
+                let looksLikeHelper = fileURL.pathExtension == "swift" &&
+                    hasBalancedBraces(trimmedCandidate) &&
+                    trimmedCandidate.contains("func ") &&
+                    matchedOriginal.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("}")
+                if looksLikeHelper, let lastBrace = matchedOriginal.range(of: "}", options: .backwards) {
+                    let prefix = String(matchedOriginal[..<lastBrace.lowerBound])
+                    let suffix = String(matchedOriginal[lastBrace.lowerBound...])
+                    finalReplace = prefix + "\n" + trimmedCandidate + "\n" + suffix
+                } else {
+                    return (false, "preserve_search guard rejected edit: dropped existing line `\(dropped)`")
                 }
             }
         }
@@ -1328,6 +1397,130 @@ enum AutoLoop {
         } catch {
             return (false, error.localizedDescription)
         }
+    }
+
+    static func primaryTypeName(in swiftSource: String, filename: String) -> String? {
+        let stem = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
+        var declared: [String] = []
+        for line in swiftSource.components(separatedBy: .newlines) {
+            guard !line.hasPrefix(" "), !line.hasPrefix("\t") else { continue }
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard !t.hasPrefix("private "), !t.hasPrefix("fileprivate ") else { continue }
+            if let m = firstRegexMatch(#"^(?:public\s+|internal\s+)?(?:final\s+)?(?:enum|struct|class|actor)\s+([A-Za-z_][A-Za-z0-9_]*)\b"#, in: t),
+               m.count >= 2 {
+                declared.append(m[1])
+            }
+        }
+        if declared.contains(stem) { return stem }
+        if let nonError = declared.last(where: { !$0.hasSuffix("Error") && !$0.hasSuffix("Config") && !$0.hasSuffix("Record") && !$0.hasSuffix("Result") && !$0.hasSuffix("Summary") && !$0.hasSuffix("Info") && !$0.hasSuffix("Hit") }) {
+            return nonError
+        }
+        return declared.last
+    }
+
+    static func applyAppendExtension(
+        fileURL: URL,
+        typeName: String,
+        swiftCode: String
+    ) -> (ok: Bool, info: String) {
+        guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
+            return (false, "Target file not found: \(fileURL.path)")
+        }
+        let cleanedLines = swiftCode.components(separatedBy: .newlines).filter {
+            let t = $0.trimmingCharacters(in: .whitespaces)
+            return !t.hasPrefix("import ") && !t.hasPrefix("@testable")
+        }
+        let cleaned = cleanedLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            return (false, "Empty Swift extension candidate")
+        }
+        guard let fnMatch = firstRegexMatch(#"\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\("#, in: cleaned),
+              fnMatch.count >= 2 else {
+            return (false, "No Swift `func` declaration found in extension candidate")
+        }
+        let fnName = fnMatch[1]
+        if content.contains("func \(fnName)(") || content.contains("func \(fnName)<") {
+            return (false, "Method `\(fnName)` already exists in \(fileURL.lastPathComponent)")
+        }
+        let block: String
+        let firstNonComment = cleanedLines.first(where: {
+            let t = $0.trimmingCharacters(in: .whitespaces)
+            return !t.isEmpty && !t.hasPrefix("//")
+        })?.trimmingCharacters(in: .whitespaces) ?? ""
+        if firstNonComment.hasPrefix("extension ") || firstNonComment.hasPrefix("public extension ") || firstNonComment.hasPrefix("internal extension ") {
+            block = cleaned
+        } else {
+            let nonEmpty = cleanedLines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            let minIndent = nonEmpty.map { $0.prefix(while: { $0 == " " }).count }.min() ?? 0
+            let indented = cleanedLines.map { line -> String in
+                if line.trimmingCharacters(in: .whitespaces).isEmpty { return "" }
+                return "    " + String(line.dropFirst(min(minIndent, line.count)))
+            }.joined(separator: "\n")
+            block = "extension \(typeName) {\n\(indented)\n}"
+        }
+        guard hasBalancedBraces(block) else {
+            return (false, "Brace-balance guard rejected extension: unbalanced `{` / `}` for `\(fnName)`")
+        }
+        let sep = content.hasSuffix("\n") ? "\n" : "\n\n"
+        let updated = content + sep + block + "\n"
+        if hasBalancedBraces(content) && !hasBalancedBraces(updated) {
+            return (false, "Brace-balance guard rejected edit: unbalanced `{` / `}` in \(fileURL.lastPathComponent)")
+        }
+        do {
+            try updated.write(to: fileURL, atomically: true, encoding: .utf8)
+            return (true, "\(fileURL.lastPathComponent) (+\(typeName).\(fnName))")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    /// Extracts concise, actionable Swift compiler & XCTest error lines while stripping huge Linux Swift 6.1 driver flags.
+    static func extractCompilerErrors(_ rawOutput: String, maxLines: Int = 20) -> String {
+        let lines = stripANSI(rawOutput).components(separatedBy: .newlines)
+        var picked: [String] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            let isDriverNoise = (line.count > 420 && (
+                line.contains("-enable-experimental-feature") ||
+                line.contains("-external-plugin-path") ||
+                line.contains("-module-name") ||
+                line.contains("SwiftCompile normal") ||
+                line.contains("SwiftDriver")
+            )) || line.contains("unable to protect path to swift-backtrace") || line.contains("unable to protect environment for swift-backtrace")
+            if !isDriverNoise {
+                let lower = line.lowercased()
+                let isConcreteError = line.contains(": error:") ||
+                    lower.contains("xctassert") ||
+                    lower.contains("xctfail") ||
+                    lower.contains("fatal error:") ||
+                    (lower.contains("test case '") && lower.contains("failed"))
+                if isConcreteError {
+                    picked.append(line)
+                    // Include up to 2 short source/caret context lines directly underneath Swift compiler errors
+                    for offset in 1...2 where i + offset < lines.count {
+                        let ctx = lines[i + offset]
+                        if ctx.count <= 240 && (ctx.contains("|") || ctx.contains("`- error:") || ctx.contains("^")) {
+                            picked.append(ctx)
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        if picked.isEmpty {
+            let fallback = lines.filter {
+                let l = $0.lowercased()
+                return $0.count <= 420 && (l.contains("error:") || l.contains("failed"))
+            }.suffix(maxLines)
+            if !fallback.isEmpty {
+                return fallback.joined(separator: "\n")
+            }
+            return String(stripANSI(rawOutput).suffix(900))
+        }
+        return picked.suffix(maxLines).joined(separator: "\n")
     }
 
     static func applyAppendTest(testsURL: URL, swiftCode: String) -> (ok: Bool, info: String) {
@@ -1434,6 +1627,7 @@ enum AutoLoop {
         modelURL: URL,
         prompt: String,
         maxTokens: Int,
+        temperature: Double = 0.25,
         database: ZigveeDatabase,
         logHandle: FileHandle?,
         onToken: (@Sendable (String) -> Void)? = nil
@@ -1456,7 +1650,7 @@ enum AutoLoop {
                 ["role": "user", "content": prompt]
             ],
             tools: nil,
-            temperature: 0.35,
+            temperature: temperature,
             maxTokens: maxTokens,
             enableThinking: false,
             callbacks: callbacks
@@ -1483,6 +1677,7 @@ enum AutoLoop {
         apiKey: String,
         prompt: String,
         maxTokens: Int,
+        temperature: Double = 0.25,
         database: ZigveeDatabase,
         logHandle: FileHandle?,
         onToken: (@Sendable (String) -> Void)? = nil
@@ -1492,14 +1687,15 @@ enum AutoLoop {
         if normalized.hasSuffix("/mcp") { normalized = String(normalized.dropLast(4)) }
         let endpoint = "\(normalized)/v1/chat/completions"
 
-        TerminalIO.writeOut(ANSI.style(ANSI.dim, "--- Remote MCP AI (\(modelName) @ \(normalized)) streaming… ---\n"))
+        TerminalIO.writeOut(ANSI.style(ANSI.dim, "--- Remote MCP AI (\(modelName) @ \(normalized), temp=\(String(format: "%.2f", temperature))) streaming… ---\n"))
         let bodyObj: [String: Any] = [
             "model": modelName,
             "messages": [
                 ["role": "system", "content": "You are a precise Swift 5.9 systems engineer. Follow formatting rules strictly."],
                 ["role": "user", "content": prompt]
             ],
-            "temperature": 0.35,
+            "temperature": temperature,
+            "frequency_penalty": 0.2,
             "max_tokens": maxTokens,
             "stream": true
         ]
@@ -1534,8 +1730,12 @@ enum AutoLoop {
         var promptTok = 0
         var compTok = 0
         var usedModel = modelName
+        var repeatLineAcc = ""
+        var lastTrimmedLine = ""
+        var consecutiveIdenticalLines = 0
+        var abortedRepetition = false
 
-        while true {
+        while !abortedRepetition {
             let chunk = fh.availableData
             if chunk.isEmpty { break }
             buffer.append(chunk)
@@ -1564,6 +1764,23 @@ enum AutoLoop {
                         try? logHandle?.write(contentsOf: td)
                     }
                     onToken?(tok)
+                    repeatLineAcc.append(tok)
+                    while let rnl = repeatLineAcc.firstIndex(of: "\n") {
+                        let doneLine = String(repeatLineAcc[..<rnl]).trimmingCharacters(in: .whitespaces)
+                        repeatLineAcc.removeSubrange(...rnl)
+                        if !doneLine.isEmpty && doneLine == lastTrimmedLine {
+                            consecutiveIdenticalLines += 1
+                            if consecutiveIdenticalLines >= 6 {
+                                abortedRepetition = true
+                                proc.terminate()
+                                break
+                            }
+                        } else if !doneLine.isEmpty {
+                            lastTrimmedLine = doneLine
+                            consecutiveIdenticalLines = 1
+                        }
+                    }
+                    if abortedRepetition { break }
                 }
             }
         }
@@ -1660,12 +1877,12 @@ enum AutoLoop {
         for offset in 0..<count {
             let relPath = autonomousTargetFiles[(cycle + offset) % count]
             let fullURL = repoRoot.appendingPathComponent(relPath)
-            guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
+            guard let text = try? String(contentsOf: fullURL, encoding: .utf8),
+                  let typeName = primaryTypeName(in: text, filename: relPath) else { continue }
             let allLines = text.components(separatedBy: .newlines)
             guard allLines.count >= 20 else { continue }
-            let tailLines = allLines.suffix(14).joined(separator: "\n")
             let existingFuncs = allLines.filter { $0.contains("func ") }
-                .prefix(40)
+                .prefix(45)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .joined(separator: "\n")
             let slug = relPath.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
@@ -1679,33 +1896,27 @@ enum AutoLoop {
             return AutoLoopTask(
                 id: tid,
                 category: "feature",
-                mode: .searchReplace,
+                mode: .appendExtension,
                 title: "Autonomous feature improvement in \(relPath) (cycle \(cycle))",
                 file: relPath,
-                preserveSearch: true,
+                preserveSearch: false,
                 requireXcode: false,
                 skipIfContains: nil,
+                extensionTypeName: typeName,
                 prompt: """
                 You are autonomously improving Zigvee's cross-platform Swift core (`\(relPath)`).
-                Add ONE genuinely useful, practical, self-contained Swift helper method or defensive improvement to `\(relPath)` (for example: better formatting, validation, diagnostics, stats, sanitization, or summary helper — NOT duplicating any existing method below).
+                Add ONE genuinely useful, practical, self-contained `static func` helper method to `\(typeName)` inside a Swift `extension \(typeName)` block (for example: formatting, validation, diagnostics, stats, sanitization, or summary helper — NOT duplicating any existing method below).
                 \(proposals.isEmpty ? "" : "Recent feature themes for inspiration: \(proposals)")
 
-                Existing methods already in `\(relPath)` (DO NOT duplicate):
+                Existing methods already in `\(relPath)` (DO NOT duplicate any name):
                 \(existingFuncs)
 
-                Exact verbatim last 14 lines of `\(relPath)` (you MUST keep ALL existing lines intact and insert your new method cleanly before the final closing `}`):
-                \(tailLines)
-
                 IMPORTANT:
-                - Your new method must be 100% self-contained (do NOT call any undefined helper functions!).
-                - Keep all `{` and `}` braces balanced and DO NOT wrap your answer in markdown code fences.
+                - Write a `static func` inside `extension \(typeName) { ... }` (100% self-contained using only Foundation/Swift stdlib types — do NOT call any undefined helper functions or access private properties!).
+                - Must compile cleanly on macOS, Linux ARM64/x86_64, and Windows (avoid macOS-only APIs like `DateComponentsFormatter` or `AppKit`).
+                - Keep all `{` and `}` braces balanced.
 
-                Output ONLY this exact format:
-                <<<SEARCH
-                <exact verbatim lines copied from the last 14 lines above>
-                ===REPLACE
-                <those exact same lines with your new Swift method inserted cleanly before the final `}`>
-                >>>END
+                Output ONLY the single Swift extension inside one ```swift code block. No `import` lines, no explanation.
                 """
             )
         }
@@ -1726,16 +1937,20 @@ enum AutoLoop {
             guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
             var scopedSigs: [String] = []
             var currentType = ""
+            var inEnum = false
             for line in text.components(separatedBy: .newlines) {
                 let t = line.trimmingCharacters(in: .whitespaces)
                 if (t.hasPrefix("enum ") || t.hasPrefix("struct ") || t.hasPrefix("final class ") || t.hasPrefix("class ")) && !t.hasPrefix("private ") {
                     currentType = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
+                    inEnum = currentType.hasPrefix("enum ")
                     scopedSigs.append("// Inside \(currentType)")
+                } else if inEnum && t.hasPrefix("case ") && !t.contains(":") && !t.contains("private ") {
+                    scopedSigs.append("  \(t)")
                 } else if (t.hasPrefix("init(") || t.hasPrefix("static func ") || t.hasPrefix("func ") || t.hasPrefix("var ") || t.hasPrefix("let ")) && !t.contains("private ") && !t.hasPrefix("let _") {
                     let sig = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
                     scopedSigs.append("  \(sig)")
                 }
-                if scopedSigs.count >= 48 { break }
+                if scopedSigs.count >= 64 { break }
             }
             guard !scopedSigs.isEmpty else { continue }
             let extraHint = relPath.hasSuffix("CLIOptions.swift")
@@ -2070,7 +2285,7 @@ enum AutoLoop {
             liveSink.append(chunk, flushNow: flushNow)
         }
 
-        func generateSwift(prompt: String, maxTokens: Int, logHandle: FileHandle?) async throws -> String {
+        func generateSwift(prompt: String, maxTokens: Int, temperature: Double = 0.25, logHandle: FileHandle?) async throws -> String {
             let sink = liveSink
             let tokenSink: @Sendable (String) -> Void = { tok in
                 sink.append(tok, flushNow: false)
@@ -2083,6 +2298,7 @@ enum AutoLoop {
                     apiKey: options.mcpAPIKey,
                     prompt: prompt,
                     maxTokens: maxTokens,
+                    temperature: temperature,
                     database: db,
                     logHandle: logHandle,
                     onToken: tokenSink
@@ -2092,6 +2308,7 @@ enum AutoLoop {
                     modelURL: modelURL,
                     prompt: prompt,
                     maxTokens: maxTokens,
+                    temperature: temperature,
                     database: db,
                     logHandle: logHandle,
                     onToken: tokenSink
@@ -2501,13 +2718,14 @@ enum AutoLoop {
                 for attempt in 1...attemptsPerTask {
                     await waitWhilePaused(mode: modeLabel, taskTitle: task.title, targetFile: task.file, taskID: iterTaskID, startedAt: iterStarted)
                     let label = attempt == 1 ? "Generating" : "Self-repairing"
+                    let attemptTemp = attempt == 1 ? 0.25 : (attempt == 2 ? 0.50 : 0.70)
                     publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attempt, stage: "\(label) (attempt \(attempt)/\(attemptsPerTask))")
                     updateMCPTask(status: "running", stage: "\(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…")
-                    appendLiveStream("\n--- \(label) (attempt \(attempt)/\(attemptsPerTask)) ---\n", flushNow: true)
-                    TerminalIO.writeOut("[\(timestamp())] \(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask))…\n")
+                    appendLiveStream("\n--- \(label) (attempt \(attempt)/\(attemptsPerTask), temp=\(String(format: "%.2f", attemptTemp))) ---\n", flushNow: true)
+                    TerminalIO.writeOut("[\(timestamp())] \(label) with \(activeModelLabel) (attempt \(attempt)/\(attemptsPerTask), temp=\(String(format: "%.2f", attemptTemp)))…\n")
                     let rawOut: String
                     do {
-                        rawOut = try await generateSwift(prompt: currentPrompt, maxTokens: 1400, logHandle: logHandle)
+                        rawOut = try await generateSwift(prompt: currentPrompt, maxTokens: 1400, temperature: attemptTemp, logHandle: logHandle)
                     } catch {
                         detailMsg = error.localizedDescription
                         appendLiveStream("\n[GENERATE ERROR] \(detailMsg)\n", flushNow: true)
@@ -2546,6 +2764,29 @@ enum AutoLoop {
                         }
                         lastCandidate = code
                         applyResult = applyAppendTest(testsURL: repoRoot.appendingPathComponent(task.file), swiftCode: code)
+                    } else if task.mode == .appendExtension {
+                        guard let code = extractSwiftBlock(rawOut) else {
+                            detailMsg = "Could not extract ```swift extension block"
+                            TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Parse failed: \(detailMsg)"))\n")
+                            try? db.insertAutoLoopError(
+                                taskID: task.id,
+                                taskTitle: task.title,
+                                targetFile: task.file,
+                                attempt: attempt,
+                                stage: "parse",
+                                model: activeModelLabel,
+                                errorSummary: detailMsg,
+                                errorDetail: String(stripANSI(rawOut).prefix(1800))
+                            )
+                            rollback()
+                            currentPrompt = basePrompt + "\n\nPrevious attempt failed: output ONLY ONE Swift `extension \(task.extensionTypeName ?? "") { static func ... }` inside ```swift ... ```."
+                            usedRepair = true
+                            continue
+                        }
+                        lastCandidate = code
+                        let targetURL = repoRoot.appendingPathComponent(task.file)
+                        let typeName = task.extensionTypeName ?? primaryTypeName(in: (try? String(contentsOf: targetURL, encoding: .utf8)) ?? "", filename: task.file) ?? "Zigvee"
+                        applyResult = applyAppendExtension(fileURL: targetURL, typeName: typeName, swiftCode: code)
                     } else {
                         guard let sr = extractSearchReplace(rawOut) else {
                             detailMsg = "Could not extract <<<SEARCH/===REPLACE/>>>END block"
@@ -2561,7 +2802,7 @@ enum AutoLoop {
                                 errorDetail: String(stripANSI(rawOut).prefix(1800))
                             )
                             rollback()
-                            currentPrompt = basePrompt + "\n\nPrevious attempt failed: output <<<SEARCH, ===REPLACE, and >>>END markers verbatim."
+                            currentPrompt = basePrompt + "\n\nPrevious attempt failed: output EXACTLY ONE <<<SEARCH / ===REPLACE / >>>END block (do NOT repeat <<<SEARCH)."
                             usedRepair = true
                             continue
                         }
@@ -2634,17 +2875,8 @@ enum AutoLoop {
                         detailMsg = applyResult.info
                         break
                     } else {
-                        let cleanTail = stripANSI(testRes.output)
-                        let rawErrLines = cleanTail.components(separatedBy: .newlines).filter { line in
-                            let lower = line.lowercased()
-                            guard line.contains("error:") || lower.contains("xctassert") || lower.contains("test case '") && lower.contains("failed") else { return false }
-                            return !line.contains("SwiftCompile normal") && !line.contains("SwiftDriver") && !line.contains("Command SwiftCompile")
-                        }
-                        let errLines = (rawErrLines.isEmpty
-                            ? cleanTail.components(separatedBy: .newlines).filter { $0.contains("error:") || $0.contains("failed") || $0.contains("XCTAssert") }
-                            : rawErrLines
-                        ).suffix(14)
-                        let errSummary = errLines.isEmpty ? String(cleanTail.suffix(900)) : errLines.joined(separator: "\n")
+                        let errSummary = extractCompilerErrors(testRes.output, maxLines: 20)
+                        let cleanDetail = extractCompilerErrors(testRes.output, maxLines: 45)
                         lastErrorForLesson = errSummary
                         appendLiveStream("\n[BUILD/TEST FAILED]\n\(errSummary)\n", flushNow: true)
                         try? db.insertAutoLoopError(
@@ -2655,7 +2887,7 @@ enum AutoLoop {
                             stage: failedStage,
                             model: activeModelLabel,
                             errorSummary: errSummary,
-                            errorDetail: String(cleanTail.suffix(2200)),
+                            errorDetail: String(cleanDetail.prefix(2400)),
                             candidateSnippet: lastCandidate
                         )
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Build/test failed on attempt \(attempt):\n\(errSummary)"))\n")
@@ -2664,10 +2896,11 @@ enum AutoLoop {
                             usedRepair = true
                             currentPrompt = basePrompt
                                 + "\n\nYour previous code was:\n```swift\n\(numberLines(lastCandidate))\n```\n"
-                                + "It failed with these exact errors:\n```\n\(errSummary)\n```\n"
-                                + "Fix EVERY error carefully and output ONLY the corrected result in the required format."
+                                + "It FAILED with these exact compiler/test errors:\n```\n\(errSummary)\n```\n"
+                                + "CRITICAL: DO NOT repeat the broken line(s) or nonexistent APIs from your previous attempt. "
+                                + "Fix EVERY error above by changing the failing expression/approach and output ONLY the corrected result in the required format."
                         } else {
-                            detailMsg = errLines.first ?? "Build/test failed after repair"
+                            detailMsg = errSummary.components(separatedBy: .newlines).first ?? "Build/test failed after repair"
                         }
                     }
                 }
