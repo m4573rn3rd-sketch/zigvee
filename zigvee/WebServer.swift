@@ -17,7 +17,7 @@ struct BuiltInWebServerConfig: Equatable {
     var apiSeedUser: String? = nil
     var apiSeedPassword: String? = nil
     /// Largest request body accepted (supports 25 MB Web Suite uploads & rendered storyboard videos).
-    var maxBodyBytes: Int = 26 * 1024 * 1024
+    var maxBodyBytes: Int = 100 * 1024 * 1024
 }
 
 /// 100% Swift cross-platform (macOS + Linux) HTTP/1.1 static web server + SQLite JSON REST API.
@@ -375,15 +375,31 @@ final class BuiltInWebServer: @unchecked Sendable {
     private func handleClient(fd: Int32) {
         defer { close(fd) }
 
-        // Prevent slowloris/stalled connections with 15s read/write timeout
-        var tv = timeval(tv_sec: 15, tv_usec: 0)
+        // Prevent slowloris/stalled connections with 30s per-packet read/write timeout (handles cellular mobile uploads)
+        var tv = timeval(tv_sec: 30, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-        guard let req = readHTTPRequest(fd: fd) else {
+        switch readHTTPRequest(fd: fd) {
+        case .payloadTooLarge(let limitBytes):
+            let limitMB = max(1, limitBytes / (1024 * 1024))
+            sendJSON(
+                fd: fd,
+                status: 413,
+                reason: "Payload Too Large",
+                object: ["error": "Upload exceeds the \(limitMB) MB single-request limit."],
+                extraHeaders: ["Cache-Control": "no-store"]
+            )
+            return
+        case .invalid:
             sendSimpleError(fd: fd, status: 400, reason: "Bad Request", message: "Malformed HTTP request.", headOnly: false)
             return
+        case .ok(let req):
+            handleParsedRequest(fd: fd, req: req)
         }
+    }
+
+    private func handleParsedRequest(fd: Int32, req: ParsedHTTPRequest) {
 
         if let routeHandler, routeHandler(req, fd, self) {
             return
@@ -752,7 +768,13 @@ final class BuiltInWebServer: @unchecked Sendable {
         )
     }
 
-    private func readHTTPRequest(fd: Int32) -> ParsedHTTPRequest? {
+    private enum ReadHTTPOutcome {
+        case ok(ParsedHTTPRequest)
+        case payloadTooLarge(Int)
+        case invalid
+    }
+
+    private func readHTTPRequest(fd: Int32) -> ReadHTTPOutcome {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 65_536)
         let separator = Data([13, 10, 13, 10]) // \r\n\r\n
@@ -771,13 +793,13 @@ final class BuiltInWebServer: @unchecked Sendable {
         }
         guard let sepRange = headerEndRange,
               let headerStr = String(data: data.subdata(in: 0..<sepRange.lowerBound), encoding: .utf8) else {
-            return nil
+            return .invalid
         }
 
         let lines = headerStr.components(separatedBy: "\r\n")
-        guard let firstLine = lines.first else { return nil }
+        guard let firstLine = lines.first else { return .invalid }
         let parts = firstLine.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 2 else { return nil }
+        guard parts.count >= 2 else { return .invalid }
 
         let method = String(parts[0]).uppercased()
         let target = String(parts[1])
@@ -794,7 +816,7 @@ final class BuiltInWebServer: @unchecked Sendable {
         var body = data.subdata(in: sepRange.upperBound..<data.count)
         let contentLength = Int(headers["content-length"] ?? "") ?? 0
         if contentLength > maxBodyBytes {
-            return nil
+            return .payloadTooLarge(maxBodyBytes)
         }
         if let expect = headers["expect"], expect.lowercased().contains("100-continue"), body.count < contentLength {
             sendAll(fd: fd, data: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
@@ -807,12 +829,12 @@ final class BuiltInWebServer: @unchecked Sendable {
             body.append(buffer, count: n)
         }
         // A connection that dies mid-upload must not be stored as a shorter file.
-        guard body.count >= contentLength else { return nil }
+        guard body.count >= contentLength else { return .invalid }
         if body.count > contentLength && contentLength >= 0 {
             body = body.subdata(in: 0..<contentLength)
         }
 
-        return ParsedHTTPRequest(method: method, target: target, headers: headers, body: body)
+        return .ok(ParsedHTTPRequest(method: method, target: target, headers: headers, body: body))
     }
 
     private func sendSimpleError(fd: Int32, status: Int, reason: String, message: String, headOnly: Bool) {
