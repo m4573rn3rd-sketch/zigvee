@@ -289,6 +289,7 @@ final class RuntimeIntegrationTests: XCTestCase {
         AutoLoop.ensureSeedLessons(database: db)
         XCTAssertEqual(AutoLoop.loadLessons(database: db), AutoLoop.seedLessons)
 
+        XCTAssertGreaterThan(BuiltInMCPServer.upstreamReplyTimeoutSeconds, AutoLoop.remoteReplyTimeoutSeconds)
         XCTAssertFalse(AutoLoop.isCompleteReply("```swift\nfunc a() {"))
         XCTAssertTrue(AutoLoop.isCompleteReply("```swift\nfunc a() {}\n```"))
 

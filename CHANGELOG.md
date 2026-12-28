@@ -9,6 +9,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ---
 
 ### Fixed
+- **[Web/API]** The MCP server now waits 31 minutes for a model's reply. It used to stop at 15 minutes and mark the cut-off reply as finished, which also defeated AutoLoop's longer limit.
 - **[All]** Tests no longer write to fixed names in the shared temp folder, which crashed them when another user account had run them first.
 - **[All]** Fixed five AutoLoop faults behind most of 72 recorded overnight failures: the model is now shown real member signatures instead of local variables, sees every method name already in use, gets error summaries without warning noise, has 30 minutes per remote reply (cut-off replies are reported as timeouts), and no longer turns its own wrong guesses into "lessons". Useful lessons from those runs are now built in.
 - **[Web/API]** Security: an MCP server running without a key or login no longer lets other machines or other websites load or run hot-swap code. Remote hot-swap now needs `--mcp-api-key` or a login; requests from the same machine still work.
