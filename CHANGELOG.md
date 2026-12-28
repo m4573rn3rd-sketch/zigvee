@@ -11,6 +11,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** AutoLoop now does useful work instead of adding unused helper functions:
+  - Requests are split into 1–4 small steps that can change existing functions, not only add code at the end of a file. A failed step stops the ones after it, and Retry continues from there.
+  - Compiler warnings are found with a full build (cached builds hide them), and a fix is kept only if the warning is really gone.
+  - After a failed build, the model is given the real signatures of the functions it got wrong, and the fact is saved as a lesson.
+  - JEPA trains every few tasks, not only when the loop ends, and picks which warning to fix first.
 - **[Linux]** Every push to `main` is now also built and tested on Linux ARM64 by a self-hosted Raspberry Pi runner (`.github/workflows/pi-arm64.yml`). It never runs pull requests, and it does not deploy.
 - **[Web/API]** Restyled the entire Zigvee Web Suite (`website/portal.html`, `website/users/*.html`, `website/css/zigvee-suite.css`, `website/js/zigvee-suite.js`) to match `zigvee.com`'s native midnight/cyan-indigo glass theme, replaced `website/img/favicon.ico` with a multi-resolution Zigvee logo icon + `/logo.svg` favicon & navbar mark, and synced Light/Dark mode via `zigvee-theme`.
 - **[Web/API]** Added a **100% Native Swift Mail Server** (`zigvee --serve-mail`, `zigvee/MailServer.swift`, `linux/setup-mail-server.sh`) replacing Postfix, Dovecot, and OpenDKIM completely:

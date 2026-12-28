@@ -706,3 +706,16 @@ extension LocalTools {
         return text.components(separatedBy: CharacterSet.alphanumerics.inverted).joined(separator: " ")
     }
 }
+
+/// A value that several threads may read and write. Each access is locked on its own; a read followed by a write is not one step.
+final class LockedValue<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) { stored = value }
+
+    var value: Value {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); defer { lock.unlock() }; stored = newValue }
+    }
+}

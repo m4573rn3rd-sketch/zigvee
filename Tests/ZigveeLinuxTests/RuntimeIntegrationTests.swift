@@ -347,4 +347,114 @@ final class RuntimeIntegrationTests: XCTestCase {
         for bad in ["..", "a/b", "a\\b"] { XCTAssertThrowsError(try store.appendEntry(topic: bad, entry: "hello")) }
         XCTAssertTrue(AutoLoop.seedLessons.contains { $0.contains("reports it as `memory`") })
     }
+
+    // MARK: AutoLoop: warnings, requests and lookups
+
+    private func makeRepo(_ files: [String: String]) throws -> URL {
+        let repo = tmp.appendingPathComponent("repo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent("zigvee"), withIntermediateDirectories: true)
+        for (name, text) in files { try text.write(to: repo.appendingPathComponent("zigvee/\(name)"), atomically: true, encoding: .utf8) }
+        return repo
+    }
+
+    private let clockSource = """
+    enum Clock {
+        static func label(_ hour: Int) -> String {
+            var text = "x"
+            if hour > 12 {
+                text = "pm"
+            }
+            return text
+        }
+
+        static func formatHour(_ hour: Int, padded: Bool) -> String { "\\(hour)" }
+        private static func secret() {}
+    }
+    """
+
+    func testAutoLoopFindsAndReplacesWarnedCode() throws {
+        let repo = try makeRepo(["Clock.swift": clockSource])
+        let file = repo.appendingPathComponent("zigvee/Clock.swift")
+        let log = """
+        \(file.path):3:13: warning: mutation of captured var 'text' in concurrently-executing code [#Sendable]
+        \(file.path):3:13: warning: mutation of captured var 'text' in concurrently-executing code [#Sendable]
+        \(file.path):5:17: warning: something else
+        /elsewhere/zigvee/Other.swift:1:1: warning: not ours
+        """
+        let warnings = AutoLoop.parseWarnings(log, repoRoot: repo)
+        XCTAssertEqual(warnings.map(\.line), [3, 5])
+        XCTAssertEqual(warnings[0].message, "mutation of captured var 'text' in concurrently-executing code")
+
+        let tasks = AutoLoop.warningTasks(warnings, repoRoot: repo, retiredIDs: [])
+        XCTAssertEqual(tasks.count, 1, "both warnings are in one function")
+        let original = try XCTUnwrap(tasks.first?.original)
+        XCTAssertTrue(original.hasPrefix("    static func label") && original.hasSuffix("\n    }"))
+        XCTAssertTrue(tasks[0].prompt.contains("LockedValue"))
+        XCTAssertTrue(AutoLoop.warningTasks(warnings, repoRoot: repo, retiredIDs: [warnings[0].id]).isEmpty)
+
+        // The id must not change when the code moves down.
+        try ("// note\n" + clockSource).write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(AutoLoop.parseWarnings("\(file.path):4:13: warning: mutation of captured var 'text' in concurrently-executing code", repoRoot: repo).first?.id, warnings[0].id)
+
+        func apply(_ code: String) -> (ok: Bool, info: String) { AutoLoop.applyReplaceSnippet(fileURL: file, original: original, replacement: code) }
+        XCTAssertFalse(apply(original).ok, "unchanged")
+        XCTAssertFalse(apply("static func other(_ hour: Int) -> String {\n    let text = \"a long enough reply to pass\"\n    return text + text + text + text\n}").ok)
+        XCTAssertFalse(apply("static func label(_ hour: Int) -> String { \"\" }").ok, "code left out")
+        XCTAssertFalse(apply("static func label(_ hour: Int) -> String {\n    if hour > 12 {\n        return \"pm pm pm pm pm pm pm pm pm pm pm\"\n    return \"am am am am\"\n}").ok, "unbalanced")
+        XCTAssertTrue(apply("static func label(_ hour: Int) -> String {\n    if hour > 12 {\n        return \"pm\"\n    }\n    return \"x\" // padding so the length is close to the original\n}").ok)
+        let result = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(result.contains("\n    static func label(_ hour: Int) -> String {\n        if hour > 12 {\n            return \"pm\"\n        }\n"))
+        XCTAssertTrue(result.contains("static func formatHour"))
+    }
+
+    func testAutoLoopLooksUpRealSignatures() throws {
+        let repo = try makeRepo(["Clock.swift": clockSource, "Store.swift": "final class Store {\n    func save(name: String) {}\n}\n"])
+        let functions = AutoLoop.projectFunctions(repoRoot: repo)
+        XCTAssertEqual(functions.map(\.name), ["label", "formatHour", "save"])
+        let real = "Clock.formatHour(_ hour: Int, padded: Bool) -> String"
+        XCTAssertEqual(AutoLoop.repairHints(errors: "error: cannot find 'formatHour' in scope", candidate: "", functions: functions), ["`formatHour` exists. Use exactly: `\(real)`"])
+        XCTAssertEqual(AutoLoop.repairHints(errors: "error: missing argument for parameter 'padded' in call", candidate: "Clock.formatHour(3)", functions: functions), ["Real signature: `\(real)`"])
+        XCTAssertTrue(AutoLoop.repairHints(errors: "error: type 'Clock' has no member 'now'", candidate: "", functions: functions).first?.contains(real) == true)
+        XCTAssertTrue(functions[2].usage.contains("call it on a `Store` value"))
+        XCTAssertEqual(AutoLoop.reusableFunctions(for: "Format the time", functions: functions), [real])
+    }
+
+    func testAutoLoopSplitsRequestsAndContinuesAfterFailure() throws {
+        let repo = try makeRepo(["Clock.swift": clockSource])
+        XCTAssertEqual(Set(AutoLoop.changeableFunctions(in: clockSource).keys), ["label", "formatHour", "secret"])
+        let known: Set<String> = ["label", "formatHour"]
+        let plan = try XCTUnwrap(AutoLoop.parsePlan("Here you go:\n1. NEW: isNight(hour:) returns true at night\n- `CHANGE label`: use isNight\n", changeable: known))
+        XCTAssertEqual(plan, [.init(function: nil, work: "isNight(hour:) returns true at night"), .init(function: "label", work: "use isNight")])
+        XCTAssertEqual(AutoLoop.parsePlan("CHANGE label: do it\nNEW: unused() does nothing", changeable: known)?.count, 1, "a new function nothing uses is dropped")
+        XCTAssertNil(AutoLoop.parsePlan("CHANGE missing: do it", changeable: known))
+        XCTAssertNil(AutoLoop.parsePlan("I cannot help", changeable: known))
+        XCTAssertEqual(AutoLoop.fallbackPlan(title: "Fix label for noon", description: "", changeable: known)[0].function, "label")
+        XCTAssertEqual(AutoLoop.PlanStep(stored: plan[1].stored), plan[1])
+
+        try db.upsertAutoLoopFeature(id: "req-1", title: "Night", category: "feature", status: "requested", targetFile: "zigvee/Clock.swift")
+        try AutoLoop.storePlan(plan, requestID: "req-1", title: "Night", category: "feature", file: "zigvee/Clock.swift", database: db)
+        func queued() -> [AutoLoopTask] { AutoLoop.discoverUserRequestedFeatureTasks(repoRoot: repo, database: db, retiredIDs: []) }
+        func status(_ id: String) -> String? { db.listAutoLoopFeatures(limit: 50).first { ($0["id"] as? String) == id }?["status"] as? String }
+        XCTAssertEqual(queued().map(\.id), ["req-1-s1"], "one step at a time")
+        XCTAssertEqual(queued()[0].mode, .appendExtension)
+
+        AutoLoop.finishStep(id: "req-1-s1", committed: true, commitSHA: "abc", detail: "ok", database: db)
+        XCTAssertEqual(queued().map(\.id), ["req-1-s2"])
+        XCTAssertEqual(queued()[0].mode, .replaceSnippet)
+        AutoLoop.finishStep(id: "req-1-s2", committed: false, detail: "broke", database: db)
+        XCTAssertEqual(status("req-1"), "reverted")
+        XCTAssertTrue(queued().isEmpty)
+
+        XCTAssertTrue(AutoLoop.resumeRequest("req-1", database: db))
+        XCTAssertEqual(queued().map(\.id), ["req-1-s2"], "the committed step is not repeated")
+        AutoLoop.finishStep(id: "req-1-s2", committed: true, commitSHA: "def", detail: "ok", database: db)
+        XCTAssertEqual(status("req-1"), "committed")
+        XCTAssertFalse(AutoLoop.resumeRequest("req-2", database: db))
+    }
+
+    func testLockedValueSurvivesParallelWrites() {
+        let box = LockedValue([Int: Int]())
+        DispatchQueue.concurrentPerform(iterations: 200) { i in box.value = [i: i] }
+        XCTAssertEqual(box.value.count, 1)
+    }
 }
