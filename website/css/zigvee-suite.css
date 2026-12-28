@@ -526,6 +526,98 @@ body {
   border: 1px solid var(--border);
 }
 
+.mail-custom-folders-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+
+.mail-custom-folders-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 0.25rem;
+}
+
+.mail-custom-folders-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.mail-folder-add-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 0.16rem 0.5rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mail-folder-add-btn:hover {
+  background: var(--surface-elevated);
+}
+
+.custom-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.custom-folder-row .folder-btn {
+  flex: 1;
+  min-width: 0;
+}
+
+.custom-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.custom-folder-actions {
+  display: flex;
+  gap: 0.1rem;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.custom-folder-row:hover .custom-folder-actions,
+.custom-folder-row:focus-within .custom-folder-actions {
+  opacity: 1;
+}
+
+.folder-icon-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 0.25rem 0.35rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.folder-icon-btn:hover {
+  background: var(--surface-elevated);
+  color: var(--text);
+}
+
+.mail-move-select {
+  background: var(--surface-elevated);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.36rem 0.55rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
 .mail-account-box {
   padding-top: 0.75rem;
   border-top: 1px solid var(--border);

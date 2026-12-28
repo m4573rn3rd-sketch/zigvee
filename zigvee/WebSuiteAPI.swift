@@ -1613,6 +1613,10 @@ final class WebSuiteAPI: @unchecked Sendable {
         let method = req.method
         if segs.count == 2 && method == "GET" { apiListEmails(fd: fd, req: req, server: server); return true }
         if segs.count == 3 {
+            if segs[2] == "folders" {
+                if method == "GET" { apiListMailFolders(fd: fd, req: req, server: server); return true }
+                if method == "POST" { apiCreateMailFolder(fd: fd, req: req, server: server); return true }
+            }
             if segs[2] == "empty-trash" && method == "POST" { apiEmptyTrash(fd: fd, req: req, server: server); return true }
             if segs[2] == "draft" && method == "POST" { apiSaveDraft(fd: fd, req: req, server: server, draftId: nil); return true }
             if segs[2] == "send" && method == "POST" { apiSendEmail(fd: fd, req: req, server: server); return true }
@@ -1622,6 +1626,10 @@ final class WebSuiteAPI: @unchecked Sendable {
                 if method == "DELETE" { apiDeleteEmail(fd: fd, req: req, server: server, emailId: eid); return true }
             }
         }
+        if segs.count == 4 && segs[2] == "folders", let fid = Int64(segs[3]) {
+            if method == "PATCH" { apiRenameMailFolder(fd: fd, req: req, server: server, folderId: fid); return true }
+            if method == "DELETE" { apiDeleteMailFolder(fd: fd, req: req, server: server, folderId: fid); return true }
+        }
         if segs.count == 4 && segs[2] == "draft", let did = Int64(segs[3]), method == "PUT" {
             apiSaveDraft(fd: fd, req: req, server: server, draftId: did)
             return true
@@ -1629,19 +1637,157 @@ final class WebSuiteAPI: @unchecked Sendable {
         return false
     }
 
+    private func normalizeWebmailFolderName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n/"))
+        let collapsed = trimmed.replacingOccurrences(of: "\\", with: "/")
+        return String(collapsed.prefix(64))
+    }
+
+    private func isReservedMailFolderKey(_ key: String) -> Bool {
+        let k = key.lowercased()
+        let reserved: Set<String> = [
+            "inbox", "sent", "sent messages", "sent items",
+            "drafts", "draft", "trash", "deleted", "deleted messages", "deleted items",
+            "starred", "notes"
+        ]
+        return reserved.contains(k) || k.hasPrefix("notes/")
+    }
+
+    private func listCustomEmailFolders(userId: Int64) -> [[String: Any]] {
+        let mbRows = queryRows("SELECT id, name FROM imap_mailboxes WHERE user_id = ? ORDER BY name COLLATE NOCASE ASC", [.int(userId)])
+        let countRows = queryRows("""
+            SELECT folder, COUNT(*) AS total, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread
+            FROM emails WHERE user_id = ? GROUP BY folder
+            """, [.int(userId)])
+        var totalsByKey: [String: (total: Int, unread: Int)] = [:]
+        for r in countRows {
+            totalsByKey[r.string("folder").lowercased()] = (r.int("total"), r.int("unread"))
+        }
+        var out: [[String: Any]] = []
+        var seen = Set<String>()
+        for r in mbRows {
+            let name = r.string("name").trimmingCharacters(in: CharacterSet(charactersIn: " /"))
+            let key = name.lowercased()
+            if name.isEmpty || isReservedMailFolderKey(key) || seen.contains(key) { continue }
+            seen.insert(key)
+            let stats = totalsByKey[key] ?? (0, 0)
+            out.append([
+                "id": r.int64("id"),
+                "name": name,
+                "key": key,
+                "total": stats.total,
+                "unread": stats.unread
+            ])
+        }
+        return out
+    }
+
+    private func isAllowedUserFolder(userId: Int64, folderKey: String) -> Bool {
+        if ["inbox", "sent", "drafts", "trash"].contains(folderKey) { return true }
+        if isReservedMailFolderKey(folderKey) { return false }
+        return queryRow("SELECT id FROM imap_mailboxes WHERE user_id = ? AND lower(name) = ? LIMIT 1", [.int(userId), .text(folderKey)]) != nil
+    }
+
+    private func apiListMailFolders(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer) {
+        guard let sess = currentSession(req) else {
+            sendErr(fd: fd, server: server, status: 401, reason: "Unauthorized", message: "Unauthorized"); return
+        }
+        sendOK(fd: fd, server: server, status: 200, reason: "OK", payload: [
+            "ok": true,
+            "folders": listCustomEmailFolders(userId: sess.userId)
+        ])
+    }
+
+    private func apiCreateMailFolder(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer) {
+        guard let sess = currentSession(req) else {
+            sendErr(fd: fd, server: server, status: 401, reason: "Unauthorized", message: "Unauthorized"); return
+        }
+        let data = parseJSONOrForm(req)
+        let name = normalizeWebmailFolderName((data["name"] as? String) ?? "")
+        guard !name.isEmpty else {
+            sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "Folder name cannot be empty."); return
+        }
+        let key = name.lowercased()
+        guard !isReservedMailFolderKey(key) else {
+            sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "That folder name is reserved."); return
+        }
+        do {
+            let res = try runSQL("INSERT INTO imap_mailboxes (user_id, name, subscribed) VALUES (?, ?, 1)", [.int(sess.userId), .text(name)])
+            sendOK(fd: fd, server: server, status: 201, reason: "Created", payload: [
+                "ok": true,
+                "folder": ["id": res.lastRowId, "name": name, "key": key, "total": 0, "unread": 0],
+                "folders": listCustomEmailFolders(userId: sess.userId)
+            ])
+        } catch {
+            sendErr(fd: fd, server: server, status: 409, reason: "Conflict", message: "A folder with that name already exists.")
+        }
+    }
+
+    private func apiRenameMailFolder(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer, folderId: Int64) {
+        guard let sess = currentSession(req) else {
+            sendErr(fd: fd, server: server, status: 401, reason: "Unauthorized", message: "Unauthorized"); return
+        }
+        guard let existing = queryRow("SELECT id, name FROM imap_mailboxes WHERE id = ? AND user_id = ?", [.int(folderId), .int(sess.userId)]) else {
+            sendErr(fd: fd, server: server, status: 404, reason: "Not Found", message: "Folder not found."); return
+        }
+        let data = parseJSONOrForm(req)
+        let newName = normalizeWebmailFolderName((data["name"] as? String) ?? "")
+        guard !newName.isEmpty else {
+            sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "Folder name cannot be empty."); return
+        }
+        let newKey = newName.lowercased()
+        guard !isReservedMailFolderKey(newKey) else {
+            sendErr(fd: fd, server: server, status: 400, reason: "Bad Request", message: "That folder name is reserved."); return
+        }
+        let oldKey = existing.string("name").trimmingCharacters(in: CharacterSet(charactersIn: " /")).lowercased()
+        do {
+            _ = try runSQL("UPDATE imap_mailboxes SET name = ? WHERE id = ? AND user_id = ?", [.text(newName), .int(folderId), .int(sess.userId)])
+            if oldKey != newKey {
+                _ = try? runSQL("UPDATE emails SET folder = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND folder = ?", [.text(newKey), .int(sess.userId), .text(oldKey)])
+            }
+            sendOK(fd: fd, server: server, status: 200, reason: "OK", payload: [
+                "ok": true,
+                "folder": ["id": folderId, "name": newName, "key": newKey],
+                "folders": listCustomEmailFolders(userId: sess.userId)
+            ])
+        } catch {
+            sendErr(fd: fd, server: server, status: 409, reason: "Conflict", message: "A folder with that name already exists.")
+        }
+    }
+
+    private func apiDeleteMailFolder(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer, folderId: Int64) {
+        guard let sess = currentSession(req) else {
+            sendErr(fd: fd, server: server, status: 401, reason: "Unauthorized", message: "Unauthorized"); return
+        }
+        guard let existing = queryRow("SELECT id, name FROM imap_mailboxes WHERE id = ? AND user_id = ?", [.int(folderId), .int(sess.userId)]) else {
+            sendErr(fd: fd, server: server, status: 404, reason: "Not Found", message: "Folder not found."); return
+        }
+        let oldKey = existing.string("name").trimmingCharacters(in: CharacterSet(charactersIn: " /")).lowercased()
+        _ = try? runSQL("UPDATE emails SET prev_folder = 'inbox', folder = 'trash', updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND folder = ?", [.int(sess.userId), .text(oldKey)])
+        _ = try? runSQL("DELETE FROM imap_mailboxes WHERE id = ? AND user_id = ?", [.int(folderId), .int(sess.userId)])
+        sendOK(fd: fd, server: server, status: 200, reason: "OK", payload: [
+            "ok": true,
+            "deleted": true,
+            "folders": listCustomEmailFolders(userId: sess.userId),
+            "counts": getFolderCounts(userId: sess.userId)
+        ])
+    }
+
     private func apiListEmails(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer) {
         guard let sess = currentSession(req) else {
             sendErr(fd: fd, server: server, status: 401, reason: "Unauthorized", message: "Unauthorized"); return
         }
         let qp = parseQueryParams(req.target)
-        var folder = (qp["folder"] ?? "inbox").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !["inbox", "sent", "drafts", "trash", "starred"].contains(folder) { folder = "inbox" }
+        var folder = (qp["folder"] ?? "inbox").trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n/")).lowercased()
+        if folder != "starred" && !isAllowedUserFolder(userId: sess.userId, folderKey: folder) {
+            folder = "inbox"
+        }
         let query = (qp["q"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         var params: [SQLVal] = [.int(sess.userId)]
         var whereSQL: String
         if folder == "starred" {
-            whereSQL = "e.user_id = ? AND e.is_starred = 1 AND e.folder != 'trash'"
+            whereSQL = "e.user_id = ? AND e.is_starred = 1 AND e.folder != 'trash' AND e.folder != 'notes' AND e.folder NOT LIKE 'notes/%'"
         } else {
             whereSQL = "e.user_id = ? AND e.folder = ?"
             params.append(.text(folder))
@@ -1690,6 +1836,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             "email": "\(sess.username)@\(mailDomain)",
             "unread_count": counts["inbox_unread"] ?? 0,
             "counts": counts,
+            "folders": listCustomEmailFolders(userId: sess.userId),
             "emails": emails
         ])
     }
@@ -1793,8 +1940,10 @@ final class WebSuiteAPI: @unchecked Sendable {
             updates.append("is_starred = ?")
             params.append(.int(isStarred ? 1 : 0))
         }
-        if let targetRaw = data["folder"] as? String {
-            let target = targetRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let actionStr = ((data["action"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let targetRaw = (data["folder"] as? String) ?? (actionStr == "restore" ? "restore" : nil)
+        if let targetRaw {
+            let target = targetRaw.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n/")).lowercased()
             let curFolder = row.string("folder")
             if target == "trash" && curFolder != "trash" {
                 updates.append("prev_folder = ?")
@@ -1802,11 +1951,11 @@ final class WebSuiteAPI: @unchecked Sendable {
                 params.append(.text(curFolder))
             } else if target == "restore" && curFolder == "trash" {
                 let prev = row.string("prev_folder")
-                let dest = ["inbox", "sent", "drafts"].contains(prev) ? prev : "inbox"
+                let dest = isAllowedUserFolder(userId: sess.userId, folderKey: prev) && prev != "trash" ? prev : "inbox"
                 updates.append("folder = ?")
                 updates.append("prev_folder = ''")
                 params.append(.text(dest))
-            } else if ["inbox", "sent", "drafts", "trash"].contains(target) {
+            } else if isAllowedUserFolder(userId: sess.userId, folderKey: target) {
                 updates.append("folder = ?")
                 params.append(.text(target))
             }
@@ -3049,7 +3198,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             if counts[f] != nil { counts[f] = r.int("total") }
             if f == "inbox" { counts["inbox_unread"] = r.int("unread") }
         }
-        counts["starred"] = queryRow("SELECT COUNT(*) AS cnt FROM emails WHERE user_id = ? AND is_starred = 1 AND folder != 'trash'", [.int(userId)])?.int("cnt") ?? 0
+        counts["starred"] = queryRow("SELECT COUNT(*) AS cnt FROM emails WHERE user_id = ? AND is_starred = 1 AND folder != 'trash' AND folder != 'notes' AND folder NOT LIKE 'notes/%'", [.int(userId)])?.int("cnt") ?? 0
         return counts
     }
 

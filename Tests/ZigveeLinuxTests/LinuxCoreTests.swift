@@ -1774,6 +1774,30 @@ final class LinuxCoreTests: XCTestCase {
         let inboxEmails = jsonObj(aliceInbox.data)["emails"] as? [[String: Any]] ?? []
         XCTAssertEqual(inboxEmails.count, 1)
         XCTAssertEqual(inboxEmails.first?["subject"] as? String, "Welcome to Zigvee")
+        let aliceEmailId = try XCTUnwrap(inboxEmails.first?["id"] as? Int)
+
+        // 4b. Webmail custom folders (create -> move email -> list -> rename -> delete)
+        let mkMailFolder = try suiteReq("POST", "/api/emails/folders", cookie: aliceCookie, body: Data("{\"name\":\"Receipts\"}".utf8))
+        XCTAssertEqual(mkMailFolder.status, 201)
+        let mailFolderObj = try XCTUnwrap(jsonObj(mkMailFolder.data)["folder"] as? [String: Any])
+        let mailFolderId = try XCTUnwrap(mailFolderObj["id"] as? Int)
+        XCTAssertEqual(mailFolderObj["key"] as? String, "receipts")
+
+        let moveMail = try suiteReq("PATCH", "/api/emails/\(aliceEmailId)", cookie: aliceCookie, body: Data("{\"folder\":\"receipts\"}".utf8))
+        XCTAssertEqual(moveMail.status, 200)
+        let listReceipts = try suiteReq("GET", "/api/emails?folder=receipts", cookie: aliceCookie)
+        XCTAssertEqual(listReceipts.status, 200)
+        XCTAssertEqual((jsonObj(listReceipts.data)["emails"] as? [[String: Any]])?.count, 1)
+
+        let renameMailFolder = try suiteReq("PATCH", "/api/emails/folders/\(mailFolderId)", cookie: aliceCookie, body: Data("{\"name\":\"Invoices\"}".utf8))
+        XCTAssertEqual(renameMailFolder.status, 200)
+        let listInvoices = try suiteReq("GET", "/api/emails?folder=invoices", cookie: aliceCookie)
+        XCTAssertEqual((jsonObj(listInvoices.data)["emails"] as? [[String: Any]])?.count, 1)
+
+        let delMailFolder = try suiteReq("DELETE", "/api/emails/folders/\(mailFolderId)", cookie: aliceCookie)
+        XCTAssertEqual(delMailFolder.status, 200)
+        let listTrashAfterDel = try suiteReq("GET", "/api/emails?folder=trash", cookie: aliceCookie)
+        XCTAssertEqual((jsonObj(listTrashAfterDel.data)["emails"] as? [[String: Any]])?.count, 1)
 
         // 5. Support Tickets + Comments
         let createTicket = try suiteReq("POST", "/api/tickets", cookie: aliceCookie, body: Data("{\"title\":\"Setup SSL cert\",\"description\":\"Enable TLS on zigvee.com\",\"priority\":\"high\",\"category\":\"server\"}".utf8))
@@ -2283,6 +2307,31 @@ final class LinuxCoreTests: XCTestCase {
         let list4 = imapCmd("N23", "LIST \"\" \"*\"")
         XCTAssertFalse(list4.contains(where: { $0.contains("\"Notes/Projects\"") }))
 
-        XCTAssertTrue(imapCmd("N24", "LOGOUT").last?.hasPrefix("N24 OK ") == true)
+        // 9. Mail custom folder + RFC 6851 UID MOVE (zero ghost duplicates in Trash)
+        XCTAssertTrue(greeting.contains("MOVE"))
+        XCTAssertTrue(imapCmd("N24", "CREATE \"Receipts\"").last?.hasPrefix("N24 OK ") == true)
+        let receiptMsg = "From: shop@example.org\r\nTo: zigvee@zigvee.com\r\nSubject: Order #42\r\n\r\nThank you for your order.\r\n"
+        let receiptData = Data(receiptMsg.utf8)
+        s.write("N25 APPEND \"INBOX\" {\\(receiptData.count)+}\r\n".replacingOccurrences(of: "\\(receiptData.count)", with: "\(receiptData.count)"))
+        s.writeData(receiptData)
+        s.write("\r\n")
+        let appendInbox = s.readLine() ?? ""
+        XCTAssertTrue(appendInbox.hasPrefix("N25 OK [APPENDUID 1 "))
+        let inboxUIDStr = appendInbox
+            .components(separatedBy: "[APPENDUID 1 ").dropFirst().first?
+            .components(separatedBy: "]").first ?? ""
+        let inboxUID = try XCTUnwrap(Int64(inboxUIDStr))
+
+        XCTAssertTrue(imapCmd("N26", "SELECT \"INBOX\"").contains(where: { $0.contains("* 1 EXISTS") }))
+        let moveRes = imapCmd("N27", "UID MOVE \(inboxUID) \"Receipts\"")
+        XCTAssertTrue(moveRes.contains(where: { $0.contains("COPYUID 1 \(inboxUID)") }))
+        XCTAssertTrue(moveRes.contains(where: { $0.contains("* 1 EXPUNGE") }))
+        XCTAssertTrue(moveRes.last?.hasPrefix("N27 OK ") == true)
+
+        XCTAssertTrue(imapCmd("N28", "STATUS \"INBOX\" (MESSAGES)").contains(where: { $0.contains("MESSAGES 0") }))
+        XCTAssertTrue(imapCmd("N29", "STATUS \"Trash\" (MESSAGES)").contains(where: { $0.contains("MESSAGES 0") }))
+        XCTAssertTrue(imapCmd("N30", "STATUS \"Receipts\" (MESSAGES)").contains(where: { $0.contains("MESSAGES 1") }))
+
+        XCTAssertTrue(imapCmd("N31", "LOGOUT").last?.hasPrefix("N31 OK ") == true)
     }
 }
