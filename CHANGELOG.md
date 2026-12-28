@@ -12,6 +12,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Added
 - **[Linux]** Every push to `main` is now also built and tested on Linux ARM64 by a self-hosted Raspberry Pi runner (`.github/workflows/pi-arm64.yml`). It never runs pull requests, and it does not deploy.
+- **[Web/API]** Added a **100% Native Swift Mail Server** (`zigvee --serve-mail`, `zigvee/MailServer.swift`, `linux/setup-mail-server.sh`) replacing Postfix, Dovecot, and OpenDKIM completely:
+  - Inbound MX SMTP (port 25), Authenticated SMTP Submission (port 587, `AUTH PLAIN`/`LOGIN`), and IMAPS/IMAP4rev1 (ports 993/143) backed directly by `zigvee.db` (`emails`, `attachments`, `users`).
+  - Dynamic runtime OpenSSL TLS loader (`STARTTLS` + implicit TLS) with zero `libssl-dev` build dependency, pure-Swift RFC 5322/MIME parser & builder, RSA-SHA256 DKIM signing, and native direct-MX outbound SMTP delivery wired into Webmail (`POST /api/emails/send`).
 - **[Web/API]** Added **100% Swift Fail2Ban Event Logging, Cached GeoIP Resolution & Log Import** (`--fail2ban-event`, `--fail2ban-import`, `--fail2ban-backfill-geoip` in `zigvee/WebSuiteAPI.swift`, `zigvee/CLIOptions.swift`, `zigvee/Zigvee.swift`) plus an idempotent Linux setup script (`linux/setup-fail2ban.sh`) wired into `.github/workflows/ci-and-deploy.yml` so Fail2Ban logs bans/unbans directly into `zigvee.db` without Python.
 - **[Web/API]** Ported the full **Zigvee Web Suite** (`zigvee/WebSuiteAPI.swift`, `zigvee/WebServer.swift`, `website/portal.html`, `website/css/zigvee-suite.css`, `website/js/zigvee-suite.js`, `website/users/*.html`) to 100% native Swift backed by SQLite (`zigvee.db`) — zero Python/Flask required:
   - Cookie-authenticated User Portal (`/portal.html`, `/users/*`, `/api/register`, `/api/login`, `/api/logout`, `/api/me`) with sysadmin approval workflow and PBKDF2-SHA256 verification.

@@ -632,6 +632,11 @@ struct LocalAI {
             return
         }
 
+        if options.serveMail {
+            await runMailServerMode(options: options)
+            return
+        }
+
         if options.serveWeb {
             await runWebServerMode(options: options)
             return
@@ -1349,6 +1354,62 @@ struct LocalAI {
         } catch {
             TerminalIO.writeErr("Fail2Ban logger error: \(error.localizedDescription)\n")
             exitProcess(1)
+        }
+    }
+
+    static func runMailServerMode(options: CLIOptions) async {
+        let env = ProcessInfo.processInfo.environment
+        let envDB: URL? = env["ZIGVEE_WEB_DB"].flatMap { raw in
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (t.isEmpty || t.lowercased() == "none") ? nil : expandPath(t)
+        }
+        let dbURL = options.webDBPath ?? envDB ?? ZigveeDatabase.defaultDatabaseURL
+        let domain = (options.mailDomain ?? env["ZIGVEE_MAIL_DOMAIN"] ?? "zigvee.com")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let cfg = BuiltInMailServerConfig(
+            host: options.webHost,
+            mailDomain: domain.isEmpty ? "zigvee.com" : domain,
+            databaseURL: dbURL,
+            smtpPort: options.smtpPort,
+            submissionPort: options.submissionPort,
+            imapsPort: options.imapsPort,
+            imapPort: options.imapPort,
+            tlsCertPath: options.mailTLSCert ?? env["ZIGVEE_MAIL_TLS_CERT"],
+            tlsKeyPath: options.mailTLSKey ?? env["ZIGVEE_MAIL_TLS_KEY"],
+            dkimKeyPath: options.dkimKey ?? env["ZIGVEE_DKIM_KEY"],
+            dkimSelector: env["ZIGVEE_DKIM_SELECTOR"] ?? options.dkimSelector,
+            outboundRelayHost: env["ZIGVEE_SMTP_RELAY"],
+            outboundRelayPort: UInt16(env["ZIGVEE_SMTP_RELAY_PORT"] ?? "25") ?? 25
+        )
+        let server = BuiltInMailServer(config: cfg)
+
+        let signals = SignalController()
+        signals.install(onTerminate: {
+            server.stop()
+        })
+        defer {
+            server.stop()
+        }
+
+        do {
+            try server.start()
+        } catch {
+            TerminalIO.writeErr("Failed to start Zigvee Mail Server: \(error.localizedDescription)\n")
+            exitProcess(1)
+        }
+
+        TerminalIO.writeOut("Zigvee 100% Swift Mail Server v\(AppMetadata.version) (\(cfg.mailDomain))\n")
+        TerminalIO.writeOut("  SQLite DB:     \(dbURL.path)\n")
+        TerminalIO.writeOut("  TLS (STARTTLS/IMAPS): \(server.tlsEnabled ? "ENABLED" : "disabled (no cert/key found)")\n")
+        if server.boundSMTPPort > 0 { TerminalIO.writeOut("  SMTP Inbound:  \(cfg.host):\(server.boundSMTPPort)\n") }
+        if server.boundSubmissionPort > 0 { TerminalIO.writeOut("  Submission:    \(cfg.host):\(server.boundSubmissionPort)\n") }
+        if server.boundIMAPSPort > 0 { TerminalIO.writeOut("  IMAPS (TLS):   \(cfg.host):\(server.boundIMAPSPort)\n") }
+        if server.boundIMAPPort > 0 { TerminalIO.writeOut("  IMAP:          \(cfg.host):\(server.boundIMAPPort)\n") }
+        TerminalIO.writeOut("Press Control+C to stop.\n")
+
+        while server.isRunning {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
     }
 

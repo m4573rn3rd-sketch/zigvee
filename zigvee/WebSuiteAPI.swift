@@ -1958,13 +1958,17 @@ final class WebSuiteAPI: @unchecked Sendable {
             }
         }
 
-        // 2. Deliver locally to any matching @<mailDomain> recipients in SQLite
+        // 2. Deliver locally to any matching @<mailDomain> recipients in SQLite, and relay external recipients via native Swift SMTP
         let allRecipients = toAddrs + ccAddrs
         var deliveredUserIds: Set<Int64> = []
+        var externalRecipients: [String] = []
         let domainSuffix = "@\(mailDomain.lowercased())"
         for addr in allRecipients {
             let lower = addr.lowercased()
-            guard lower.hasSuffix(domainSuffix) else { continue }
+            if !lower.hasSuffix(domainSuffix) {
+                externalRecipients.append(addr)
+                continue
+            }
             let localPart = String(lower.dropLast(domainSuffix.count))
             guard let recipUser = queryRow("SELECT id FROM users WHERE username = ? COLLATE NOCASE AND status = 'approved'", [.text(localPart)]) else { continue }
             let rUid = recipUser.int64("id")
@@ -1979,6 +1983,34 @@ final class WebSuiteAPI: @unchecked Sendable {
                 for blob in allBlobs {
                     _ = saveRawAttachment(emailId: inboxId, filename: blob.filename, contentType: blob.contentType, data: blob.data)
                 }
+            }
+        }
+
+        if !externalRecipients.isEmpty && ProcessInfo.processInfo.environment["ZIGVEE_SMTP_OUTBOUND"] != "0" {
+            let mimeAtts = allBlobs.map { ParsedEmailAttachment(filename: $0.filename, contentType: $0.contentType, data: $0.data) }
+            let rawMsg = ZigveeMIME.buildRFC5322(
+                from: fromAddr,
+                to: toAddrs.joined(separator: ", "),
+                cc: ccAddrs.joined(separator: ", "),
+                subject: subject,
+                messageId: messageId,
+                bodyText: bodyText,
+                bodyHTML: bodyHtml,
+                attachments: mimeAtts
+            )
+            let relayHost = ProcessInfo.processInfo.environment["ZIGVEE_SMTP_RELAY"]
+            let relayPort = UInt16(ProcessInfo.processInfo.environment["ZIGVEE_SMTP_RELAY_PORT"] ?? "25") ?? 25
+            let extRecips = externalRecipients
+            let dom = mailDomain
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = ZigveeSMTPClient.deliverExternal(
+                    from: fromAddr,
+                    recipients: extRecips,
+                    rawMessage: rawMsg,
+                    mailDomain: dom,
+                    relayHost: relayHost,
+                    relayPort: relayPort
+                )
             }
         }
 
