@@ -76,11 +76,11 @@ enum DesktopHTTP {
         let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
         let done = DispatchSemaphore(value: 0)
-        var result = Response()
+        let result = LockedValue(Response())
         let task = session.dataTask(with: request) { data, response, error in
-            result.data = data ?? Data()
-            result.status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            result.error = error
+            result.value.data = data ?? Data()
+            result.value.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            result.value.error = error
             done.signal()
         }
         task.resume()
@@ -91,7 +91,7 @@ enum DesktopHTTP {
         } else {
             done.wait()
         }
-        return result
+        return result.value
     }
 
     static func jsonRequest(url: URL, body: [String: Any], headers: [String: String] = [:]) -> URLRequest {
