@@ -74,6 +74,17 @@ struct CLIOptions: Equatable {
     var webDBPath: URL? = nil
     var apiUser: String? = nil
     var apiPassword: String? = nil
+    var fail2banEvent: Bool = false
+    var fail2banImportPath: String? = nil
+    var fail2banBackfillGeoIP: Bool = false
+    var fail2banJail: String = ""
+    var fail2banAction: String = ""
+    var fail2banIP: String = ""
+    var fail2banFailures: Int = 0
+    var fail2banBantime: String = "0"
+    var fail2banDetails: String = ""
+    var fail2banLocation: String = ""
+    var fail2banISP: String = ""
     var gui: Bool = false
     var guiPort: UInt16 = 0
     var guiRoot: URL? = nil
@@ -286,6 +297,28 @@ struct CLIOptions: Equatable {
                 opts.apiUser = try requireValue(arg)
             case "--api-password":
                 opts.apiPassword = try requireValue(arg)
+            case "--fail2ban-event":
+                opts.fail2banEvent = true
+            case "--fail2ban-import":
+                opts.fail2banImportPath = try requireValue(arg)
+            case "--fail2ban-backfill-geoip":
+                opts.fail2banBackfillGeoIP = true
+            case "--jail":
+                opts.fail2banJail = try requireValue(arg)
+            case "--action":
+                opts.fail2banAction = try requireValue(arg)
+            case "--ip":
+                opts.fail2banIP = try requireValue(arg)
+            case "--failures":
+                opts.fail2banFailures = Int(try requireValue(arg)) ?? 0
+            case "--bantime":
+                opts.fail2banBantime = try requireValue(arg)
+            case "--details":
+                opts.fail2banDetails = try requireValue(arg)
+            case "--location":
+                opts.fail2banLocation = try requireValue(arg)
+            case "--isp":
+                opts.fail2banISP = try requireValue(arg)
             case "--gui":
                 opts.gui = true
             case "--gui-port":
@@ -427,6 +460,9 @@ struct CLIOptions: Equatable {
           --web-db <path>           SQLite database file for /api/* REST endpoints (or ZIGVEE_WEB_DB)
           --api-user <user>         Seed/update API username in SQLite (or ZIGVEE_API_USER)
           --api-password <pass>     Seed/update API password in SQLite (or ZIGVEE_API_PASSWORD)
+          --fail2ban-event          Record a Fail2Ban ban/unban event + GeoIP into zigvee.db (--jail, --action, --ip)
+          --fail2ban-import <log>   Import Fail2Ban log events into zigvee.db (use '-' for stdin)
+          --fail2ban-backfill-geoip Resolve missing GeoIP locations in zigvee.db fail2ban_events
           --gui                     Open the Zigvee desktop app window (Windows; served from ./desktop)
           --gui-port <port>         Desktop app local port (default: auto)
           --gui-root <dir>          Directory containing the desktop app files (default: ./desktop next to zigvee)

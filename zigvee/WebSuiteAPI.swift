@@ -11,6 +11,9 @@ import Glibc
 import WinSDK
 #endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // MARK: - Zigvee 100% Swift Web Suite Backend (Portal, Webmail, Chat, Tickets, Timeclock, Cloud Drive, Fail2Ban Security)
 
@@ -3538,5 +3541,229 @@ final class WebSuiteAPI: @unchecked Sendable {
             if ["0", "false", "no"].contains(low) { return false }
         }
         return nil
+    }
+
+    // MARK: - Fail2Ban CLI Event Logger, Cached GeoIP Resolver & Log Importer
+
+    /// Parses Fail2Ban durations like "1800", "30m", "1h", "1d" into integer seconds.
+    static func parseFail2BanDuration(_ raw: String) -> Int {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !s.isEmpty else { return 0 }
+        if let exact = Int(s) { return max(0, exact) }
+        let suffix = s.last
+        let numStr = String(s.dropLast())
+        guard let num = Int(numStr) else { return 0 }
+        switch suffix {
+        case "s": return max(0, num)
+        case "m": return max(0, num * 60)
+        case "h": return max(0, num * 3600)
+        case "d": return max(0, num * 86_400)
+        case "w": return max(0, num * 604_800)
+        default: return 0
+        }
+    }
+
+    static func isPrivateOrReservedIP(_ rawIP: String) -> Bool {
+        let ip = rawIP.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !ip.isEmpty else { return true }
+        if ip == "::1" || ip == "::" || ip.hasPrefix("fc") || ip.hasPrefix("fd") || ip.hasPrefix("fe80:") || ip.hasPrefix("ff") {
+            return true
+        }
+        let v4Str = ip.hasPrefix("::ffff:") ? String(ip.dropFirst("::ffff:".count)) : ip
+        let parts = v4Str.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4 && v4Str.split(separator: ".").count == 4 {
+            let (a, b) = (parts[0], parts[1])
+            if a == 0 || a == 10 || a == 127 || a >= 224 { return true }
+            if a == 169 && b == 254 { return true }
+            if a == 172 && (16...31).contains(b) { return true }
+            if a == 192 && b == 168 { return true }
+            if a == 100 && (64...127).contains(b) { return true }
+            return false
+        }
+        return false
+    }
+
+    static func fetchGeoIPOnline(ip: String) -> (location: String, countryCode: String, isp: String) {
+        let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanIP.isEmpty else { return ("Unknown", "", "") }
+        if isPrivateOrReservedIP(cleanIP) {
+            return ("Private / Reserved", "", "")
+        }
+        if ProcessInfo.processInfo.environment["ZIGVEE_GEOIP_LOOKUP"] == "0" {
+            return ("", "", "")
+        }
+
+        func syncGETJSON(_ urlString: String) -> [String: Any]? {
+            guard let url = URL(string: urlString) else { return nil }
+            var req = URLRequest(url: url, timeoutInterval: 4.0)
+            req.setValue("zigvee-geoip/1.0", forHTTPHeaderField: "User-Agent")
+            let sem = DispatchSemaphore(value: 0)
+            final class Box: @unchecked Sendable { var data: Data? }
+            let box = Box()
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 4.0
+            cfg.timeoutIntervalForResource = 5.0
+            let session = URLSession(configuration: cfg)
+            defer { session.invalidateAndCancel() }
+            session.dataTask(with: req) { d, _, _ in
+                box.data = d
+                sem.signal()
+            }.resume()
+            _ = sem.wait(timeout: .now() + 5.0)
+            guard let d = box.data else { return nil }
+            return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+        }
+
+        let encoded = cleanIP.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanIP
+        // 1. Primary: ipwho.is (HTTPS, no key required)
+        if let data = syncGETJSON("https://ipwho.is/\(encoded)"),
+           Self.extractBool(data["success"]) == true {
+            let parts = [data["city"], data["region"], data["country"]]
+                .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let cc = ((data["country_code"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            var loc = parts.isEmpty ? (cc.isEmpty ? "Unknown" : cc) : parts.joined(separator: ", ")
+            if !cc.isEmpty && !loc.contains("(\(cc))") { loc = "\(loc) (\(cc))" }
+            let conn = (data["connection"] as? [String: Any]) ?? [:]
+            let isp = (((conn["isp"] as? String) ?? (conn["org"] as? String)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (String(loc.prefix(160)), String(cc.prefix(8)), String(isp.prefix(120)))
+        }
+
+        // 2. Fallback: ip-api.com
+        if let data = syncGETJSON("http://ip-api.com/json/\(encoded)?fields=status,country,countryCode,regionName,city,isp"),
+           (data["status"] as? String)?.lowercased() == "success" {
+            let parts = [data["city"], data["regionName"], data["country"]]
+                .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let cc = ((data["countryCode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            var loc = parts.isEmpty ? (cc.isEmpty ? "Unknown" : cc) : parts.joined(separator: ", ")
+            if !cc.isEmpty && !loc.contains("(\(cc))") { loc = "\(loc) (\(cc))" }
+            let isp = ((data["isp"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (String(loc.prefix(160)), String(cc.prefix(8)), String(isp.prefix(120)))
+        }
+
+        return ("", "", "")
+    }
+
+    func resolveGeoIP(ip: String, allowNetwork: Bool = true) -> (location: String, countryCode: String, isp: String) {
+        if let row = queryRow("SELECT location, country_code, isp FROM geoip_cache WHERE ip = ?", [.text(ip)]) {
+            let loc = row.string("location")
+            if !loc.isEmpty {
+                return (loc, row.string("country_code"), row.string("isp"))
+            }
+        }
+        guard allowNetwork else { return ("", "", "") }
+        let res = Self.fetchGeoIPOnline(ip: ip)
+        if !res.location.isEmpty {
+            _ = try? runSQL("""
+                INSERT INTO geoip_cache (ip, location, country_code, isp, looked_up_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(ip) DO UPDATE SET
+                    location = excluded.location,
+                    country_code = excluded.country_code,
+                    isp = excluded.isp,
+                    looked_up_at = CURRENT_TIMESTAMP
+                """, [.text(ip), .text(res.location), .text(res.countryCode), .text(res.isp)])
+        }
+        return res
+    }
+
+    func logFail2BanEvent(
+        jail: String,
+        action: String,
+        ip: String,
+        failures: Int = 0,
+        bantime: Int = 0,
+        details: String = "",
+        createdAt: String? = nil,
+        location: String = "",
+        isp: String = "",
+        allowNetwork: Bool = true
+    ) throws {
+        let cleanJail = jail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanJail.isEmpty, !cleanAction.isEmpty, !cleanIP.isEmpty else {
+            throw NSError(domain: "WebSuiteAPI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Required: --jail, --action, --ip"])
+        }
+        let cleanDetails = String(details.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+        var finalLoc = String(location.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+        var finalISP = String(isp.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+
+        if !finalLoc.isEmpty {
+            let cc = Self.extractCountryCode(rawCC: "", location: finalLoc)
+            _ = try? runSQL("""
+                INSERT INTO geoip_cache (ip, location, country_code, isp, looked_up_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(ip) DO UPDATE SET
+                    location = excluded.location,
+                    country_code = CASE WHEN excluded.country_code != '' THEN excluded.country_code ELSE geoip_cache.country_code END,
+                    isp = CASE WHEN excluded.isp != '' THEN excluded.isp ELSE geoip_cache.isp END,
+                    looked_up_at = CURRENT_TIMESTAMP
+                """, [.text(cleanIP), .text(finalLoc), .text(cc), .text(finalISP)])
+        } else {
+            let resolved = resolveGeoIP(ip: cleanIP, allowNetwork: allowNetwork)
+            finalLoc = resolved.location
+            if finalISP.isEmpty { finalISP = resolved.isp }
+        }
+
+        if let ts = createdAt, !ts.isEmpty {
+            if queryRow("SELECT 1 FROM fail2ban_events WHERE jail = ? AND action = ? AND ip = ? AND created_at = ?", [.text(cleanJail), .text(cleanAction), .text(cleanIP), .text(ts)]) != nil {
+                if !finalLoc.isEmpty {
+                    _ = try? runSQL("UPDATE fail2ban_events SET location = ?, isp = ? WHERE ip = ? AND (location = '' OR location IS NULL)", [.text(finalLoc), .text(finalISP), .text(cleanIP)])
+                }
+                return
+            }
+            _ = try runSQL("""
+                INSERT INTO fail2ban_events (jail, action, ip, failures, bantime, details, location, isp, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, [.text(cleanJail), .text(cleanAction), .text(cleanIP), .int(Int64(failures)), .int(Int64(bantime)), .text(cleanDetails), .text(finalLoc), .text(finalISP), .text(ts)])
+        } else {
+            _ = try runSQL("""
+                INSERT INTO fail2ban_events (jail, action, ip, failures, bantime, details, location, isp)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, [.text(cleanJail), .text(cleanAction), .text(cleanIP), .int(Int64(failures)), .int(Int64(bantime)), .text(cleanDetails), .text(finalLoc), .text(finalISP)])
+        }
+    }
+
+    func importFail2BanLog(lines: [String], allowNetwork: Bool = true) -> Int {
+        guard let re = try? NSRegularExpression(pattern: #"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+\s+fail2ban\.actions\s+\[\d+\]:\s+NOTICE\s+\[([^\]]+)\]\s+(Restore Ban|Ban|Unban)\s+(\S+)"#) else {
+            return 0
+        }
+        var count = 0
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let m = re.firstMatch(in: line, range: NSRange(line.startIndex..<line.endIndex, in: line)),
+                  m.numberOfRanges >= 5,
+                  let r1 = Range(m.range(at: 1), in: line),
+                  let r2 = Range(m.range(at: 2), in: line),
+                  let r3 = Range(m.range(at: 3), in: line),
+                  let r4 = Range(m.range(at: 4), in: line) else { continue }
+            let ts = String(line[r1])
+            let jail = String(line[r2])
+            let rawAction = String(line[r3])
+            let ip = String(line[r4])
+            let act = rawAction.lowercased() == "unban" ? "unban" : "ban"
+            let note = rawAction == "Restore Ban" ? "Restored ban" : ""
+            if (try? logFail2BanEvent(jail: jail, action: act, ip: ip, details: note, createdAt: ts, allowNetwork: allowNetwork)) != nil {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    func backfillFail2BanGeoIP() -> Int {
+        let rows = queryRows("SELECT DISTINCT ip FROM fail2ban_events WHERE location = '' OR location IS NULL")
+        var updated = 0
+        for r in rows {
+            let ip = r.string("ip")
+            guard !ip.isEmpty else { continue }
+            let res = resolveGeoIP(ip: ip, allowNetwork: true)
+            if !res.location.isEmpty {
+                let ch = (try? runSQL("UPDATE fail2ban_events SET location = ?, isp = ? WHERE ip = ? AND (location = '' OR location IS NULL)", [.text(res.location), .text(res.isp), .text(ip)]))?.changes ?? 0
+                updated += ch
+            }
+        }
+        return updated
     }
 }

@@ -1840,5 +1840,44 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertEqual(jsonObj(meSeeded.data)["is_admin"] as? Bool, true)
         let f2bSeeded = try suiteReq("GET", "/api/security/fail2ban", cookie: seededCookie)
         XCTAssertEqual(f2bSeeded.status, 200)
+
+        // 9. 100% Swift Fail2Ban CLI event logger, duration parser, log importer & GeoIP cache
+        XCTAssertEqual(WebSuiteAPI.parseFail2BanDuration("30m"), 1800)
+        XCTAssertEqual(WebSuiteAPI.parseFail2BanDuration("1h"), 3600)
+        XCTAssertEqual(WebSuiteAPI.parseFail2BanDuration("900"), 900)
+        XCTAssertTrue(WebSuiteAPI.isPrivateOrReservedIP("127.0.0.1"))
+        XCTAssertTrue(WebSuiteAPI.isPrivateOrReservedIP("192.168.1.5"))
+        XCTAssertFalse(WebSuiteAPI.isPrivateOrReservedIP("203.0.113.42"))
+
+        let f2bOpts = try CLIOptions.parse([
+            "zigvee", "--fail2ban-event", "--web-db", dbURL.path,
+            "--jail", "sshd", "--action", "ban", "--ip", "203.0.113.42",
+            "--failures", "3", "--bantime", "30m"
+        ])
+        XCTAssertTrue(f2bOpts.fail2banEvent)
+        XCTAssertEqual(f2bOpts.fail2banJail, "sshd")
+        XCTAssertEqual(f2bOpts.fail2banAction, "ban")
+        XCTAssertEqual(f2bOpts.fail2banIP, "203.0.113.42")
+        XCTAssertEqual(f2bOpts.fail2banFailures, 3)
+
+        let directSuite = try WebSuiteAPI(databaseURL: dbURL)
+        defer { directSuite.close() }
+        try directSuite.logFail2BanEvent(
+            jail: "sshd", action: "ban", ip: "203.0.113.42",
+            failures: 3, bantime: 1800, location: "Austin, Texas, United States (US)", isp: "ExampleNet",
+            allowNetwork: false
+        )
+        let importedCount = directSuite.importFail2BanLog(lines: [
+            "2026-12-28 08:00:01,123 fail2ban.actions [100]: NOTICE [sshd] Ban 198.51.100.7",
+            "2026-12-28 08:30:01,456 fail2ban.actions [100]: NOTICE [sshd] Unban 198.51.100.7"
+        ], allowNetwork: false)
+        XCTAssertEqual(importedCount, 2)
+
+        let f2bAfter = try suiteReq("GET", "/api/security/fail2ban", cookie: seededCookie)
+        XCTAssertEqual(f2bAfter.status, 200)
+        let f2bSummary = try XCTUnwrap(jsonObj(f2bAfter.data)["summary"] as? [String: Any])
+        XCTAssertEqual(f2bSummary["total_bans"] as? Int, 2)
+        XCTAssertEqual(f2bSummary["total_unbans"] as? Int, 1)
+        XCTAssertEqual(f2bSummary["active_bans"] as? Int, 1)
     }
 }
