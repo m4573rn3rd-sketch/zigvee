@@ -1,0 +1,35 @@
+name: Zigvee Linux ARM64
+
+# Runs on a self-hosted Raspberry Pi. This repository is public, so never add a
+# pull_request trigger here. A fork can still propose one in its own copy, so keep
+# "Require approval for all external contributors" on in Settings > Actions > General.
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-arm64
+  cancel-in-progress: true
+
+jobs:
+  build-test-linux-arm64:
+    runs-on: [ self-hosted, linux, arm64, zigvee-pi ]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Zigvee
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run SwiftPM Unit Tests
+        run: swift test
+
+      - name: Build Release zigvee Binary
+        run: swift build -c release
+
+      - name: Check the binary starts
+        run: .build/release/zigvee --help > /dev/null

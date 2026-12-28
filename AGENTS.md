@@ -60,6 +60,8 @@ swift build -c release
 ```
 Pushing to `main` automatically runs `.github/workflows/ci-and-deploy.yml` on the self-hosted Linux runner (`zigvee.com`), running `swift test`, building the Release binary, updating `SHA256SUMS.txt`, and deploying `website/`.
 
+The same push also runs `.github/workflows/pi-arm64.yml` on a self-hosted Raspberry Pi, which builds and tests Linux ARM64 but deploys nothing. The repository is public: never give that workflow a `pull_request` trigger.
+
 ---
 
 ## 4. Key Files & Docs

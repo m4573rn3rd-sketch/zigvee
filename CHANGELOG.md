@@ -9,6 +9,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ---
 
 ### Fixed
+- **[All]** Tests no longer write to fixed names in the shared temp folder, which crashed them when another user account had run them first.
 - **[All]** Fixed five AutoLoop faults behind most of 72 recorded overnight failures: the model is now shown real member signatures instead of local variables, sees every method name already in use, gets error summaries without warning noise, has 30 minutes per remote reply (cut-off replies are reported as timeouts), and no longer turns its own wrong guesses into "lessons". Useful lessons from those runs are now built in.
 - **[Web/API]** Security: an MCP server running without a key or login no longer lets other machines or other websites load or run hot-swap code. Remote hot-swap now needs `--mcp-api-key` or a login; requests from the same machine still work.
 - **[All]** Stored JEPA memory vectors are recomputed after training, so searches no longer compare vectors from different encoder versions.
@@ -16,6 +17,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[Linux]** Every push to `main` is now also built and tested on Linux ARM64 by a self-hosted Raspberry Pi runner (`.github/workflows/pi-arm64.yml`). It never runs pull requests, and it does not deploy.
 - **[All]** Connected JEPA and Hot-Swap to the whole program through one shared Swift runtime (`zigvee/ZigveeRuntime.swift`), used by CLI chat, `LocalTools`, `LocalRAG`, the desktop backend, the MCP server and AutoLoop:
   - Hot modules can now extend Zigvee: `tool_<name>` adds or replaces a chat/MCP tool, `hook_chat` adds context to a turn, `hook_rag` reorders search results. Saved modules are restored at startup after a SHA-256 check, and loads/unloads reach other running Zigvee processes that share `zigvee.db`.
   - JEPA reranks RAG hits, recalls past tool results for similar requests (local models only), scores replies, and orders curated AutoLoop tasks by past success. `learnFromEpisodes()` keeps new weights only if held-out episodes improve.
