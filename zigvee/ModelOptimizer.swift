@@ -1138,3 +1138,10 @@ extension ModelBenchmarker {
         return sum / Float(values.count)
     }
 }
+
+extension ModelBenchmarker {
+    static func calculateMaxLatency(_ results: [Float]) -> Float {
+        guard !results.isEmpty else { return 0.0 }
+        return results.max() ?? 0.0
+    }
+}
