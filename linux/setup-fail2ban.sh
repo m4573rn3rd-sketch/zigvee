@@ -45,6 +45,12 @@ if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files "$SERVICE_N
   if [ -z "$DB_PATH" ]; then
     DB_PATH="$(printf '%s\n' "$UNIT_TEXT" | grep -oE 'ZIGVEE_WEB_DB=[^[:space:]"'\'']+' | tail -n 1 | sed 's/^ZIGVEE_WEB_DB=//' || true)"
   fi
+  if [ -z "$DB_PATH" ]; then
+    ENV_FILE="$(printf '%s\n' "$UNIT_TEXT" | awk -F= '/^[[:space:]]*EnvironmentFile=/{f=$2} END{gsub(/^[[:space:]-]+|[[:space:]]+$/,"",f); print f}')"
+    if [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ]; then
+      DB_PATH="$(grep -oE '^ZIGVEE_WEB_DB=[^[:space:]"'\'']+' "$ENV_FILE" | tail -n 1 | sed 's/^ZIGVEE_WEB_DB=//' || true)"
+    fi
+  fi
 fi
 
 if [ -z "$SVC_USER" ]; then
