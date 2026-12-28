@@ -92,6 +92,9 @@ struct CLIOptions: Equatable {
     var autoloopMaxIterations: Int = 40
     var autoloopBranch: String = "autoloop/local-ai-improvements"
     var showAutoloopReport: Bool = false
+    var wikiLoop: Bool = false
+    var wikiDir: URL = expandPath("~/Downloads/source/zigvee.wiki")
+    var wikiBranch: String = "docs/local-ai-wiki-loop"
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -336,6 +339,12 @@ struct CLIOptions: Equatable {
                 opts.autoloopBranch = try requireValue(arg)
             case "--autoloop-report":
                 opts.showAutoloopReport = true
+            case "--wiki-loop":
+                opts.wikiLoop = true
+            case "--wiki-dir":
+                opts.wikiDir = expandPath(try requireValue(arg))
+            case "--wiki-branch":
+                opts.wikiBranch = try requireValue(arg)
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts
