@@ -199,11 +199,24 @@ final class WebSuiteAPI: @unchecked Sendable {
             body_text TEXT NOT NULL DEFAULT '',
             body_html TEXT NOT NULL DEFAULT '',
             raw_headers TEXT NOT NULL DEFAULT '',
+            raw_rfc822 TEXT NOT NULL DEFAULT '',
             message_id TEXT DEFAULT '',
             is_read INTEGER NOT NULL DEFAULT 0,
             is_starred INTEGER NOT NULL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        """)
+        ensureColumnLocked(table: "emails", column: "raw_rfc822", definition: "TEXT NOT NULL DEFAULT ''")
+        try execLocked("""
+        CREATE TABLE IF NOT EXISTS imap_mailboxes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            subscribed INTEGER NOT NULL DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, name COLLATE NOCASE),
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
         """)

@@ -1470,14 +1470,20 @@ final class BuiltInMailServer: @unchecked Sendable {
         let subject: String
         let bodyText: String
         let bodyHTML: String
+        let rawHeaders: String
+        let rawRFC822: String
         let messageId: String
         let isRead: Bool
         let isStarred: Bool
         let createdAt: String
     }
 
+    private func imapCapabilityString(stream: MailSocketStream) -> String {
+        "IMAP4rev1 LITERAL+ UIDPLUS ID NAMESPACE AUTH=PLAIN" + ((!stream.isTLS && currentTLSContext() != nil) ? " STARTTLS" : "")
+    }
+
     private func handleIMAPSession(stream: MailSocketStream) {
-        stream.write("* OK [CAPABILITY IMAP4rev1 LITERAL+ AUTH=PLAIN\(stream.isTLS ? "" : (currentTLSContext() != nil ? " STARTTLS" : ""))] Zigvee Swift IMAP4rev1 ready\r\n")
+        stream.write("* OK [CAPABILITY \(imapCapabilityString(stream: stream))] Zigvee Swift IMAP4rev1 ready\r\n")
 
         var authedUser: (id: Int64, username: String)? = nil
         var selectedFolder: String? = nil
@@ -1496,10 +1502,14 @@ final class BuiltInMailServer: @unchecked Sendable {
 
             switch cmd {
             case "CAPABILITY":
-                let caps = "IMAP4rev1 LITERAL+ AUTH=PLAIN" + ((!stream.isTLS && currentTLSContext() != nil) ? " STARTTLS" : "")
+                let caps = imapCapabilityString(stream: stream)
                 stream.write("* CAPABILITY \(caps)\r\n\(tag) OK CAPABILITY completed\r\n")
 
             case "NOOP", "CHECK":
+                if let user = authedUser, let folder = selectedFolder {
+                    let count = fetchEmails(userId: user.id, folder: folder).count
+                    stream.write("* \(count) EXISTS\r\n")
+                }
                 stream.write("\(tag) OK \(cmd) completed\r\n")
 
             case "LOGOUT":
@@ -1520,7 +1530,7 @@ final class BuiltInMailServer: @unchecked Sendable {
                 }
                 if let u = authenticateUser(rawUsername: tokens[0], password: tokens[1]) {
                     authedUser = u
-                    stream.write("\(tag) OK LOGIN completed\r\n")
+                    stream.write("\(tag) OK [CAPABILITY \(imapCapabilityString(stream: stream))] LOGIN completed\r\n")
                 } else {
                     stream.write("\(tag) NO LOGIN failed\r\n")
                 }
@@ -1545,7 +1555,7 @@ final class BuiltInMailServer: @unchecked Sendable {
                     let pass = fields.count >= 3 ? fields[2] : (fields.count >= 2 ? fields[1] : "")
                     if let u = authenticateUser(rawUsername: user, password: pass) {
                         authedUser = u
-                        stream.write("\(tag) OK AUTHENTICATE completed\r\n")
+                        stream.write("\(tag) OK [CAPABILITY \(imapCapabilityString(stream: stream))] AUTHENTICATE completed\r\n")
                     } else {
                         stream.write("\(tag) NO Authentication failed\r\n")
                     }
@@ -1560,24 +1570,76 @@ final class BuiltInMailServer: @unchecked Sendable {
                 stream.write("* NAMESPACE ((\"\" \"/\")) NIL NIL\r\n\(tag) OK NAMESPACE completed\r\n")
 
             case "LIST", "LSUB":
-                guard authedUser != nil else { stream.write("\(tag) NO Not authenticated\r\n"); continue }
+                guard let user = authedUser else { stream.write("\(tag) NO Not authenticated\r\n"); continue }
                 let tokens = parseIMAPTokens(args)
+                let reference = tokens.first ?? ""
                 let pattern = tokens.count >= 2 ? tokens[1] : "*"
                 if pattern.isEmpty {
                     stream.write("* \(cmd) (\\Noselect) \"/\" \"\"\r\n")
                 } else {
-                    let boxes: [(name: String, attrs: String)] = [
-                        ("INBOX", "\\HasNoChildren"),
-                        ("Sent", "\\HasNoChildren \\Sent"),
-                        ("Drafts", "\\HasNoChildren \\Drafts"),
-                        ("Trash", "\\HasNoChildren \\Trash")
-                    ]
+                    let boxes = listUserMailboxes(userId: user.id, subscribedOnly: cmd == "LSUB")
                     for b in boxes {
-                        if pattern == "*" || pattern == "%" || b.name.lowercased() == pattern.lowercased() {
-                            stream.write("* \(cmd) (\(b.attrs)) \"/\" \"\(b.name)\"\r\n")
+                        if imapMailboxMatches(name: b.name, reference: reference, pattern: pattern) {
+                            stream.write("* \(cmd) (\(b.attrs)) \"/\" \(imapQuote(b.name))\r\n")
                         }
                     }
                 }
+                stream.write("\(tag) OK \(cmd) completed\r\n")
+
+            case "CREATE":
+                guard let user = authedUser else { stream.write("\(tag) NO Not authenticated\r\n"); continue }
+                let rawName = parseIMAPTokens(args).first ?? ""
+                let cleanName = normalizeIMAPMailboxName(rawName)
+                guard !cleanName.isEmpty else {
+                    stream.write("\(tag) BAD CREATE requires mailbox name\r\n"); continue
+                }
+                if cleanName.lowercased() == "inbox" {
+                    stream.write("\(tag) NO [ALREADYEXISTS] INBOX already exists\r\n"); continue
+                }
+                if createUserMailbox(userId: user.id, name: cleanName) {
+                    stream.write("\(tag) OK CREATE completed\r\n")
+                } else {
+                    stream.write("\(tag) NO [ALREADYEXISTS] Mailbox already exists\r\n")
+                }
+
+            case "DELETE":
+                guard let user = authedUser else { stream.write("\(tag) NO Not authenticated\r\n"); continue }
+                let rawName = parseIMAPTokens(args).first ?? ""
+                let cleanName = normalizeIMAPMailboxName(rawName)
+                guard !cleanName.isEmpty else {
+                    stream.write("\(tag) BAD DELETE requires mailbox name\r\n"); continue
+                }
+                if cleanName.lowercased() == "inbox" {
+                    stream.write("\(tag) NO Cannot delete INBOX\r\n"); continue
+                }
+                deleteUserMailbox(userId: user.id, name: cleanName)
+                stream.write("\(tag) OK DELETE completed\r\n")
+
+            case "RENAME":
+                guard let user = authedUser else { stream.write("\(tag) NO Not authenticated\r\n"); continue }
+                let tokens = parseIMAPTokens(args)
+                guard tokens.count >= 2 else {
+                    stream.write("\(tag) BAD RENAME requires old and new mailbox names\r\n"); continue
+                }
+                let oldName = normalizeIMAPMailboxName(tokens[0])
+                let newName = normalizeIMAPMailboxName(tokens[1])
+                guard !oldName.isEmpty, !newName.isEmpty else {
+                    stream.write("\(tag) BAD Invalid mailbox name\r\n"); continue
+                }
+                if oldName.lowercased() == "inbox" {
+                    stream.write("\(tag) NO Cannot rename INBOX\r\n"); continue
+                }
+                renameUserMailbox(userId: user.id, oldName: oldName, newName: newName)
+                stream.write("\(tag) OK RENAME completed\r\n")
+
+            case "SUBSCRIBE", "UNSUBSCRIBE":
+                guard let user = authedUser else { stream.write("\(tag) NO Not authenticated\r\n"); continue }
+                let rawName = parseIMAPTokens(args).first ?? ""
+                let cleanName = normalizeIMAPMailboxName(rawName)
+                guard !cleanName.isEmpty else {
+                    stream.write("\(tag) BAD \(cmd) requires mailbox name\r\n"); continue
+                }
+                setMailboxSubscription(userId: user.id, name: cleanName, subscribed: cmd == "SUBSCRIBE")
                 stream.write("\(tag) OK \(cmd) completed\r\n")
 
             case "STATUS":
@@ -1595,7 +1657,7 @@ final class BuiltInMailServer: @unchecked Sendable {
                 if upArgs.contains("UIDNEXT") { items.append("UIDNEXT \(uidNext)") }
                 if upArgs.contains("UIDVALIDITY") { items.append("UIDVALIDITY 1") }
                 if upArgs.contains("UNSEEN") { items.append("UNSEEN \(unseen)") }
-                stream.write("* STATUS \"\(boxName)\" (\(items.joined(separator: " ")))\r\n\(tag) OK STATUS completed\r\n")
+                stream.write("* STATUS \(imapQuote(boxName)) (\(items.joined(separator: " ")))\r\n\(tag) OK STATUS completed\r\n")
 
             case "SELECT", "EXAMINE":
                 guard let user = authedUser else { stream.write("\(tag) NO Not authenticated\r\n"); continue }
@@ -1612,7 +1674,7 @@ final class BuiltInMailServer: @unchecked Sendable {
                 resp += "* OK [UIDVALIDITY 1] UIDs valid\r\n"
                 resp += "* OK [UIDNEXT \(uidNext)] Predicted next UID\r\n"
                 resp += "* FLAGS (\\Seen \\Flagged \\Deleted \\Draft \\Answered)\r\n"
-                resp += "* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted \\Draft \\*)] Limited\r\n"
+                resp += "* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted \\Draft \\Answered \\*)] Limited\r\n"
                 resp += "\(tag) OK [\(modeTag)] \(cmd) completed\r\n"
                 stream.write(resp)
 
@@ -1628,8 +1690,7 @@ final class BuiltInMailServer: @unchecked Sendable {
                 guard let user = authedUser, let folder = selectedFolder else {
                     stream.write("\(tag) NO Select a mailbox first\r\n"); continue
                 }
-                expungeDeleted(userId: user.id, folder: folder, uids: deletedUIDs)
-                deletedUIDs.removeAll()
+                performIMAPExpunge(stream: stream, userId: user.id, folder: folder, deletedUIDs: &deletedUIDs, uidFilter: nil)
                 stream.write("\(tag) OK EXPUNGE completed\r\n")
 
             case "UID":
@@ -1676,19 +1737,16 @@ final class BuiltInMailServer: @unchecked Sendable {
         let rows = fetchEmails(userId: userId, folder: folder)
 
         switch cmd {
-        case "SEARCH":
-            let up = args.uppercased()
-            var matched: [Int64] = []
-            for (idx, row) in rows.enumerated() {
-                var ok = true
-                if up.contains("UNSEEN") && row.isRead { ok = false }
-                if up.contains("SEEN") && !up.contains("UNSEEN") && !row.isRead { ok = false }
-                if up.contains("FLAGGED") && !up.contains("UNFLAGGED") && !row.isStarred { ok = false }
-                if up.contains("UNFLAGGED") && row.isStarred { ok = false }
-                if ok {
-                    matched.append(isUID ? row.id : Int64(idx + 1))
-                }
+        case "EXPUNGE":
+            guard isUID else {
+                stream.write("\(tag) BAD Use EXPUNGE without sequence argument\r\n"); return
             }
+            let uidSpec = args.trimmingCharacters(in: .whitespacesAndNewlines)
+            performIMAPExpunge(stream: stream, userId: userId, folder: folder, deletedUIDs: &deletedUIDs, uidFilter: uidSpec.isEmpty ? nil : uidSpec)
+            stream.write("\(tag) OK UID EXPUNGE completed\r\n")
+
+        case "SEARCH":
+            let matched = evaluateIMAPSearch(args: args, rows: rows, isUID: isUID, deletedUIDs: deletedUIDs)
             let list = matched.map(String.init).joined(separator: " ")
             stream.write("* SEARCH\(list.isEmpty ? "" : " \(list)")\r\n\(tag) OK SEARCH completed\r\n")
 
@@ -1696,40 +1754,98 @@ final class BuiltInMailServer: @unchecked Sendable {
             let fParts = args.split(separator: " ", maxSplits: 1).map(String.init)
             guard fParts.count >= 2 else { stream.write("\(tag) BAD FETCH syntax\r\n"); return }
             let seqSet = fParts[0]
-            let spec = fParts[1].uppercased()
+            let fetchItems = parseIMAPFetchItems(fParts[1])
             let targets = selectSequence(rows: rows, spec: seqSet, isUID: isUID)
             for (seqNum, row) in targets {
                 let rawRFC = buildRawMessage(for: row)
                 let rawStr = String(decoding: rawRFC, as: UTF8.self)
-                let flags = formatIMAPFlags(row: row, deletedUIDs: deletedUIDs)
-                var items: [String] = []
-                if spec.contains("UID") || isUID { items.append("UID \(row.id)") }
-                if spec.contains("FLAGS") { items.append("FLAGS (\(flags))") }
-                if spec.contains("INTERNALDATE") { items.append("INTERNALDATE \"\(imapDate(row.createdAt))\"") }
-                if spec.contains("RFC822.SIZE") { items.append("RFC822.SIZE \(rawRFC.count)") }
-                if spec.contains("ENVELOPE") { items.append("ENVELOPE \(buildIMAPEnvelope(row: row))") }
+                var markedSeen = false
+                var hasUID = false
+                var partsData: [Data] = []
 
-                if spec.contains("BODY.PEEK[HEADER") || spec.contains("BODY[HEADER") || spec.contains("RFC822.HEADER") {
-                    let hdrPart = rawStr.components(separatedBy: "\r\n\r\n").first.map { $0 + "\r\n\r\n" } ?? ""
-                    let label = spec.contains("RFC822.HEADER") ? "RFC822.HEADER" : "BODY[HEADER]"
-                    items.append("\(label) {\(hdrPart.utf8.count)}\r\n\(hdrPart)")
-                } else if spec.contains("BODY.PEEK[TEXT]") || spec.contains("BODY[TEXT]") || spec.contains("RFC822.TEXT") {
-                    let comps = rawStr.components(separatedBy: "\r\n\r\n")
-                    let bodyPart = comps.count > 1 ? comps.dropFirst().joined(separator: "\r\n\r\n") : ""
-                    let label = spec.contains("RFC822.TEXT") ? "RFC822.TEXT" : "BODY[TEXT]"
-                    items.append("\(label) {\(bodyPart.utf8.count)}\r\n\(bodyPart)")
-                } else if spec.contains("BODY[]") || spec.contains("BODY.PEEK[]") || spec.contains("RFC822") && !spec.contains("RFC822.SIZE") {
-                    let label = (spec.contains("RFC822") && !spec.contains("BODY")) ? "RFC822" : "BODY[]"
-                    items.append("\(label) {\(rawRFC.count)}\r\n\(rawStr)")
-                    if !spec.contains("PEEK") && !row.isRead {
-                        updateEmailFlag(emailId: row.id, column: "is_read", value: true)
+                for item in fetchItems {
+                    let up = item.uppercased()
+                    if up == "UID" {
+                        if !hasUID {
+                            partsData.append(Data("UID \(row.id)".utf8))
+                            hasUID = true
+                        }
+                    } else if up == "FLAGS" {
+                        let flags = formatIMAPFlags(row: row, deletedUIDs: deletedUIDs)
+                        partsData.append(Data("FLAGS (\(flags))".utf8))
+                    } else if up == "INTERNALDATE" {
+                        partsData.append(Data("INTERNALDATE \"\(imapDate(row.createdAt))\"".utf8))
+                    } else if up == "RFC822.SIZE" {
+                        partsData.append(Data("RFC822.SIZE \(rawRFC.count)".utf8))
+                    } else if up == "ENVELOPE" {
+                        partsData.append(Data("ENVELOPE \(buildIMAPEnvelope(row: row))".utf8))
+                    } else if up == "BODYSTRUCTURE" || up == "BODY" {
+                        let bs = buildIMAPBodyStructure(rawStr: rawStr, byteCount: rawRFC.count)
+                        partsData.append(Data("\(up) \(bs)".utf8))
+                    } else if up == "RFC822.HEADER" {
+                        let hdrData = Data(extractRawHeaderBlock(from: rawStr).utf8)
+                        var d = Data("RFC822.HEADER {\(hdrData.count)}\r\n".utf8)
+                        d.append(hdrData)
+                        partsData.append(d)
+                    } else if up == "RFC822.TEXT" {
+                        let bodyData = Data(extractRawBodyBlock(from: rawStr).utf8)
+                        var d = Data("RFC822.TEXT {\(bodyData.count)}\r\n".utf8)
+                        d.append(bodyData)
+                        partsData.append(d)
+                        markedSeen = true
+                    } else if up == "RFC822" {
+                        var d = Data("RFC822 {\(rawRFC.count)}\r\n".utf8)
+                        d.append(rawRFC)
+                        partsData.append(d)
+                        markedSeen = true
+                    } else if up.hasPrefix("BODY.PEEK[") || up.hasPrefix("BODY[") {
+                        let isPeek = up.hasPrefix("BODY.PEEK[")
+                        if let openBracket = item.firstIndex(of: "["),
+                           let closeBracket = item.lastIndex(of: "]"),
+                           openBracket < closeBracket {
+                            let section = String(item[item.index(after: openBracket)..<closeBracket])
+                            let suffix = String(item[item.index(after: closeBracket)...])
+                            var payload = extractIMAPBodySection(section: section, rawRFC: rawRFC, rawStr: rawStr)
+                            var partialTag = ""
+                            if suffix.hasPrefix("<"), let dot = suffix.firstIndex(of: "."), let closeAngle = suffix.firstIndex(of: ">"), dot < closeAngle {
+                                let origin = Int(suffix[suffix.index(after: suffix.startIndex)..<dot]) ?? 0
+                                let length = Int(suffix[suffix.index(after: dot)..<closeAngle]) ?? payload.count
+                                if origin >= payload.count {
+                                    payload = Data()
+                                } else {
+                                    let end = min(payload.count, origin + max(0, length))
+                                    payload = payload.subdata(in: origin..<end)
+                                }
+                                partialTag = "<\(origin)>"
+                            }
+                            let label = "BODY[\(section)]\(partialTag)"
+                            var d = Data("\(label) {\(payload.count)}\r\n".utf8)
+                            d.append(payload)
+                            partsData.append(d)
+                            if !isPeek { markedSeen = true }
+                        }
                     }
                 }
-                if items.isEmpty {
-                    items.append("UID \(row.id)")
-                    items.append("FLAGS (\(flags))")
+
+                if isUID && !hasUID {
+                    partsData.insert(Data("UID \(row.id)".utf8), at: 0)
                 }
-                stream.write("* \(seqNum) FETCH (\(items.joined(separator: " ")))\r\n")
+                if partsData.isEmpty {
+                    let flags = formatIMAPFlags(row: row, deletedUIDs: deletedUIDs)
+                    partsData.append(Data("UID \(row.id)".utf8))
+                    partsData.append(Data("FLAGS (\(flags))".utf8))
+                }
+                if markedSeen && !row.isRead {
+                    updateEmailFlag(emailId: row.id, column: "is_read", value: true)
+                }
+
+                var resp = Data("* \(seqNum) FETCH (".utf8)
+                for (i, part) in partsData.enumerated() {
+                    if i > 0 { resp.append(0x20) }
+                    resp.append(part)
+                }
+                resp.append(Data(")\r\n".utf8))
+                stream.writeData(resp)
             }
             stream.write("\(tag) OK FETCH completed\r\n")
 
@@ -1771,12 +1887,23 @@ final class BuiltInMailServer: @unchecked Sendable {
         case "COPY":
             let cParts = args.split(separator: " ", maxSplits: 1).map(String.init)
             guard cParts.count >= 2 else { stream.write("\(tag) BAD COPY syntax\r\n"); return }
-            let destFolder = mapIMAPFolder(parseIMAPTokens(cParts[1]).first ?? "INBOX")
+            let rawDest = parseIMAPTokens(cParts[1]).first ?? "INBOX"
+            let destFolder = mapIMAPFolder(rawDest)
+            ensureCustomMailboxIfNeeded(userId: userId, rawName: rawDest, mappedFolder: destFolder)
             let targets = selectSequence(rows: rows, spec: cParts[0], isUID: isUID)
+            var srcUIDs: [String] = []
+            var dstUIDs: [String] = []
             for (_, row) in targets {
-                copyEmail(emailId: row.id, userId: userId, destFolder: destFolder)
+                if let newId = copyEmail(emailId: row.id, userId: userId, destFolder: destFolder) {
+                    srcUIDs.append("\(row.id)")
+                    dstUIDs.append("\(newId)")
+                }
             }
-            stream.write("\(tag) OK COPY completed\r\n")
+            if !srcUIDs.isEmpty {
+                stream.write("\(tag) OK [COPYUID 1 \(srcUIDs.joined(separator: ",")) \(dstUIDs.joined(separator: ","))] COPY completed\r\n")
+            } else {
+                stream.write("\(tag) OK COPY completed\r\n")
+            }
 
         default:
             stream.write("\(tag) BAD Unsupported command \(cmd)\r\n")
@@ -1785,7 +1912,8 @@ final class BuiltInMailServer: @unchecked Sendable {
 
     private func handleIMAPAppend(stream: MailSocketStream, tag: String, args: String, userId: Int64) {
         let tokens = parseIMAPTokens(args)
-        let destFolder = mapIMAPFolder(tokens.first ?? "Sent")
+        let rawBox = tokens.first ?? "Sent"
+        let destFolder = mapIMAPFolder(rawBox)
         guard let openBrace = args.lastIndex(of: "{"),
               let closeBrace = args.lastIndex(of: "}"),
               openBrace < closeBrace else {
@@ -1804,10 +1932,49 @@ final class BuiltInMailServer: @unchecked Sendable {
             stream.write("\(tag) BAD Truncated APPEND data\r\n"); return
         }
         _ = stream.readLine() // consume trailing CRLF
+        ensureCustomMailboxIfNeeded(userId: userId, rawName: rawBox, mappedFolder: destFolder)
         let parsed = ZigveeMIME.parse(rawData: literal)
-        let isRead = args.uppercased().contains("\\SEEN") || destFolder == "sent"
-        _ = storeEmailInSQLite(userId: userId, folder: destFolder, parsed: parsed, isRead: isRead)
-        stream.write("\(tag) OK APPEND completed\r\n")
+        let metaPrefix = String(args[..<openBrace]).uppercased()
+        let isRead = metaPrefix.contains("\\SEEN") || destFolder == "sent"
+        let isStarred = metaPrefix.contains("\\FLAGGED")
+        let rawRFC822 = String(decoding: literal, as: UTF8.self)
+        if let newId = storeEmailInSQLite(
+            userId: userId,
+            folder: destFolder,
+            parsed: parsed,
+            isRead: isRead,
+            isStarred: isStarred,
+            rawRFC822: rawRFC822
+        ) {
+            stream.write("\(tag) OK [APPENDUID 1 \(newId)] APPEND completed\r\n")
+        } else {
+            stream.write("\(tag) NO APPEND failed\r\n")
+        }
+    }
+
+    private func performIMAPExpunge(
+        stream: MailSocketStream,
+        userId: Int64,
+        folder: String,
+        deletedUIDs: inout Set<Int64>,
+        uidFilter: String?
+    ) {
+        guard !deletedUIDs.isEmpty else { return }
+        let rows = fetchEmails(userId: userId, folder: folder)
+        let allowedUIDs: Set<Int64>? = uidFilter.map { Set(selectSequence(rows: rows, spec: $0, isUID: true).map { $0.1.id }) }
+        var toExpunge: [(Int, Int64)] = []
+        for (idx, row) in rows.enumerated() {
+            if deletedUIDs.contains(row.id) && (allowedUIDs == nil || allowedUIDs!.contains(row.id)) {
+                toExpunge.append((idx + 1, row.id))
+            }
+        }
+        guard !toExpunge.isEmpty else { return }
+        let uidSet = Set(toExpunge.map { $0.1 })
+        expungeDeleted(userId: userId, folder: folder, uids: uidSet)
+        for (seqNum, uid) in toExpunge.reversed() {
+            deletedUIDs.remove(uid)
+            stream.write("* \(seqNum) EXPUNGE\r\n")
+        }
     }
 
     // MARK: - SQLite Mail Operations
@@ -1852,12 +2019,19 @@ final class BuiltInMailServer: @unchecked Sendable {
         return sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : nil
     }
 
-    private func storeEmailInSQLite(userId: Int64, folder: String, parsed: ParsedMIMEEmail, isRead: Bool) -> Int64? {
+    private func storeEmailInSQLite(
+        userId: Int64,
+        folder: String,
+        parsed: ParsedMIMEEmail,
+        isRead: Bool,
+        isStarred: Bool = false,
+        rawRFC822: String = ""
+    ) -> Int64? {
         dbLock.lock()
         guard let db else { dbLock.unlock(); return nil }
         let sql = """
-        INSERT INTO emails (user_id, folder, prev_folder, sender, recipient, cc, subject, body_text, body_html, raw_headers, message_id, is_read, is_starred)
-        VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        INSERT INTO emails (user_id, folder, prev_folder, sender, recipient, cc, subject, body_text, body_html, raw_headers, raw_rfc822, message_id, is_read, is_starred)
+        VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
         var stmt: OpaquePointer?
         var emailId: Int64? = nil
@@ -1871,8 +2045,10 @@ final class BuiltInMailServer: @unchecked Sendable {
             sqlite3_bind_text(stmt, 7, parsed.bodyText, -1, Self.transient)
             sqlite3_bind_text(stmt, 8, parsed.bodyHTML, -1, Self.transient)
             sqlite3_bind_text(stmt, 9, parsed.rawHeaders, -1, Self.transient)
-            sqlite3_bind_text(stmt, 10, parsed.messageId, -1, Self.transient)
-            sqlite3_bind_int(stmt, 11, isRead ? 1 : 0)
+            sqlite3_bind_text(stmt, 10, rawRFC822, -1, Self.transient)
+            sqlite3_bind_text(stmt, 11, parsed.messageId, -1, Self.transient)
+            sqlite3_bind_int(stmt, 12, isRead ? 1 : 0)
+            sqlite3_bind_int(stmt, 13, isStarred ? 1 : 0)
             if sqlite3_step(stmt) == SQLITE_DONE {
                 emailId = sqlite3_last_insert_rowid(db)
             }
@@ -1911,7 +2087,7 @@ final class BuiltInMailServer: @unchecked Sendable {
         guard let db else { return [] }
         var stmt: OpaquePointer?
         let sql = """
-        SELECT id, folder, sender, recipient, cc, subject, body_text, body_html, message_id, is_read, is_starred, created_at
+        SELECT id, folder, sender, recipient, cc, subject, body_text, body_html, raw_headers, raw_rfc822, message_id, is_read, is_starred, created_at
         FROM emails WHERE user_id = ? AND folder = ? ORDER BY id ASC
         """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
@@ -1924,10 +2100,11 @@ final class BuiltInMailServer: @unchecked Sendable {
             out.append(IMAPEmailRow(
                 id: sqlite3_column_int64(stmt, 0),
                 folder: col(1), sender: col(2), recipient: col(3), cc: col(4),
-                subject: col(5), bodyText: col(6), bodyHTML: col(7), messageId: col(8),
-                isRead: sqlite3_column_int(stmt, 9) != 0,
-                isStarred: sqlite3_column_int(stmt, 10) != 0,
-                createdAt: col(11)
+                subject: col(5), bodyText: col(6), bodyHTML: col(7),
+                rawHeaders: col(8), rawRFC822: col(9), messageId: col(10),
+                isRead: sqlite3_column_int(stmt, 11) != 0,
+                isStarred: sqlite3_column_int(stmt, 12) != 0,
+                createdAt: col(13)
             ))
         }
         return out
@@ -1973,12 +2150,13 @@ final class BuiltInMailServer: @unchecked Sendable {
 
     private func expungeDeleted(userId: Int64, folder: String, uids: Set<Int64>) {
         guard !uids.isEmpty else { return }
+        let permanentDelete = (folder == "trash" || folder == "notes" || folder.hasPrefix("notes/"))
         dbLock.lock()
         defer { dbLock.unlock() }
         guard let db else { return }
         for uid in uids {
             var stmt: OpaquePointer?
-            if folder == "trash" {
+            if permanentDelete {
                 if sqlite3_prepare_v2(db, "DELETE FROM emails WHERE id = ? AND user_id = ?", -1, &stmt, nil) == SQLITE_OK, let stmt {
                     sqlite3_bind_int64(stmt, 1, uid); sqlite3_bind_int64(stmt, 2, userId)
                     _ = sqlite3_step(stmt); sqlite3_finalize(stmt)
@@ -1992,28 +2170,240 @@ final class BuiltInMailServer: @unchecked Sendable {
         }
     }
 
-    private func copyEmail(emailId: Int64, userId: Int64, destFolder: String) {
+    private func copyEmail(emailId: Int64, userId: Int64, destFolder: String) -> Int64? {
         dbLock.lock()
         defer { dbLock.unlock() }
-        guard let db else { return }
+        guard let db else { return nil }
         let sql = """
-        INSERT INTO emails (user_id, folder, prev_folder, sender, recipient, cc, subject, body_text, body_html, raw_headers, message_id, is_read, is_starred)
-        SELECT user_id, ?, '', sender, recipient, cc, subject, body_text, body_html, raw_headers, message_id, is_read, is_starred
+        INSERT INTO emails (user_id, folder, prev_folder, sender, recipient, cc, subject, body_text, body_html, raw_headers, raw_rfc822, message_id, is_read, is_starred)
+        SELECT user_id, ?, '', sender, recipient, cc, subject, body_text, body_html, raw_headers, raw_rfc822, message_id, is_read, is_starred
         FROM emails WHERE id = ? AND user_id = ?
         """
         var stmt: OpaquePointer?
+        var newId: Int64? = nil
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
             sqlite3_bind_text(stmt, 1, destFolder, -1, Self.transient)
             sqlite3_bind_int64(stmt, 2, emailId)
             sqlite3_bind_int64(stmt, 3, userId)
+            if sqlite3_step(stmt) == SQLITE_DONE {
+                newId = sqlite3_last_insert_rowid(db)
+            }
+            sqlite3_finalize(stmt)
+        }
+        return newId
+    }
+
+    // MARK: - IMAP Mailbox Table Helpers
+
+    private func normalizeIMAPMailboxName(_ raw: String) -> String {
+        raw.trimmingCharacters(in: CharacterSet(charactersIn: "\" /"))
+    }
+
+    private func ensureCustomMailboxIfNeeded(userId: Int64, rawName: String, mappedFolder: String) {
+        let standard: Set<String> = ["inbox", "sent", "drafts", "trash"]
+        guard !standard.contains(mappedFolder) else { return }
+        let clean = normalizeIMAPMailboxName(rawName)
+        guard !clean.isEmpty else { return }
+        dbLock.lock()
+        defer { dbLock.unlock() }
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO imap_mailboxes (user_id, name, subscribed) VALUES (?, ?, 1)", -1, &stmt, nil) == SQLITE_OK, let stmt {
+            sqlite3_bind_int64(stmt, 1, userId)
+            sqlite3_bind_text(stmt, 2, clean, -1, Self.transient)
             _ = sqlite3_step(stmt)
             sqlite3_finalize(stmt)
         }
     }
 
-    // MARK: - Formatting & Sequence Helpers
+    private func createUserMailbox(userId: Int64, name: String) -> Bool {
+        dbLock.lock()
+        defer { dbLock.unlock() }
+        guard let db else { return false }
+        var stmt: OpaquePointer?
+        var created = false
+        if sqlite3_prepare_v2(db, "INSERT INTO imap_mailboxes (user_id, name, subscribed) VALUES (?, ?, 1)", -1, &stmt, nil) == SQLITE_OK, let stmt {
+            sqlite3_bind_int64(stmt, 1, userId)
+            sqlite3_bind_text(stmt, 2, name, -1, Self.transient)
+            created = (sqlite3_step(stmt) == SQLITE_DONE)
+            sqlite3_finalize(stmt)
+        }
+        return created
+    }
+
+    private func deleteUserMailbox(userId: Int64, name: String) {
+        let mapped = mapIMAPFolder(name)
+        dbLock.lock()
+        defer { dbLock.unlock() }
+        guard let db else { return }
+        var stmt1: OpaquePointer?
+        if sqlite3_prepare_v2(db, "DELETE FROM imap_mailboxes WHERE user_id = ? AND name = ? COLLATE NOCASE", -1, &stmt1, nil) == SQLITE_OK, let stmt1 {
+            sqlite3_bind_int64(stmt1, 1, userId)
+            sqlite3_bind_text(stmt1, 2, name, -1, Self.transient)
+            _ = sqlite3_step(stmt1)
+            sqlite3_finalize(stmt1)
+        }
+        var stmt2: OpaquePointer?
+        if sqlite3_prepare_v2(db, "DELETE FROM emails WHERE user_id = ? AND folder = ?", -1, &stmt2, nil) == SQLITE_OK, let stmt2 {
+            sqlite3_bind_int64(stmt2, 1, userId)
+            sqlite3_bind_text(stmt2, 2, mapped, -1, Self.transient)
+            _ = sqlite3_step(stmt2)
+            sqlite3_finalize(stmt2)
+        }
+    }
+
+    private func renameUserMailbox(userId: Int64, oldName: String, newName: String) {
+        let oldFolder = mapIMAPFolder(oldName)
+        let newFolder = mapIMAPFolder(newName)
+        dbLock.lock()
+        defer { dbLock.unlock() }
+        guard let db else { return }
+        var stmt1: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE imap_mailboxes SET name = ? WHERE user_id = ? AND name = ? COLLATE NOCASE", -1, &stmt1, nil) == SQLITE_OK, let stmt1 {
+            sqlite3_bind_text(stmt1, 1, newName, -1, Self.transient)
+            sqlite3_bind_int64(stmt1, 2, userId)
+            sqlite3_bind_text(stmt1, 3, oldName, -1, Self.transient)
+            _ = sqlite3_step(stmt1)
+            let changed = sqlite3_changes(db)
+            sqlite3_finalize(stmt1)
+            if changed == 0 {
+                var ins: OpaquePointer?
+                if sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO imap_mailboxes (user_id, name, subscribed) VALUES (?, ?, 1)", -1, &ins, nil) == SQLITE_OK, let ins {
+                    sqlite3_bind_int64(ins, 1, userId)
+                    sqlite3_bind_text(ins, 2, newName, -1, Self.transient)
+                    _ = sqlite3_step(ins)
+                    sqlite3_finalize(ins)
+                }
+            }
+        }
+        var stmt2: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE emails SET folder = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND folder = ?", -1, &stmt2, nil) == SQLITE_OK, let stmt2 {
+            sqlite3_bind_text(stmt2, 1, newFolder, -1, Self.transient)
+            sqlite3_bind_int64(stmt2, 2, userId)
+            sqlite3_bind_text(stmt2, 3, oldFolder, -1, Self.transient)
+            _ = sqlite3_step(stmt2)
+            sqlite3_finalize(stmt2)
+        }
+    }
+
+    private func setMailboxSubscription(userId: Int64, name: String, subscribed: Bool) {
+        dbLock.lock()
+        defer { dbLock.unlock() }
+        guard let db else { return }
+        var upd: OpaquePointer?
+        var changed: Int32 = 0
+        if sqlite3_prepare_v2(db, "UPDATE imap_mailboxes SET subscribed = ? WHERE user_id = ? AND name = ? COLLATE NOCASE", -1, &upd, nil) == SQLITE_OK, let upd {
+            sqlite3_bind_int(upd, 1, subscribed ? 1 : 0)
+            sqlite3_bind_int64(upd, 2, userId)
+            sqlite3_bind_text(upd, 3, name, -1, Self.transient)
+            _ = sqlite3_step(upd)
+            changed = sqlite3_changes(db)
+            sqlite3_finalize(upd)
+        }
+        if changed == 0 {
+            var ins: OpaquePointer?
+            if sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO imap_mailboxes (user_id, name, subscribed) VALUES (?, ?, ?)", -1, &ins, nil) == SQLITE_OK, let ins {
+                sqlite3_bind_int64(ins, 1, userId)
+                sqlite3_bind_text(ins, 2, name, -1, Self.transient)
+                sqlite3_bind_int(ins, 3, subscribed ? 1 : 0)
+                _ = sqlite3_step(ins)
+                sqlite3_finalize(ins)
+            }
+        }
+    }
+
+    private func listUserMailboxes(userId: Int64, subscribedOnly: Bool) -> [(name: String, attrs: String)] {
+        var customRows: [(name: String, subscribed: Bool)] = []
+        dbLock.lock()
+        if let db {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "SELECT name, subscribed FROM imap_mailboxes WHERE user_id = ? ORDER BY name COLLATE NOCASE ASC", -1, &stmt, nil) == SQLITE_OK, let stmt {
+                sqlite3_bind_int64(stmt, 1, userId)
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let n = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+                    let sub = sqlite3_column_int(stmt, 1) != 0
+                    if !n.isEmpty { customRows.append((n, sub)) }
+                }
+                sqlite3_finalize(stmt)
+            }
+        }
+        dbLock.unlock()
+
+        var subOverride: [String: Bool] = [:]
+        for r in customRows { subOverride[r.name.lowercased()] = r.subscribed }
+
+        var entries: [(name: String, specialAttr: String?)] = [
+            ("INBOX", nil),
+            ("Sent", "\\Sent"),
+            ("Drafts", "\\Drafts"),
+            ("Trash", "\\Trash"),
+            ("Notes", nil)
+        ]
+        var seen = Set(entries.map { $0.name.lowercased() })
+        for r in customRows {
+            let key = r.name.lowercased()
+            if !seen.contains(key) {
+                if !subscribedOnly || r.subscribed {
+                    entries.append((r.name, nil))
+                    seen.insert(key)
+                }
+            }
+        }
+        if subscribedOnly {
+            entries = entries.filter { subOverride[$0.name.lowercased()] ?? true }
+        }
+
+        let allLower = entries.map { $0.name.lowercased() }
+        return entries.map { entry in
+            let prefix = entry.name.lowercased() + "/"
+            let hasChildren = allLower.contains(where: { $0.hasPrefix(prefix) })
+            var attrs = [hasChildren ? "\\HasChildren" : "\\HasNoChildren"]
+            if let sp = entry.specialAttr { attrs.append(sp) }
+            return (entry.name, attrs.joined(separator: " "))
+        }
+    }
+
+    private func imapMailboxMatches(name: String, reference: String, pattern: String) -> Bool {
+        let combined: String
+        if reference.isEmpty {
+            combined = pattern
+        } else if reference.hasSuffix("/") || pattern.hasPrefix("/") {
+            combined = reference + pattern
+        } else {
+            combined = reference + "/" + pattern
+        }
+        let target = Array(name.lowercased())
+        let pat = Array(combined.lowercased())
+        func match(_ ti: Int, _ pi: Int) -> Bool {
+            if pi == pat.count { return ti == target.count }
+            let pc = pat[pi]
+            if pc == "*" {
+                for k in ti...target.count {
+                    if match(k, pi + 1) { return true }
+                }
+                return false
+            } else if pc == "%" {
+                var k = ti
+                while true {
+                    if match(k, pi + 1) { return true }
+                    if k == target.count || target[k] == "/" { break }
+                    k += 1
+                }
+                return false
+            } else {
+                guard ti < target.count && target[ti] == pc else { return false }
+                return match(ti + 1, pi + 1)
+            }
+        }
+        return match(0, 0)
+    }
+
+    // MARK: - Formatting, FETCH Section & SEARCH Helpers
 
     private func buildRawMessage(for row: IMAPEmailRow) -> Data {
+        if !row.rawRFC822.isEmpty {
+            return Data(row.rawRFC822.utf8)
+        }
         let atts = fetchAttachments(emailId: row.id)
         let mid = row.messageId.isEmpty ? "<zigvee-\(row.id)@\(config.mailDomain)>" : row.messageId
         return ZigveeMIME.buildRFC5322(
@@ -2026,6 +2416,216 @@ final class BuiltInMailServer: @unchecked Sendable {
             bodyHTML: row.bodyHTML,
             attachments: atts
         )
+    }
+
+    private func splitRawHeaderAndBody(_ rawStr: String) -> (headers: String, body: String) {
+        if let r = rawStr.range(of: "\r\n\r\n") {
+            return (String(rawStr[..<r.lowerBound]), String(rawStr[r.upperBound...]))
+        }
+        if let r = rawStr.range(of: "\n\n") {
+            return (String(rawStr[..<r.lowerBound]), String(rawStr[r.upperBound...]))
+        }
+        return (rawStr, "")
+    }
+
+    private func extractRawHeaderBlock(from rawStr: String) -> String {
+        let (hdr, _) = splitRawHeaderAndBody(rawStr)
+        let norm = hdr.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+        return norm + "\r\n\r\n"
+    }
+
+    private func extractRawBodyBlock(from rawStr: String) -> String {
+        splitRawHeaderAndBody(rawStr).body
+    }
+
+    private func extractHeaderFields(from rawStr: String, requestedFields: [String], exclude: Bool) -> String {
+        let wanted = Set(requestedFields.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+        let (hdr, _) = splitRawHeaderAndBody(rawStr)
+        let lines = hdr.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var blocks: [(name: String, lines: [String])] = []
+        for line in lines {
+            if let first = line.first, (first == " " || first == "\t"), !blocks.isEmpty {
+                blocks[blocks.count - 1].lines.append(line)
+            } else if let colon = line.firstIndex(of: ":") {
+                let fname = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+                blocks.append((fname, [line]))
+            }
+        }
+        var kept: [String] = []
+        for b in blocks {
+            let matches = wanted.contains(b.name)
+            if (!exclude && matches) || (exclude && !matches) {
+                kept.append(b.lines.joined(separator: "\r\n"))
+            }
+        }
+        return kept.isEmpty ? "\r\n" : kept.joined(separator: "\r\n") + "\r\n\r\n"
+    }
+
+    private func extractIMAPBodySection(section: String, rawRFC: Data, rawStr: String) -> Data {
+        let trimmed = section.trimmingCharacters(in: .whitespaces)
+        let up = trimmed.uppercased()
+        if trimmed.isEmpty {
+            return rawRFC
+        }
+        if up == "HEADER" || up.hasSuffix(".MIME") || up.hasSuffix(".HEADER") {
+            return Data(extractRawHeaderBlock(from: rawStr).utf8)
+        }
+        if up == "TEXT" || up == "1" || up.hasSuffix(".TEXT") {
+            return Data(extractRawBodyBlock(from: rawStr).utf8)
+        }
+        if up.hasPrefix("HEADER.FIELDS.NOT") {
+            if let lp = trimmed.firstIndex(of: "("), let rp = trimmed.lastIndex(of: ")"), lp < rp {
+                let inner = String(trimmed[trimmed.index(after: lp)..<rp])
+                let fields = parseIMAPTokens(inner)
+                return Data(extractHeaderFields(from: rawStr, requestedFields: fields, exclude: true).utf8)
+            }
+            return Data(extractRawHeaderBlock(from: rawStr).utf8)
+        }
+        if up.hasPrefix("HEADER.FIELDS") {
+            if let lp = trimmed.firstIndex(of: "("), let rp = trimmed.lastIndex(of: ")"), lp < rp {
+                let inner = String(trimmed[trimmed.index(after: lp)..<rp])
+                let fields = parseIMAPTokens(inner)
+                return Data(extractHeaderFields(from: rawStr, requestedFields: fields, exclude: false).utf8)
+            }
+            return Data(extractRawHeaderBlock(from: rawStr).utf8)
+        }
+        return rawRFC
+    }
+
+    private func parseIMAPFetchItems(_ rawSpec: String) -> [String] {
+        var s = rawSpec.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("(") && s.hasSuffix(")") {
+            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var items: [String] = []
+        var cur = ""
+        var bracketDepth = 0
+        var parenDepth = 0
+        for ch in s {
+            if ch == "[" { bracketDepth += 1; cur.append(ch) }
+            else if ch == "]" { bracketDepth = max(0, bracketDepth - 1); cur.append(ch) }
+            else if ch == "(" { parenDepth += 1; cur.append(ch) }
+            else if ch == ")" { parenDepth = max(0, parenDepth - 1); cur.append(ch) }
+            else if ch == " " && bracketDepth == 0 && parenDepth == 0 {
+                if !cur.isEmpty { items.append(cur); cur = "" }
+            } else {
+                cur.append(ch)
+            }
+        }
+        if !cur.isEmpty { items.append(cur) }
+
+        var expanded: [String] = []
+        for it in items {
+            switch it.uppercased() {
+            case "ALL": expanded.append(contentsOf: ["FLAGS", "INTERNALDATE", "RFC822.SIZE", "ENVELOPE"])
+            case "FAST": expanded.append(contentsOf: ["FLAGS", "INTERNALDATE", "RFC822.SIZE"])
+            case "FULL": expanded.append(contentsOf: ["FLAGS", "INTERNALDATE", "RFC822.SIZE", "ENVELOPE", "BODY"])
+            default: expanded.append(it)
+            }
+        }
+        return expanded
+    }
+
+    private func buildIMAPBodyStructure(rawStr: String, byteCount: Int) -> String {
+        let (hdr, body) = splitRawHeaderAndBody(rawStr)
+        let lowerHdr = hdr.lowercased()
+        let lines = max(1, body.components(separatedBy: "\n").count)
+        let subtype = lowerHdr.contains("text/html") ? "HTML" : "PLAIN"
+        return "(\"TEXT\" \"\(subtype)\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" \(byteCount) \(lines))"
+    }
+
+    private func evaluateIMAPSearch(args: String, rows: [IMAPEmailRow], isUID: Bool, deletedUIDs: Set<Int64>) -> [Int64] {
+        let tokens = parseIMAPTokens(args)
+        var matched: [Int64] = []
+
+        for (idx, row) in rows.enumerated() {
+            var ok = true
+            var i = 0
+            var negateNext = false
+            var cachedRawStr: String? = nil
+
+            func getRawStr() -> String {
+                if let c = cachedRawStr { return c }
+                let s = String(decoding: buildRawMessage(for: row), as: UTF8.self)
+                cachedRawStr = s
+                return s
+            }
+
+            while i < tokens.count && ok {
+                let tok = tokens[i].uppercased()
+                if tok == "CHARSET" {
+                    i += 2
+                    continue
+                }
+                if tok == "NOT" {
+                    negateNext = !negateNext
+                    i += 1
+                    continue
+                }
+                var cond = true
+                switch tok {
+                case "ALL":
+                    cond = true; i += 1
+                case "SEEN":
+                    cond = row.isRead; i += 1
+                case "UNSEEN":
+                    cond = !row.isRead; i += 1
+                case "FLAGGED":
+                    cond = row.isStarred; i += 1
+                case "UNFLAGGED":
+                    cond = !row.isStarred; i += 1
+                case "DELETED":
+                    cond = deletedUIDs.contains(row.id); i += 1
+                case "UNDELETED":
+                    cond = !deletedUIDs.contains(row.id); i += 1
+                case "HEADER":
+                    if i + 2 < tokens.count {
+                        let field = tokens[i + 1]
+                        let needle = tokens[i + 2]
+                        let extracted = extractHeaderFields(from: getRawStr(), requestedFields: [field], exclude: false)
+                        cond = extracted.localizedCaseInsensitiveContains(needle)
+                        i += 3
+                    } else {
+                        i += 1
+                    }
+                case "SUBJECT":
+                    if i + 1 < tokens.count {
+                        cond = row.subject.localizedCaseInsensitiveContains(tokens[i + 1])
+                        i += 2
+                    } else { i += 1 }
+                case "FROM":
+                    if i + 1 < tokens.count {
+                        cond = row.sender.localizedCaseInsensitiveContains(tokens[i + 1])
+                        i += 2
+                    } else { i += 1 }
+                case "TO":
+                    if i + 1 < tokens.count {
+                        cond = row.recipient.localizedCaseInsensitiveContains(tokens[i + 1])
+                        i += 2
+                    } else { i += 1 }
+                case "TEXT", "BODY":
+                    if i + 1 < tokens.count {
+                        cond = getRawStr().localizedCaseInsensitiveContains(tokens[i + 1])
+                        i += 2
+                    } else { i += 1 }
+                case "UID":
+                    if i + 1 < tokens.count {
+                        let allowed = Set(selectSequence(rows: rows, spec: tokens[i + 1], isUID: true).map { $0.1.id })
+                        cond = allowed.contains(row.id)
+                        i += 2
+                    } else { i += 1 }
+                default:
+                    i += 1
+                }
+                if negateNext { cond = !cond; negateNext = false }
+                if !cond { ok = false }
+            }
+
+            if ok {
+                matched.append(isUID ? row.id : Int64(idx + 1))
+            }
+        }
+        return matched
     }
 
     private func isLocalAddress(_ addr: String) -> Bool {
@@ -2042,12 +2642,13 @@ final class BuiltInMailServer: @unchecked Sendable {
     }
 
     private func mapIMAPFolder(_ name: String) -> String {
-        switch name.trimmingCharacters(in: CharacterSet(charactersIn: "\" ")).lowercased() {
-        case "inbox": return "inbox"
+        let cleaned = name.trimmingCharacters(in: CharacterSet(charactersIn: "\" /")).lowercased()
+        switch cleaned {
+        case "", "inbox": return "inbox"
         case "sent", "sent messages", "sent items": return "sent"
         case "drafts", "draft": return "drafts"
         case "trash", "deleted", "deleted messages", "deleted items": return "trash"
-        default: return "inbox"
+        default: return cleaned
         }
     }
 
@@ -2055,18 +2656,19 @@ final class BuiltInMailServer: @unchecked Sendable {
         var out: [String] = []
         var cur = ""
         var inQuotes = false
+        var sawQuote = false
         var escaped = false
         for ch in raw {
             if escaped { cur.append(ch); escaped = false; continue }
             if ch == "\\" && inQuotes { escaped = true; continue }
-            if ch == "\"" { inQuotes.toggle(); continue }
+            if ch == "\"" { inQuotes.toggle(); sawQuote = true; continue }
             if ch == " " && !inQuotes {
-                if !cur.isEmpty { out.append(cur); cur = "" }
+                if !cur.isEmpty || sawQuote { out.append(cur); cur = ""; sawQuote = false }
             } else {
                 cur.append(ch)
             }
         }
-        if !cur.isEmpty { out.append(cur) }
+        if !cur.isEmpty || sawQuote { out.append(cur) }
         return out
     }
 
