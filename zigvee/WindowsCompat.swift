@@ -118,6 +118,10 @@ func accept(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>?, _ len: UnsafeM
     WindowsPlatform.fd(WinSDK.accept(WindowsPlatform.handle(fd), addr, len))
 }
 
+func getpeername(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>?, _ len: UnsafeMutablePointer<socklen_t>?) -> Int32 {
+    WinSDK.getpeername(WindowsPlatform.handle(fd), addr, len)
+}
+
 @discardableResult
 func getsockname(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>?, _ len: UnsafeMutablePointer<socklen_t>?) -> Int32 {
     WinSDK.getsockname(WindowsPlatform.handle(fd), addr, len)

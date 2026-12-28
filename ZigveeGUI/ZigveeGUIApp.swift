@@ -454,6 +454,11 @@ struct LocalAIGUIApp: App {
                         openWindow(id: "model-optimizer")
                     }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                    Button("World Model & Hot Modules…") {
+                        openWindow(id: "zigvee-runtime")
+                    }
+                    .keyboardShortcut("j", modifiers: [.command, .shift])
                 }
 
                 Menu("Media") {
@@ -567,6 +572,12 @@ struct LocalAIGUIApp: App {
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
         .defaultSize(width: 920, height: 660)
+
+        Window("World Model & Hot Modules", id: "zigvee-runtime") {
+            RuntimeWindowView(databaseURL: registry.primaryViewModel.memoryStore.databaseURL)
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 720, height: 560)
 
         Window("Picture Studio", id: "media-manager") {
             MediaManagerWindowView(media: registry.sharedMediaManager)

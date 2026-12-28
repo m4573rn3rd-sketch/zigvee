@@ -1991,6 +1991,46 @@ final class ZigveeDatabase: @unchecked Sendable {
         }
     }
 
+    struct HotModuleRow {
+        let name: String
+        let version: String
+        let path: String
+        let sha256: String
+        let stateJSON: String
+    }
+
+    /// Saved hot modules, or nil when they could not be read (callers must not treat that as "none").
+    func listHotModules() -> [HotModuleRow]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        var stmt: OpaquePointer?
+        let sql = "SELECT name, current_version, current_path, current_sha256, state_json FROM hot_modules ORDER BY name"
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        var rows: [HotModuleRow] = []
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_DONE { return rows }
+            guard rc == SQLITE_ROW else { return nil }
+            rows.append(HotModuleRow(name: colString(stmt, 0), version: colString(stmt, 1), path: colString(stmt, 2),
+                                     sha256: colString(stmt, 3), stateJSON: colString(stmt, 4)))
+        }
+    }
+
+    func deleteHotModule(name: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { throw ZigveeDatabaseError.openFailed("Database is closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "DELETE FROM hot_modules WHERE name = ?", -1, &stmt, nil) == SQLITE_OK else {
+            throw ZigveeDatabaseError.prepareFailed(lastError(handle))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, name, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw ZigveeDatabaseError.stepFailed(lastError(handle)) }
+    }
+
     func getHotModuleState(name: String) -> String? {
         lock.lock()
         defer { lock.unlock() }
@@ -2193,6 +2233,57 @@ final class ZigveeDatabase: @unchecked Sendable {
             weightsJSON: colString(stmt, 4),
             updatedAt: colString(stmt, 5)
         )
+    }
+
+    func jepaTrainingSteps(modelID: String = "default") -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return nil }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT training_steps FROM jepa_models WHERE model_id = ?", -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, modelID, -1, ZIGVEE_SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
+
+    /// Replaces only the stored vectors, keeping text and `created_at`.
+    func updateJEPAMemoryVectors(id: String, stateVecJSON: String, outcomeVecJSON: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return }
+        var stmt: OpaquePointer?
+        let sql = "UPDATE jepa_memories SET state_vec_json = ?, outcome_vec_json = ? WHERE id = ?"
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, stateVecJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, outcomeVecJSON, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, id, -1, ZIGVEE_SQLITE_TRANSIENT)
+        _ = sqlite3_step(stmt)
+    }
+
+    /// Caps automatically recorded episodes and critic evals. Memories saved by hand (no `autoTag`) are never pruned.
+    func pruneJEPAHistory(autoTag: String, keep: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return }
+        var stmt: OpaquePointer?
+        let sql = """
+        DELETE FROM jepa_memories WHERE (tags = ?1 OR tags LIKE ?1 || ',%') AND id NOT IN (
+            SELECT id FROM jepa_memories WHERE (tags = ?1 OR tags LIKE ?1 || ',%') ORDER BY created_at DESC LIMIT ?2)
+        """
+        if sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, autoTag, -1, ZIGVEE_SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, Int32(keep))
+            _ = sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+        var evals: OpaquePointer?
+        if sqlite3_prepare_v2(handle, "DELETE FROM jepa_evals WHERE id <= (SELECT max(id) FROM jepa_evals) - ?", -1, &evals, nil) == SQLITE_OK {
+            sqlite3_bind_int(evals, 1, Int32(keep))
+            _ = sqlite3_step(evals)
+        }
+        sqlite3_finalize(evals)
     }
 
     func upsertJEPAMemory(

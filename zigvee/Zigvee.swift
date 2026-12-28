@@ -133,11 +133,45 @@ struct LocalAI {
           \(ANSI.style(ANSI.cyan, "/memory [topic|open]"))  View .md memory files or open memory folder in Finder
           \(ANSI.style(ANSI.cyan, "/remember <note>"))      Save a note to MEMORY.md (or '/remember topic: note')
           \(ANSI.style(ANSI.cyan, "/forget <text>"))        Remove matching lines from MEMORY.md
+          \(ANSI.style(ANSI.cyan, "/jepa [on|off|learn]"))  Show the JEPA world model, toggle it, or train it on recorded episodes
+          \(ANSI.style(ANSI.cyan, "/hot [load|unload]"))    List hot modules; '/hot load <name> <file>' or '/hot unload <name>'
           \(ANSI.style(ANSI.cyan, "/save [file.md]"))       Save conversation to Markdown
           \(ANSI.style(ANSI.cyan, "exit")) / \(ANSI.style(ANSI.cyan, "/exit")) / \(ANSI.style(ANSI.cyan, "/quit"))  Exit (or Control+C / Control+D)
           \(ANSI.style(ANSI.dim, "Tip: Press Control+C while generating to stop just the current reply."))
         """
         TerminalIO.writeOut(help + "\n")
+    }
+
+    static func runJEPACommand(_ argument: String, runtime: ZigveeRuntime?) -> String {
+        guard let runtime else { return "zigvee.db is unavailable." }
+        switch argument.lowercased() {
+        case "": return runtime.summaryText()
+        case "on", "off":
+            runtime.jepaEnabled = argument.lowercased() == "on"
+            return "JEPA \(runtime.jepaEnabled ? "on" : "off")."
+        case "learn":
+            do { return ZigveeRuntime.learnText(try runtime.jepa.learnFromEpisodes()) } catch { return "Error: \(error.localizedDescription)" }
+        default: return "Usage: /jepa [on|off|learn]"
+        }
+    }
+
+    static func runHotCommand(_ argument: String, runtime: ZigveeRuntime?) -> String {
+        guard let runtime else { return "zigvee.db is unavailable." }
+        let parts = argument.split(separator: " ", maxSplits: 2).map(String.init)
+        do {
+            switch (parts.first?.lowercased(), parts.count) {
+            case (nil, _), ("list", 1): return runtime.summaryText()
+            case ("load", 3):
+                let res = try runtime.loadModule(name: parts[1], file: expandPath(parts[2]))
+                return "Loaded \(parts[1]) v\((res["current"] as? [String: Any])?["version"] ?? "?")."
+            case ("unload", 2):
+                _ = try runtime.hotSwap.moduleManager.unloadModule(name: parts[1])
+                return "Removed \(parts[1])."
+            default: return "Usage: /hot [list] | /hot load <name> <file.swift|.dylib|.so> | /hot unload <name>"
+            }
+        } catch {
+            return "Error: \(error.localizedDescription)"
+        }
     }
 
     static func main() async {
@@ -156,6 +190,31 @@ struct LocalAI {
 
         if options.showVersion {
             TerminalIO.writeOut(AppMetadata.versionLine + "\n")
+            return
+        }
+
+        if options.noHotModules { ZigveeRuntime.safeMode = true }
+
+        if let name = options.hotUnloadName {
+            do {
+                let db = try ZigveeDatabase.shared(at: MemoryStore.shared.databaseURL)
+                _ = try ZigveeRuntime.shared(database: db, storageDir: options.hotStorageDir).hotSwap.moduleManager.unloadModule(name: name)
+                TerminalIO.writeOut("Removed hot module '\(name)'.\n")
+            } catch {
+                TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if options.jepaLearn {
+            do {
+                let res = try JEPAEngine(database: try ZigveeDatabase.shared(at: MemoryStore.shared.databaseURL)).learnFromEpisodes()
+                TerminalIO.writeOut((options.jsonOutput ? LocalTools.jsonString(res) : ZigveeRuntime.learnText(res)) + "\n")
+            } catch {
+                TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
             return
         }
 
@@ -661,6 +720,21 @@ struct LocalAI {
         }
 
         let memoryStore = MemoryStore.shared
+        let runtime = ZigveeRuntime.activate(databaseURL: memoryStore.databaseURL, storageDir: options.hotStorageDir)
+        let isRemoteModel = options.url.map { ZigveeRuntime.isRemoteEndpoint($0) } ?? false
+        func toolRunner(for prompt: String) -> TurnRunner.ExecuteHandler {
+            { name, args in
+                let outcome = LocalTools.execute(name: name, args: args, memoryStore: memoryStore)
+                runtime?.recordTool(prompt: prompt, name: name, args: args, summary: outcome.summary,
+                                    isError: LocalTools.isErrorResult(outcome.result, summary: outcome.summary))
+                return outcome
+            }
+        }
+        func finishTurn(prompt: String) -> String {
+            guard messages.last?["role"] as? String == "assistant", let reply = messages.last?["content"] as? String,
+                  let score = runtime?.finishTurn(prompt: prompt, reply: reply) else { return "" }
+            return String(format: "JEPA alignment %.0f%%", score * 100)
+        }
         var baseSystemPrompt = options.systemPrompt
         var messages: [[String: Any]] = [
             ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
@@ -668,7 +742,7 @@ struct LocalAI {
         var approvedTools = Set<String>()
 
         if let prompt = singleShotPrompt {
-            messages.append(["role": "user", "content": prompt])
+            messages.append(["role": "user", "content": runtime?.prepareTurn(prompt: prompt, isRemote: isRemoteModel) ?? prompt])
             do {
                 let (timings, interrupted) = try await TurnRunner.runTurnWithTools(
                     client: backend,
@@ -676,10 +750,12 @@ struct LocalAI {
                     printPrefix: false,
                     autoApproveAll: options.autoApprove,
                     approvedTools: &approvedTools,
-                    onTaskChange: { signals.setActiveTask($0) }
+                    onTaskChange: { signals.setActiveTask($0) },
+                    executeHandler: toolRunner(for: prompt)
                 )
+                let alignment = interrupted ? "" : finishTurn(prompt: prompt)
                 if options.showStats && isatty(STDERR_FILENO) != 0 {
-                    let s = formatStats(timings: timings)
+                    let s = [formatStats(timings: timings), ANSI.style(ANSI.dim, alignment)].filter { !$0.isEmpty }.joined(separator: " ")
                     if !s.isEmpty { TerminalIO.writeErr(s + "\n") }
                 }
                 if interrupted {
@@ -865,6 +941,10 @@ struct LocalAI {
                             TerminalIO.writeOut(ANSI.style(ANSI.yellow, "\(error.localizedDescription)\n\n"))
                         }
                     }
+                case "/jepa":
+                    TerminalIO.writeOut(runJEPACommand(rest, runtime: runtime) + "\n\n")
+                case "/hot":
+                    TerminalIO.writeOut(runHotCommand(rest, runtime: runtime) + "\n\n")
                 case "/save":
                     do {
                         let saved = try ConversationStore.save(messages, filename: rest.isEmpty ? nil : rest)
@@ -879,18 +959,20 @@ struct LocalAI {
             }
 
             messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
-            messages.append(["role": "user", "content": input])
+            messages.append(["role": "user", "content": runtime?.prepareTurn(prompt: input, isRemote: isRemoteModel) ?? input])
             do {
-                let (timings, _) = try await TurnRunner.runTurnWithTools(
+                let (timings, interrupted) = try await TurnRunner.runTurnWithTools(
                     client: backend,
                     messages: &messages,
                     printPrefix: true,
                     autoApproveAll: options.autoApprove,
                     approvedTools: &approvedTools,
-                    onTaskChange: { signals.setActiveTask($0) }
+                    onTaskChange: { signals.setActiveTask($0) },
+                    executeHandler: toolRunner(for: input)
                 )
+                let alignment = interrupted ? "" : finishTurn(prompt: input)
                 if options.showStats {
-                    let s = formatStats(timings: timings)
+                    let s = [formatStats(timings: timings), ANSI.style(ANSI.dim, alignment)].filter { !$0.isEmpty }.joined(separator: " ")
                     if !s.isEmpty { TerminalIO.writeOut(s + "\n") }
                 }
                 TerminalIO.writeOut("\n")

@@ -1,0 +1,300 @@
+import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@testable import zigvee
+
+/// JEPA + Hot-Swap working through the shared `ZigveeRuntime` in tools, RAG, chat, the desktop backend and the MCP server.
+final class RuntimeIntegrationTests: XCTestCase {
+    private var tmp: URL!
+    private var db: ZigveeDatabase!
+    private var hotDir: URL!
+
+    override func setUpWithError() throws {
+        tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-runtime-\(UUID().uuidString)")
+        hotDir = tmp.appendingPathComponent("hot")
+        db = try ZigveeDatabase.shared(at: tmp.appendingPathComponent("zigvee.db"))
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tmp)
+    }
+
+    private func source(_ body: String) -> String {
+        """
+        import Foundation
+        @_cdecl("zigvee_module_invoke")
+        public func zigvee_module_invoke(_ a: UnsafePointer<CChar>?, _ p: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+            let action = a.map { String(cString: $0) } ?? ""
+            let payload = p.map { String(cString: $0) } ?? ""
+            _ = payload
+            \(body)
+        }
+        """
+    }
+
+    private func requireCompiler() throws {
+        #if os(Windows)
+        throw XCTSkip("Hot modules need dlopen")
+        #else
+        if HotSwapRuntimeInfo.findSwiftc() == nil { throw XCTSkip("swiftc not available") }
+        #endif
+    }
+
+    func testHotToolIsUsedRestoredAndUnloadedEverywhere() throws {
+        try requireCompiler()
+        let runtime = ZigveeRuntime.shared(database: db, storageDir: hotDir)
+        let store = MemoryStore(directory: tmp.appendingPathComponent("memory"), databaseURL: db.databaseURL)
+        XCTAssertEqual(LocalTools.execute(name: "shout", args: [:], memoryStore: store).summary, "unknown tool: shout")
+
+        _ = try runtime.hotSwap.moduleManager.compileAndLoadModule(name: "tool_shout", version: "1.0", swiftSource: source("""
+            if action == "describe" { return strdup("{\\"description\\":\\"Shouts\\"}") }
+            return strdup("HEY " + payload)
+        """))
+        let schema = try XCTUnwrap(runtime.hotToolSchemas().first?["function"] as? [String: Any])
+        XCTAssertEqual(schema["name"] as? String, "shout")
+        XCTAssertEqual(schema["description"] as? String, "Shouts")
+        let outcome = LocalTools.execute(name: "shout", args: ["a": 1], memoryStore: store)
+        XCTAssertEqual(outcome.result, #"HEY {"a":1}"#)
+
+        // A second manager on the same database stands in for another Zigvee process.
+        let other = HotModuleManager(storageDir: hotDir, database: db)
+        other.syncFromDatabase()
+        XCTAssertEqual(other.syncIssues(), [])
+        XCTAssertEqual(other.currentVersion(name: "tool_shout")?.version, "1.0")
+        XCTAssertEqual(try other.invokeModule(name: "tool_shout", action: "x", payload: "y")["output"] as? String, "HEY y")
+
+        // A new version reaches it on the next sync; unloading removes it there and deletes the saved row.
+        _ = try runtime.hotSwap.moduleManager.compileAndLoadModule(name: "tool_shout", version: "2.0", swiftSource: source(#"return strdup("two")"#))
+        other.syncFromDatabase()
+        XCTAssertEqual(other.currentVersion(name: "tool_shout")?.version, "2.0")
+        _ = try runtime.hotSwap.moduleManager.unloadModule(name: "tool_shout")
+        other.syncFromDatabase()
+        XCTAssertNil(other.currentVersion(name: "tool_shout"))
+        XCTAssertEqual(db.listHotModules()?.count, 0)
+        XCTAssertEqual(LocalTools.execute(name: "shout", args: [:], memoryStore: store).summary, "unknown tool: shout")
+    }
+
+    func testRestoreRejectsTamperedAndForeignFiles() throws {
+        try requireCompiler()
+        var manager: HotModuleManager? = HotModuleManager(storageDir: hotDir, database: db)
+        _ = try manager?.compileAndLoadModule(name: "good", version: "1", swiftSource: source(#"return strdup("ok")"#))
+        manager = nil // graceful shutdown must keep the saved copy
+        let row = try XCTUnwrap(db.listHotModules()?.first)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: row.path))
+
+        func issue(path: String, sha: String) throws -> String {
+            try db.upsertHotModule(name: "good", currentVersion: "1", currentPath: path, currentSHA256: sha, oldVersion: "", oldPath: "", stateJSON: "{}")
+            let fresh = HotModuleManager(storageDir: hotDir, database: db)
+            fresh.syncFromDatabase()
+            XCTAssertNil(fresh.currentVersion(name: "good"))
+            return try XCTUnwrap(fresh.syncIssues().first)
+        }
+        XCTAssertTrue(try issue(path: row.path, sha: String(repeating: "0", count: 64)).contains("SHA-256 mismatch"))
+        let outside = tmp.appendingPathComponent("outside.dylib")
+        try FileManager.default.copyItem(atPath: row.path, toPath: outside.path)
+        XCTAssertTrue(try issue(path: outside.path, sha: row.sha256).contains("Unsafe target path"))
+        XCTAssertTrue(try issue(path: hotDir.path + "/modules/../../outside.dylib", sha: row.sha256).contains("Unsafe target path"))
+    }
+
+    func testChatAndRAGHooks() throws {
+        try requireCompiler()
+        let runtime = ZigveeRuntime.shared(database: db, storageDir: hotDir)
+        for (topic, text) in [("a", "swift swift swift build notes"), ("b", "swift release checklist"), ("c", "swift")] {
+            try db.upsertRAGDocument(docId: topic, sourceType: "file", sourceId: topic, title: topic, path: topic, contentHash: topic, chunks: [text])
+        }
+        let plain = LocalRAG.search(query: "swift", database: db, limit: 3).map(\.docId)
+        XCTAssertEqual(Set(plain), ["a", "b", "c"])
+        XCTAssertEqual(LocalRAG.search(query: "swift", database: db, limit: 2).count, 2)
+
+        _ = try runtime.hotSwap.moduleManager.compileAndLoadModule(name: "hook_rag", version: "1", swiftSource: source(#"return strdup("{\"order\":[2,2,99,0]}")"#))
+        XCTAssertEqual(LocalRAG.search(query: "swift", database: db, limit: 3).map(\.docId), [plain[2], plain[0], plain[1]])
+
+        _ = try runtime.hotSwap.moduleManager.compileAndLoadModule(name: "hook_chat", version: "1", swiftSource: source(#"return strdup("{\"context\":\"from hook\"}")"#))
+        XCTAssertEqual(runtime.prepareTurn(prompt: "hi", isRemote: true), "hi\n\nfrom hook")
+    }
+
+    func testToolExperienceIsRecalledLocallyButNeverSentToRemoteModels() throws {
+        let runtime = ZigveeRuntime.shared(database: db, storageDir: hotDir)
+        let prompt = "show the git status of my project"
+        XCTAssertEqual(runtime.prepareTurn(prompt: prompt, isRemote: false), prompt)
+        runtime.recordTool(prompt: prompt, name: "run_command", args: ["command": "git status"], summary: "exit 0", isError: false)
+        let local = runtime.prepareTurn(prompt: prompt, isRemote: false)
+        XCTAssertTrue(local.contains("run_command git status worked: exit 0"), local)
+        XCTAssertEqual(runtime.prepareTurn(prompt: prompt, isRemote: true), prompt)
+        XCTAssertEqual(runtime.prepareTurn(prompt: "bake sourdough bread", isRemote: false), "bake sourdough bread")
+        XCTAssertNotNil(runtime.finishTurn(prompt: prompt, reply: "Your git status is clean."))
+
+        runtime.jepaEnabled = false
+        XCTAssertEqual(runtime.prepareTurn(prompt: prompt, isRemote: false), prompt)
+        XCTAssertNil(runtime.finishTurn(prompt: prompt, reply: "clean"))
+
+        for (url, remote) in [("http://127.0.0.1:1", false), ("http://10.1.2.3", false), ("http://172.20.0.1", false), ("http://172.40.0.1", true),
+                              ("https://api.example.com", true), ("http://10.evil.example.com", true)] {
+            XCTAssertEqual(ZigveeRuntime.isRemoteEndpoint(URL(string: url)), remote, url)
+        }
+    }
+
+    func testLearningKeepsWeightsOnlyWhenHeldOutImproves() throws {
+        let engine = JEPAEngine(database: db)
+        XCTAssertEqual(try engine.learnFromEpisodes()["accepted"] as? Bool, false)
+        let topics = ["git": "commit pushed", "disk": "volume has space", "music": "song rendered", "photo": "picture saved"]
+        for i in 0..<5 {
+            for (topic, outcome) in topics {
+                _ = try engine.storeMemory(state: "\(topic) request number \(i)", action: "run \(topic)", outcome: outcome, reward: 1, tags: ["auto", "tool"])
+            }
+        }
+        let vectors = { self.db.listJEPAMemories(limit: 1).first?["state_vec_json"] as? String }
+        let before = vectors()
+        let result = try engine.learnFromEpisodes()
+        let accepted = try XCTUnwrap(result["accepted"] as? Bool)
+        XCTAssertTrue(accepted, "\(result)")
+        XCTAssertGreaterThan(try XCTUnwrap(result["margin_after"] as? Double), try XCTUnwrap(result["margin_before"] as? Double))
+        XCTAssertNotEqual(vectors(), before, "stored vectors must follow the new encoder")
+        XCTAssertEqual(db.jepaTrainingSteps(), result["total_training_steps"] as? Int)
+
+        // Another process's engine picks the new weights up.
+        let stale = JEPAEngine(database: nil)
+        XCTAssertEqual(stale.statusSnapshot()["training_steps"] as? Int, 0)
+        XCTAssertEqual(JEPAEngine(database: db).statusSnapshot()["training_steps"] as? Int, db.jepaTrainingSteps())
+        XCTAssertGreaterThan(try XCTUnwrap(engine.expectedReward(state: "git request number 3", tag: "tool")), 0.9)
+        XCTAssertNil(engine.expectedReward(state: "git request number 3", tag: "autoloop"))
+    }
+
+    func testPruningKeepsHandSavedMemories() throws {
+        let engine = JEPAEngine(database: db)
+        for i in 0..<6 { _ = try engine.storeMemory(state: "auto \(i)", tags: ["auto", "tool"]) }
+        _ = try engine.storeMemory(state: "mine", tags: ["automobile"])
+        db.pruneJEPAHistory(autoTag: "auto", keep: 2)
+        let states = db.listJEPAMemories().compactMap { $0["state"] as? String }
+        XCTAssertEqual(states.count, 3)
+        XCTAssertTrue(states.contains("mine"))
+    }
+
+    func testDesktopBackendUsesRuntime() throws {
+        let runtime = ZigveeRuntime.shared(database: db, storageDir: hotDir)
+        let app = DesktopApp(dataDirectory: tmp, memoryStore: MemoryStore(directory: tmp.appendingPathComponent("memory"), databaseURL: db.databaseURL),
+                             databaseURL: db.databaseURL)
+        let prompt = "list the files in my folder"
+        runtime.recordTool(prompt: prompt, name: "list_dir", args: ["path": "docs"], summary: "3 entries", isError: false)
+        func lastMessage(_ provider: String) -> String? {
+            let body: [String: Any] = ["provider": provider, "messages": [["role": "user", "content": prompt]]]
+            let out = app.bodyWithRuntimeContext(body, settings: ["baseURL": "http://127.0.0.1:11434"])
+            return (out["messages"] as? [[String: Any]])?.last?["content"] as? String
+        }
+        XCTAssertEqual(lastMessage("local")?.contains("list_dir docs worked"), true)
+        XCTAssertEqual(lastMessage("openai"), prompt)
+
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n\n"
+        XCTAssertEqual(DesktopApp.replyText(fromSSE: Data(sse.utf8)), "Hello")
+
+        var statuses: [Int] = []
+        let reply: (Int, String, [String: Any]) -> Void = { code, _, _ in statuses.append(code) }
+        XCTAssertTrue(app.handleRuntime(method: "GET", segments: ["runtime"], body: nil, headers: [:], reply: reply))
+        XCTAssertTrue(app.handleRuntime(method: "POST", segments: ["runtime", "jepa"], body: ["enabled": false], headers: [:], reply: reply))
+        XCTAssertTrue(app.handleRuntime(method: "POST", segments: ["runtime", "jepa"], body: ["enabled": false], headers: ["x-zigvee-key": app.sessionKey], reply: reply))
+        XCTAssertEqual(statuses, [200, 403, 200])
+        XCTAssertFalse(runtime.jepaEnabled)
+    }
+
+    func testMCPServerOnlyRunsCodeForTrustedCallers() async throws {
+        func run(key: String, headers: [String: String], path: String, body: [String: Any]) async throws -> (Int, String) {
+            let server = BuiltInMCPServer(
+                config: BuiltInMCPServerConfig(host: "127.0.0.1", port: 0, apiKey: key, serverName: "test", hotStorageDir: hotDir),
+                memoryStore: MemoryStore(directory: tmp.appendingPathComponent("memory"), databaseURL: db.databaseURL)
+            ) { nil }
+            try server.start()
+            defer { server.stop() }
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(server.boundPort)\(path)")!)
+            request.httpMethod = "POST"
+            headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return ((response as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data, as: UTF8.self))
+        }
+        let unload: [String: Any] = ["module": "missing"]
+        let foreign = ["Origin": "https://evil.example.com"]
+        let local = try await run(key: "", headers: [:], path: "/api/v1/hot/unload", body: unload)
+        XCTAssertEqual(local.0, 404)
+        let crossSite = try await run(key: "", headers: foreign, path: "/api/v1/hot/unload", body: unload)
+        XCTAssertEqual(crossSite.0, 403)
+        let viaTool = try await run(key: "", headers: foreign, path: "/api/v1/tools/hot_load_module", body: ["name": "x"])
+        XCTAssertEqual(viaTool.0, 403)
+        let rpc: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "hot_unload_module", "arguments": unload]]
+        let viaRPC = try await run(key: "", headers: foreign, path: "/mcp", body: rpc)
+        XCTAssertTrue(viaRPC.1.contains("-32001"), viaRPC.1)
+        let keyed = try await run(key: "k", headers: foreign.merging(["Authorization": "Bearer k"]) { a, _ in a }, path: "/api/v1/hot/unload", body: unload)
+        XCTAssertEqual(keyed.0, 404)
+        let noKey = try await run(key: "k", headers: [:], path: "/api/v1/hot/unload", body: unload)
+        XCTAssertEqual(noKey.0, 401)
+    }
+
+    // MARK: AutoLoop faults found in recorded overnight errors
+
+    func testAutoLoopShowsRealSignaturesAndTakenNames() throws {
+        let code = """
+        enum Kind {
+            case one, two
+        }
+        final class Store {
+            let url: URL
+            private var secret = 1
+            private(set) var count = 0
+            struct Row {
+                let id: Int
+            }
+            init(url: URL) {
+                let local = 1
+                self.url = url
+            }
+            func insert(
+                name: String,
+                size: Int = max(1, 2)
+            ) throws -> Row {
+                let row = Row(id: 1)
+                return row
+            }
+            private func hidden() {}
+        }
+        private enum Internals {
+            static func nope() {}
+        }
+        extension Store {
+            static func late() -> Int { 3 }
+        }
+        """
+        XCTAssertEqual(AutoLoop.memberSignatures(in: code), [
+            "// Inside enum Kind", "  case one, two", "// Inside final class Store", "  let url: URL", "  private(set) var count",
+            "// Inside struct Row", "  let id: Int", "// Inside final class Store", "  init(url: URL)",
+            "  func insert(name: String, size: Int = max(1, 2) ) throws -> Row", "// Inside extension Store", "  static func late() -> Int"
+        ])
+        XCTAssertEqual(AutoLoop.functionNames(in: code), ["hidden", "insert", "late", "nope"])
+    }
+
+    func testAutoLoopErrorSummaryIgnoresWarningsAndQuotedSource() {
+        let log = """
+        A.swift:9:3: warning: result of XCTAssertEqual unused
+        487 |         XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode ?? 0, 200)
+        488 |
+        A.swift:20:5: error: cannot find 'CLIError' in scope
+        20 | throw CLIError.bad
+        """
+        XCTAssertEqual(AutoLoop.extractCompilerErrors(log), "A.swift:20:5: error: cannot find 'CLIError' in scope\n20 | throw CLIError.bad")
+    }
+
+    func testAutoLoopLessonsAndRepliesStayHonest() throws {
+        XCTAssertNil(AutoLoop.deriveLessonFromError(taskID: "t", errorSummary: "XCTAssertEqual failed: (\"1\") is not equal to (\"2\")"))
+        XCTAssertEqual(AutoLoop.deriveLessonFromError(taskID: "t", errorSummary: "error: cannot find 'CLIError' in scope")?.contains("was not found"), true)
+        XCTAssertFalse(AutoLoop.recordLesson("Keep `CLIError` declared in scope when editing snippets; do not drop variables used later.", database: db))
+        AutoLoop.ensureSeedLessons(database: db)
+        XCTAssertEqual(AutoLoop.loadLessons(database: db), AutoLoop.seedLessons)
+
+        XCTAssertFalse(AutoLoop.isCompleteReply("```swift\nfunc a() {"))
+        XCTAssertTrue(AutoLoop.isCompleteReply("```swift\nfunc a() {}\n```"))
+
+        let file = tmp.appendingPathComponent("T.swift")
+        try "class T {\n\(AutoLoop.insertMarker)\n}\n".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertFalse(AutoLoop.applyAppendTest(testsURL: file, swiftCode: "func testA() {\n    for i in 0..<2 {\n}").ok)
+        XCTAssertTrue(AutoLoop.applyAppendTest(testsURL: file, swiftCode: "func testA() {\n}").ok)
+    }
+}
