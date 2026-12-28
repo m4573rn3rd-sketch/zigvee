@@ -466,5 +466,41 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertFalse(ZigveeCrypto.verifyPassword("WrongPassword", storedHash: h1), "Password verification should fail for incorrect password")
     }
 
+    func testLocalAI_DesktopOptimizerAndRAGRoutes() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let app = DesktopApp(dataDirectory: tmp.appendingPathComponent("data"), memoryStore: MemoryStore(directory: tmp.appendingPathComponent("mem")))
+        let server = BuiltInWebServer(config: BuiltInWebServerConfig(host: "127.0.0.1", port: 0, rootDirectory: tmp))
+        server.routeHandler = { req, fd, srv in app.handle(request: req, fd: fd, server: srv) }
+        try server.start(); defer { server.stop() }
+
+        let base = "http://127.0.0.1:\(server.boundPort)"
+
+        try app.database?.upsertMemoryNote(topic: "loop.md", content: "Swift FTS5 endpoint verified")
+
+        var req = URLRequest(url: URL(string: "\(base)/desktop-api/rag/index")!)
+        req.httpMethod = "POST"
+        req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode ?? 0, 200)
+
+        req = URLRequest(url: URL(string: "\(base)/desktop-api/rag/search?q=FTS5")!)
+        req.httpMethod = "GET"
+        req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+        let (searchData, searchResp) = try await URLSession.shared.data(for: req)
+        XCTAssertEqual((searchResp as? HTTPURLResponse)?.statusCode ?? 0, 200)
+        let searchJSON = try JSONSerialization.jsonObject(with: searchData, options: []) as? [String: Any]
+        let count = searchJSON?["count"] as? Int ?? 0
+        XCTAssertTrue(count >= 1)
+
+        req = URLRequest(url: URL(string: "\(base)/desktop-api/optimizer/models")!)
+        req.httpMethod = "GET"
+        req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+        let (optimizerData, optimizerResp) = try await URLSession.shared.data(for: req)
+        XCTAssertEqual((optimizerResp as? HTTPURLResponse)?.statusCode ?? 0, 200)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }
