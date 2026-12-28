@@ -16,6 +16,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[Web/API]** Ported the full **Zigvee Web Suite** (`zigvee/WebSuiteAPI.swift`, `zigvee/WebServer.swift`, `website/portal.html`, `website/css/zigvee-suite.css`, `website/js/zigvee-suite.js`, `website/users/*.html`) to 100% native Swift backed by SQLite (`zigvee.db`) — zero Python/Flask required:
+  - Cookie-authenticated User Portal (`/portal.html`, `/users/*`, `/api/register`, `/api/login`, `/api/logout`, `/api/me`) with sysadmin approval workflow and PBKDF2-SHA256 verification.
+  - Sysadmin Console (`/users/sysadmin.html`, `/api/admin/users`, `/api/admin/teams`, `/api/admin/channels`) and Fail2Ban Security Dashboard (`/users/security.html`, `/api/security/fail2ban`).
+  - Built-in Webmail with Drafts & Multipart Attachments (`/users/mail.html`, `/api/emails/*`, `/api/attachments/*`), Realtime Team Chat + SSE streaming & Presence (`/users/chat.html`, `/api/chat/*`), Support Tickets (`/users/tickets.html`, `/api/tickets/*`), Time Clock with CSV export (`/users/timeclock.html`, `/api/timeclock/*`), and Cloud Drive with Folders, Multipart Upload, Inline Preview & Public Share Links (`/users/files.html`, `/api/drive/*`, `/share/<token>`).
 - **[All]** Connected JEPA and Hot-Swap to the whole program through one shared Swift runtime (`zigvee/ZigveeRuntime.swift`), used by CLI chat, `LocalTools`, `LocalRAG`, the desktop backend, the MCP server and AutoLoop:
   - Hot modules can now extend Zigvee: `tool_<name>` adds or replaces a chat/MCP tool, `hook_chat` adds context to a turn, `hook_rag` reorders search results. Saved modules are restored at startup after a SHA-256 check, and loads/unloads reach other running Zigvee processes that share `zigvee.db`.
   - JEPA reranks RAG hits, recalls past tool results for similar requests (local models only), scores replies, and orders curated AutoLoop tasks by past success. `learnFromEpisodes()` keeps new weights only if held-out episodes improve.

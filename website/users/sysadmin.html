@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zigvee.com — Sysadmin Home</title>
+  <link rel="icon" type="image/x-icon" href="/img/favicon.ico">
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=14">
+  <script src="/js/zigvee-suite.js?v=14" defer></script>
+</head>
+<body data-page="sysadmin-home">
+  <header class="navbar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/users/sysadmin.html">zigvee.com</a>
+      <button
+        class="nav-toggle"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="nav-menu"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+      <nav id="nav-menu" class="nav-menu" aria-label="Primary">
+        <a class="nav-link is-active" href="/users/sysadmin.html">Sysadmin Home</a>
+        <a class="nav-link" href="/users/mail.html">Webmail</a>
+        <a class="nav-link" href="/users/chat.html">Chat</a>
+        <a class="nav-link" href="/users/tickets.html">Tickets</a>
+        <a class="nav-link" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-link" href="/users/files.html">Files</a>
+        <button id="nav-security-btn" class="nav-btn" type="button" data-toggle-security>Security</button>
+        <span class="nav-user" id="nav-username"></span>
+        <button class="nav-btn" type="button" data-logout>Log Out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="dashboard-shell">
+    <section class="dashboard-hero">
+      <div>
+        <h1 class="auth-title">Sysadmin Home</h1>
+        <p class="auth-subtitle">Signed in as <strong id="home-email">sysadmin@zigvee.com</strong></p>
+      </div>
+      <div class="dashboard-hero-actions">
+        <a class="btn-primary btn-link" href="/users/mail.html">Open Webmail</a>
+        <a class="nav-btn btn-link" href="/users/chat.html">Open Chat</a>
+        <a class="nav-btn btn-link" href="/users/tickets.html">Tickets</a>
+        <a class="nav-btn btn-link" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-btn btn-link" href="/users/files.html">Files</a>
+        <button id="home-compose-popout" class="nav-btn" type="button">Compose Mail &#8599;</button>
+        <button id="security-toggle-btn" class="nav-btn nav-btn-accent" type="button" data-toggle-security>Security</button>
+      </div>
+    </section>
+
+    <section class="dashboard-grid" aria-label="Admin overview">
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">Pending Approvals</span>
+        <strong id="admin-stat-pending" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">Approved Users</span>
+        <strong id="admin-stat-approved" class="stat-value">0</strong>
+      </div>
+      <a class="stat-card" href="/users/mail.html">
+        <span class="stat-label">Unread Mail</span>
+        <strong id="stat-unread" class="stat-value">0</strong>
+      </a>
+      <button class="stat-card stat-card-btn" type="button" data-toggle-security>
+        <span class="stat-label">Active Fail2Ban Bans</span>
+        <strong id="f2b-active" class="stat-value">0</strong>
+      </button>
+    </section>
+
+    <section class="security-panel" aria-labelledby="users-heading">
+      <div class="pane-header">
+        <h2 id="users-heading" class="pane-title">Account Requests &amp; Users</h2>
+        <button id="admin-users-refresh" class="nav-btn" type="button">Refresh</button>
+      </div>
+      <p id="admin-users-status" class="auth-message" role="status" hidden></p>
+      <div class="table-wrap">
+        <table class="security-table">
+          <thead>
+            <tr>
+              <th>Username</th>
+              <th>Email</th>
+              <th>Status</th>
+              <th>Requested (UTC)</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="admin-users-body">
+            <tr><td colspan="5" class="mail-empty">Loading accounts...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="security-panel" aria-labelledby="teams-heading">
+      <div class="pane-header">
+        <h2 id="teams-heading" class="pane-title">Teams &amp; Chat Channels</h2>
+        <button id="admin-teams-refresh" class="nav-btn" type="button">Refresh</button>
+      </div>
+      <form id="create-team-form" class="team-create-form">
+        <input id="new-team-name" type="text" required minlength="2" maxlength="40" placeholder="New team name (e.g. Engineering)" aria-label="New team name">
+        <input id="new-team-desc" type="text" maxlength="200" placeholder="Description (optional)" aria-label="Team description">
+        <button class="btn-primary btn-link" type="submit">+ Create Team</button>
+      </form>
+      <p id="admin-teams-status" class="auth-message" role="status" hidden></p>
+      <div id="admin-teams-container" class="admin-teams-grid">
+        <p class="mail-empty">Loading teams...</p>
+      </div>
+    </section>
+
+    <section id="security-section" class="security-panel" aria-labelledby="security-heading" hidden>
+      <div class="pane-header">
+        <h2 id="security-heading" class="pane-title">Security — Fail2Ban Data</h2>
+        <div class="pane-header-actions">
+          <form id="f2b-filter-form" class="security-filters">
+            <select id="f2b-jail-filter" class="fmt-select" aria-label="Filter by jail">
+              <option value="all">All Jails</option>
+              <option value="sshd">sshd</option>
+              <option value="postfix">postfix</option>
+              <option value="dovecot">dovecot</option>
+            </select>
+            <input id="f2b-search-input" type="search" placeholder="Filter by IP or location..." aria-label="Filter by IP or location">
+            <button class="nav-btn" type="submit">Filter</button>
+          </form>
+          <button id="f2b-refresh" class="nav-btn" type="button">Refresh</button>
+        </div>
+      </div>
+
+      <div class="dashboard-grid security-mini-grid">
+        <button id="f2b-total-bans-btn" class="stat-card stat-card-btn stat-card-globe" type="button" data-open-ban-globe title="Click to pop out global ban map">
+          <span class="stat-label">Total Bans <span class="stat-card-hint">&#127760; Globe &#8599;</span></span>
+          <strong id="f2b-total-bans" class="stat-value">0</strong>
+        </button>
+        <div class="stat-card stat-card-static">
+          <span class="stat-label">Unique IPs</span>
+          <strong id="f2b-unique-ips" class="stat-value">0</strong>
+        </div>
+        <div class="stat-card stat-card-static">
+          <span class="stat-label">Unbans</span>
+          <strong id="f2b-unbans" class="stat-value">0</strong>
+        </div>
+      </div>
+
+      <div id="f2b-jail-pills" class="attachment-chips"></div>
+      <div id="f2b-top-ips" class="attachment-chips" hidden></div>
+
+      <div class="table-wrap">
+        <table class="security-table">
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>Jail</th>
+              <th>Action</th>
+              <th>IP Address</th>
+              <th>Location</th>
+              <th>Failures</th>
+              <th>Ban Time</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody id="f2b-events-body">
+            <tr><td colspan="8" class="mail-empty">Click Security to load Fail2Ban logs...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div id="ban-globe-modal" class="globe-modal" role="dialog" aria-modal="true" aria-labelledby="ban-globe-title" hidden>
+    <div class="globe-modal-backdrop" data-close-ban-globe></div>
+    <div class="globe-modal-card">
+      <div class="globe-modal-header">
+        <div>
+          <h2 id="ban-globe-title" class="pane-title">Global Fail2Ban Map</h2>
+          <p id="ban-globe-subtitle" class="auth-subtitle">Drag to spin the globe &bull; red dots mark countries with recorded bans.</p>
+        </div>
+        <div class="globe-modal-actions">
+          <button id="ban-globe-rotate-btn" class="nav-btn is-active" type="button" aria-pressed="true">Auto-Rotate</button>
+          <button id="ban-globe-reset-btn" class="nav-btn" type="button">Reset View</button>
+          <button id="ban-globe-popout-btn" class="nav-btn" type="button">Pop Out &#8599;</button>
+          <button id="ban-globe-close-btn" class="nav-btn" type="button" data-close-ban-globe aria-label="Close globe map">&times; Close</button>
+        </div>
+      </div>
+      <div class="globe-modal-body">
+        <div class="globe-stage">
+          <canvas id="ban-globe-canvas" width="560" height="560" aria-label="Interactive 3D world globe showing banned countries"></canvas>
+          <div id="ban-globe-tooltip" class="globe-tooltip" hidden></div>
+          <div class="globe-zoom-controls" aria-label="Globe zoom">
+            <button id="ban-globe-zoom-in" class="nav-btn" type="button" aria-label="Zoom in">+</button>
+            <button id="ban-globe-zoom-out" class="nav-btn" type="button" aria-label="Zoom out">&minus;</button>
+          </div>
+          <div class="globe-legend">
+            <span class="globe-legend-dot"></span>
+            <span>Banned country (hover or click red dot)</span>
+          </div>
+        </div>
+        <aside class="globe-sidebar" aria-label="Bans by country">
+          <div class="globe-sidebar-head">
+            <span class="stat-label">Countries with Bans</span>
+            <strong id="ban-globe-country-count" class="globe-count-badge">0</strong>
+          </div>
+          <div id="ban-globe-list" class="globe-country-list">
+            <p class="mail-empty">Loading ban locations...</p>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
