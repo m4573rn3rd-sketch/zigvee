@@ -878,3 +878,11 @@ extension BuiltInWebServer {
         return path.components(separatedBy: "/").map { $0.addingPercentEncoding(withAllowedCharacters: allowedCharacterSet) ?? "" }.joined(separator: "/")
     }
 }
+
+extension BuiltInWebServer {
+    static func sanitizeHTML(_ html: String) -> String {
+        let unescaped = html.replacingOccurrences(of: "&", with: "&amp;")
+        let escaped = unescaped.replacingOccurrences(of: "<", with: "&lt;")
+        return escaped.replacingOccurrences(of: ">", with: "&gt;")
+    }
+}

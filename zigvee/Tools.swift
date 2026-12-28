@@ -688,3 +688,10 @@ enum LocalTools {
         return (jsonString(payload), "found \(hits.count) knowledge hit(s) in zigvee.db")
     }
 }
+
+extension LocalTools {
+    static func sanitize(_ text: String) -> String {
+        // Remove any characters that are not alphanumeric or whitespace
+        return text.components(separatedBy: CharacterSet.alphanumerics.inverted).joined(separator: " ")
+    }
+}

@@ -373,3 +373,12 @@ enum LocalRAG {
         }
     }
 }
+
+extension LocalRAG {
+    static func sanitizeForFTS5(_ raw: String) -> String {
+        // Replace special characters that are not allowed in FTS5 queries
+        let allowedCharacterSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        let sanitized = raw.components(separatedBy: allowedCharacterSet.inverted).joined(separator: " ")
+        return sanitized
+    }
+}
