@@ -58,6 +58,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
+- **[macOS]** The Mac app builds again: `WebSuiteAPI.swift` had reused the llama framework's IDs in the Xcode project, so Xcode skipped it.
+- **[Linux]** Failing tests are now listed on the GitHub Actions run page.
 - **[Web/API]** The MCP server now waits 31 minutes for a model's reply. It used to stop at 15 minutes and mark the cut-off reply as finished, which also defeated AutoLoop's longer limit.
 - **[All]** Tests no longer write to fixed names in the shared temp folder, which crashed them when another user account had run them first.
 - **[All]** Fixed five AutoLoop faults behind most of 72 recorded overnight failures: the model is now shown real member signatures instead of local variables, sees every method name already in use, gets error summaries without warning noise, has 30 minutes per remote reply (cut-off replies are reported as timeouts), and no longer turns its own wrong guesses into "lessons". Useful lessons from those runs are now built in.
