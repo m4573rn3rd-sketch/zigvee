@@ -617,3 +617,17 @@ extension QwenChatFormatter {
         return summary
     }
 }
+
+extension QwenChatFormatter {
+    /// Formats a chat message with a timestamp.
+    /// - Parameters:
+    ///   - message: The chat message to format.
+    ///   - timestamp: The timestamp of the message.
+    /// - Returns: A formatted string with the message and timestamp.
+    static func formatMessageWithTimestamp(_ message: String, timestamp: Date) -> String {
+        let dateFormatter = DateFormatter()
+        dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let formattedTimestamp = dateFormatter.string(from: timestamp)
+        return "[\(formattedTimestamp)] \(message)"
+    }
+}
