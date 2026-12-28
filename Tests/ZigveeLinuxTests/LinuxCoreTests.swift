@@ -1597,5 +1597,17 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertTrue(extractedErr.contains("value of type 'URL' has no member 'write'"))
         XCTAssertFalse(extractedErr.contains("-enable-experimental-feature"))
         XCTAssertFalse(extractedErr.contains("swift-backtrace"))
+
+        // 8. Verify --wiki-loop CLI flags, codebase digest extractor & public-hygiene Markdown guard
+        let wikiOpts = try CLIOptions.parse(["zigvee", "--wiki-loop", "--wiki-dir", tmp.path, "--wiki-branch", "docs/test-wiki", "--forever"])
+        XCTAssertTrue(wikiOpts.wikiLoop)
+        XCTAssertEqual(wikiOpts.wikiBranch, "docs/test-wiki")
+        XCTAssertTrue(wikiOpts.autoloopForever)
+        let digest = AutoLoop.extractSwiftCodebaseDigest(repoRoot: fakeRepo, sourceFiles: ["zigvee/Zigvee.swift"])
+        XCTAssertTrue(digest.contains("func hello()"))
+        let goodMD = "# Demo Page\n\n" + String(repeating: "Zigvee Swift documentation section with real APIs and examples. ", count: 12)
+        XCTAssertTrue(AutoLoop.isCleanPublicWikiMarkdown(goodMD, existingLength: 0).ok)
+        let leakyMD = goodMD + "\nServer at 10.0.0.42"
+        XCTAssertFalse(AutoLoop.isCleanPublicWikiMarkdown(leakyMD, existingLength: 0).ok)
     }
 }

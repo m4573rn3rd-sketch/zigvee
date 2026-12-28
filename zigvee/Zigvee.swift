@@ -326,6 +326,11 @@ struct LocalAI {
             return
         }
 
+        if options.wikiLoop {
+            await AutoLoop.runWikiLoop(options: options)
+            return
+        }
+
         if let inspectURL = options.inspectModelPath {
             do {
                 let r = try GGUFInspector.inspect(url: inspectURL)

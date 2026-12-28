@@ -3029,4 +3029,411 @@ enum AutoLoop {
         TerminalIO.writeOut("  Committed     : \(accepted)\n")
         TerminalIO.writeOut("  Morning Brief : \(briefURL.path)\n\n")
     }
+
+    // MARK: - 100% Swift Local AI Codebase-to-Wiki Documentation Loop (`zigvee --wiki-loop`)
+
+    struct WikiDocTarget: Sendable {
+        let pageFile: String
+        let title: String
+        let sourceFiles: [String]
+        let focus: String
+    }
+
+    static let wikiDocTargets: [WikiDocTarget] = [
+        WikiDocTarget(
+            pageFile: "Codebase-Architecture-Overview.md",
+            title: "Codebase Architecture Overview",
+            sourceFiles: ["Package.swift", "zigvee/Zigvee.swift", "zigvee/ZigveeDatabase.swift", "zigvee/MCPServer.swift", "zigvee/AutoLoop.swift"],
+            focus: "High-level architecture of Zigvee's 100% Swift cross-platform codebase (CLI, macOS ZigveeGUI, Linux GTK/WebKit2GTK ZigveeApp, Windows desktop, shared zigvee/ core modules, SQLite zigvee.db, and SwiftPM targets)."
+        ),
+        WikiDocTarget(
+            pageFile: "Native-Inference-and-Chat-Formatters.md",
+            title: "Native Inference & Chat Formatters",
+            sourceFiles: ["zigvee/NativeLlamaEngine.swift", "zigvee/LlamaServer.swift", "zigvee/ChatClient.swift", "zigvee/QwenChatFormatter.swift"],
+            focus: "In-process llama.cpp Apple Silicon Metal engine (NativeLlamaActor), streaming callbacks, llama-server/Ollama client, ChatTemplateFamily auto-detection (Qwen, Gemma, Phi-4, Llama 3), tool-call parsing, and StreamTagSplitter."
+        ),
+        WikiDocTarget(
+            pageFile: "Cross-Platform-Desktop-Backend.md",
+            title: "Cross-Platform Desktop Backend",
+            sourceFiles: ["zigvee/DesktopApp.swift", "zigvee/DesktopProviders.swift", "zigvee/DesktopModels.swift", "zigvee/DesktopStudio.swift", "zigvee/DesktopTools.swift"],
+            focus: "Shared 100% Swift desktop backend powering Linux and Windows apps: local HTTP /desktop-api/* bridge, providers, conversation/folder/tag management, local-only privacy guard, and studio integrations."
+        ),
+        WikiDocTarget(
+            pageFile: "Built-In-Web-Server-and-SQLite-API.md",
+            title: "Built-In Web Server & SQLite API",
+            sourceFiles: ["zigvee/WebServer.swift", "zigvee/SQLiteStore.swift", "zigvee/WindowsCompat.swift"],
+            focus: "BuiltInWebServer static & dynamic serving, MIME types, POSIX/Winsock networking compatibility, SQLiteStore salted PBKDF2-HMAC-SHA256 auth, Bearer tokens, and authenticated JSON collection CRUD API."
+        ),
+        WikiDocTarget(
+            pageFile: "CLI-Reference.md",
+            title: "CLI Reference",
+            sourceFiles: ["zigvee/CLIOptions.swift", "zigvee/Zigvee.swift", "zigvee/TerminalUI.swift"],
+            focus: "Complete reference of every Zigvee CLI flag, interactive slash command, JSON output modes, media generation flags, optimizer/RAG flags, Hot-Swap, JEPA, AutoLoop, and Wiki-Loop usage examples."
+        ),
+        WikiDocTarget(
+            pageFile: "MCP-Server-and-Web-Console.md",
+            title: "MCP Server & Web Console",
+            sourceFiles: ["zigvee/MCPServer.swift"],
+            focus: "BuiltInMCPServer REST API routes, OpenAI-compatible endpoints, JSON-RPC /mcp tools, /login PBKDF2 session cookies, /coder live streaming window, Live Task Queue, workspace config, and feature request queue."
+        ),
+        WikiDocTarget(
+            pageFile: "Autonomous-AI-Loop.md",
+            title: "Autonomous AI Loop",
+            sourceFiles: ["zigvee/AutoLoop.swift"],
+            focus: "100% Swift AutoLoop architecture: isolated branches, user feature request queue, .appendExtension & fuzzy SEARCH/REPLACE engines, brace-balance & hygiene guardrails, episodic Swift lessons, error telemetry, and token savings accounting."
+        ),
+        WikiDocTarget(
+            pageFile: "Hot-Code-Swapping.md",
+            title: "3-Level Hot Code Swapping",
+            sourceFiles: ["zigvee/HotCodeSwap.swift"],
+            focus: "Erlang/OTP-inspired 100% Swift 3-level hot swapping: Level 1 dlopen/dlsym two-version Current/Old modules & purge rules, Level 2 .appup/.relup stateful upgrades & socket FD handoff, Level 3 signed/SHA-256 system patches, rollback, and sanity checks."
+        ),
+        WikiDocTarget(
+            pageFile: "JEPA-World-Model.md",
+            title: "JEPA World Model & REST APIs",
+            sourceFiles: ["zigvee/JEPAEngine.swift"],
+            focus: "100% Swift Joint-Embedding Predictive Architecture: 256-dim perception, 64-dim Context Encoder & Action-Conditioned Predictor, stop-gradient EMA Target Encoder with VICReg anti-collapse regularization, Episodic Latent Memory, Critic, and Multi-Step Planner."
+        ),
+        WikiDocTarget(
+            pageFile: "SQLite-Database-RAG-and-Optimizer.md",
+            title: "SQLite Database, FTS5 RAG & Model Optimizer",
+            sourceFiles: ["zigvee/ZigveeDatabase.swift", "zigvee/LocalRAG.swift", "zigvee/ModelOptimizer.swift"],
+            focus: "Unified zigvee.db WAL schema & tables, FTS5 BM25 Local RAG indexing/search/citations, GGUF v2/v3 header inspection, pure-Swift F16/Q8_0 quantization, magnitude pruning, and local benchmark tracking."
+        ),
+        WikiDocTarget(
+            pageFile: "Markdown-Memory-System.md",
+            title: "Markdown Memory System",
+            sourceFiles: ["zigvee/MemoryStore.swift"],
+            focus: "MemoryStore cross-platform Markdown topic persistence backed by zigvee.db, topic sanitization, path-traversal protection, /remember & /forget workflows, and episodic memory integration."
+        ),
+        WikiDocTarget(
+            pageFile: "Tools-and-Safety.md",
+            title: "Local Tools & Safety Guardrails",
+            sourceFiles: ["zigvee/Tools.swift"],
+            focus: "Built-in local agent tools (read_file, write_file, list_dir, run_command, search_knowledge, memory tools), approval prompts, output truncation, path safety, and cross-platform subprocess handling."
+        ),
+        WikiDocTarget(
+            pageFile: "Music-Studio.md",
+            title: "Music Studio",
+            sourceFiles: ["zigvee/MusicModels.swift", "zigvee/DesktopMusic.swift"],
+            focus: "100% Swift Music Studio data models, genre presets, singer profiles, ACE-Step v1.5 / Stable Audio / MusicGen / DiffRhythm support, tiled VAE decoding for long tracks, and CLI/MCP audio generation."
+        ),
+        WikiDocTarget(
+            pageFile: "Local-Model-Training.md",
+            title: "Local Model Training & Export",
+            sourceFiles: ["zigvee/DesktopTrainer.swift"],
+            focus: "Local dataset management, fine-tuning / training configuration, magnitude pruning, and quantized GGUF export (F32/F16/Q8_0) across Zigvee."
+        ),
+        WikiDocTarget(
+            pageFile: "Building-and-Testing.md",
+            title: "Building & Testing Zigvee",
+            sourceFiles: ["Package.swift", "Tests/ZigveeLinuxTests/LinuxCoreTests.swift", "Tests/ZigveeLinuxTests/LocalAILoopTests.swift"],
+            focus: "SwiftPM & Xcode builds across macOS Apple Silicon, Linux ARM64/x86_64, and Windows x64, plus LinuxCoreTests and LocalAILoopTests regression suites."
+        )
+    ]
+
+    static func extractSwiftCodebaseDigest(repoRoot: URL, sourceFiles: [String], maxChars: Int = 5200) -> String {
+        var sections: [String] = []
+        for rel in sourceFiles {
+            let url = repoRoot.appendingPathComponent(rel)
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            let lines = text.components(separatedBy: .newlines)
+            var picked: [String] = ["// File: \(rel) (\(lines.count) lines)"]
+            for line in lines {
+                let t = line.trimmingCharacters(in: .whitespaces)
+                let isSig = t.hasPrefix("///") ||
+                    t.hasPrefix("// MARK:") ||
+                    t.hasPrefix("enum ") || t.hasPrefix("struct ") || t.hasPrefix("final class ") || t.hasPrefix("class ") || t.hasPrefix("actor ") || t.hasPrefix("extension ") ||
+                    t.hasPrefix("case ") && !t.contains(":") ||
+                    t.hasPrefix("init(") || t.hasPrefix("static func ") || t.hasPrefix("func ") ||
+                    t.contains("\"/api/v1/") || t.contains("\"/v1/") ||
+                    (rel.hasSuffix("CLIOptions.swift") && t.hasPrefix("case \"--"))
+                if isSig && !t.hasPrefix("private ") {
+                    let clean = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
+                    picked.append(String(clean.prefix(140)))
+                }
+                if picked.count >= 65 { break }
+            }
+            sections.append(picked.joined(separator: "\n"))
+        }
+        let joined = sections.joined(separator: "\n\n")
+        return joined.count > maxChars ? String(joined.prefix(maxChars)) + "\n// ... (truncated)" : joined
+    }
+
+    static func sanitizeWikiMarkdown(_ raw: String) -> String {
+        var text = stripANSI(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip outer ```markdown ... ``` wrapper if the model wrapped the whole document
+        if let m = firstRegexMatch(#"^```(?:markdown|md)?\s*\r?\n([\s\S]*?)\r?\n```\s*$"#, in: text), m.count >= 2 {
+            text = m[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
+
+    static func isCleanPublicWikiMarkdown(_ markdown: String, existingLength: Int) -> (ok: Bool, reason: String) {
+        if markdown.count < 500 {
+            return (false, "Output too short (\(markdown.count) chars < 500)")
+        }
+        if !markdown.hasPrefix("# ") {
+            return (false, "Missing top-level '# Title' Markdown heading")
+        }
+        if existingLength > 1200 && markdown.count < Int(Double(existingLength) * 0.45) {
+            return (false, "Safety guard: new doc (\(markdown.count) chars) would shrink existing page (\(existingLength) chars) by >55%")
+        }
+        let extraPrivatePatterns = forbiddenPatterns + [
+            #"192\.168\.\d+\.\d+"#,
+            #"10\.\d+\.\d+\.\d+"#,
+            #"172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+"#
+        ]
+        for pat in extraPrivatePatterns {
+            if markdown.range(of: pat, options: [.regularExpression, .caseInsensitive]) != nil {
+                return (false, "Public-hygiene guard rejected output (matched pattern `\(pat)`)")
+            }
+        }
+        return (true, "clean")
+    }
+
+    static func ensureSidebarLink(wikiDir: URL, pageFile: String, title: String) {
+        let sidebarURL = wikiDir.appendingPathComponent("_Sidebar.md")
+        guard var sidebar = try? String(contentsOf: sidebarURL, encoding: .utf8) else { return }
+        let slug = URL(fileURLWithPath: pageFile).deletingPathExtension().lastPathComponent
+        if sidebar.contains("(\(slug))") || sidebar.contains("[[\(slug)") { return }
+        if !sidebar.hasSuffix("\n") { sidebar.append("\n") }
+        sidebar.append("- [\(title)](\(slug))\n")
+        try? sidebar.write(to: sidebarURL, atomically: true, encoding: .utf8)
+    }
+
+    static func runWikiLoop(options: CLIOptions) async {
+        let db: ZigveeDatabase
+        do {
+            db = try ZigveeDatabase.shared()
+        } catch {
+            TerminalIO.writeErr("Failed opening zigvee.db: \(error.localizedDescription)\n")
+            terminate(1)
+        }
+
+        let repoRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        guard FileManager.default.fileExists(atPath: repoRoot.appendingPathComponent("Package.swift").path) else {
+            TerminalIO.writeErr("Error: Run `zigvee --wiki-loop` from the Zigvee repository root.\n")
+            terminate(1)
+        }
+        let wikiDir = options.wikiDir.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: wikiDir.appendingPathComponent(".git").path) else {
+            TerminalIO.writeErr("Error: Wiki git repo not found at \(wikiDir.path). Pass --wiki-dir <path>.\n")
+            terminate(1)
+        }
+
+        let wikiBranch = options.wikiBranch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wikiBranch.isEmpty, wikiBranch != "main", wikiBranch != "master" else {
+            TerminalIO.writeErr("Safety guard: refusing to run --wiki-loop directly on '\(wikiBranch)'. Use --wiki-branch docs/local-ai-wiki-loop.\n")
+            terminate(1)
+        }
+
+        let curWikiBranch = runProcess("git", args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: wikiDir).output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if curWikiBranch != wikiBranch {
+            let exists = runProcess("git", args: ["rev-parse", "--verify", wikiBranch], cwd: wikiDir).exitCode == 0
+            let sw = runProcess("git", args: exists ? ["checkout", wikiBranch] : ["checkout", "-b", wikiBranch], cwd: wikiDir)
+            guard sw.exitCode == 0 else {
+                TerminalIO.writeErr("Failed switching wiki repo to branch \(wikiBranch): \(sw.output)\n")
+                terminate(1)
+            }
+        }
+
+        let remoteMCPURL = options.mcpClientURL ?? options.url
+        let modelURL: URL
+        let activeModelLabel: String
+        if remoteMCPURL != nil {
+            modelURL = URL(fileURLWithPath: "/dev/null")
+            activeModelLabel = (options.model?.isEmpty == false) ? options.model! : "qwen2.5-coder:7b-instruct-q5_K_M"
+        } else {
+            if let m = options.model {
+                let candidate = expandPath(m)
+                modelURL = FileManager.default.fileExists(atPath: candidate.path)
+                    ? candidate
+                    : options.modelsDir.appendingPathComponent(m)
+            } else {
+                let preferred = options.modelsDir.appendingPathComponent(defaultModelFile)
+                let fallback = options.modelsDir.appendingPathComponent(fallbackModelFile)
+                if FileManager.default.fileExists(atPath: preferred.path) {
+                    modelURL = preferred
+                } else if FileManager.default.fileExists(atPath: fallback.path) {
+                    modelURL = fallback
+                } else {
+                    modelURL = ModelStore.listGGUFModels(in: options.modelsDir).first ?? preferred
+                }
+            }
+            guard FileManager.default.fileExists(atPath: modelURL.path) else {
+                TerminalIO.writeErr("Error: Local GGUF model not found at \(modelURL.path)\n")
+                terminate(1)
+            }
+            activeModelLabel = modelURL.lastPathComponent
+        }
+
+        let startTime = Date()
+        let isForever = options.autoloopForever
+        let hours = max(0.05, options.autoloopHours)
+        let deadline = isForever ? Date.distantFuture : startTime.addingTimeInterval(hours * 3600.0)
+        let maxIterations = isForever ? Int.max : max(1, options.autoloopMaxIterations)
+
+        TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, """
+        \n==============================================================================
+          Zigvee 100% Swift Local AI Codebase-to-Wiki Documentation Loop ($0 Tokens!)
+        ==============================================================================\n
+        """))
+        TerminalIO.writeOut("  Codebase        : \(repoRoot.path)\n")
+        TerminalIO.writeOut("  Wiki Repo       : \(wikiDir.path) [branch: \(wikiBranch) — master untouched]\n")
+        TerminalIO.writeOut("  Local Model     : \(activeModelLabel)\(remoteMCPURL.map { " (Remote MCP: \($0.absoluteString))" } ?? " (Local Metal GPU)")\n")
+        TerminalIO.writeOut("  Database        : \(db.databaseURL.path) (token savings tracked live!)\n")
+        TerminalIO.writeOut("  Targets         : \(wikiDocTargets.count) codebase documentation pages\n")
+        TerminalIO.writeOut("  Budget          : \(isForever ? "FOREVER (Ctrl+C to stop cleanly)" : "\(String(format: "%.1fh", hours)) / max \(maxIterations) pages")\n\n")
+
+        #if canImport(llama)
+        var persistentActor: NativeLlamaActor? = nil
+        if remoteMCPURL == nil {
+            TerminalIO.writeOut("[\(timestamp())] Loading \(modelURL.lastPathComponent) ONCE into Apple Silicon Metal VRAM…\n")
+            do {
+                persistentActor = try NativeLlamaActor(modelPath: modelURL, ctxSize: 4096, gpuLayers: 99, verbose: false)
+                TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.green, "Metal GPU model loaded and ready!"))\n\n")
+            } catch {
+                TerminalIO.writeErr("Failed loading GGUF model: \(error.localizedDescription)\n")
+                terminate(1)
+            }
+        }
+        defer { persistentActor?.releaseResourcesSync() }
+        #endif
+
+        var iteration = 0
+        var pass = 0
+        var committed = 0
+        var skipped = 0
+
+        while iteration < maxIterations && Date() < deadline {
+            pass += 1
+            TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Wiki Documentation Pass #\(pass) (\(wikiDocTargets.count) modules) ===\n"))
+            for target in wikiDocTargets {
+                if iteration >= maxIterations || Date() >= deadline { break }
+                iteration += 1
+                let pageURL = wikiDir.appendingPathComponent(target.pageFile)
+                let existing = (try? String(contentsOf: pageURL, encoding: .utf8)) ?? ""
+                let digest = extractSwiftCodebaseDigest(repoRoot: repoRoot, sourceFiles: target.sourceFiles, maxChars: 4400)
+
+                let existingPreview = existing.isEmpty
+                    ? "(New page — does not exist yet!)"
+                    : String(existing.prefix(2400))
+
+                let prompt = """
+                You are documenting the open-source **Zigvee** 100% Swift codebase for the public GitHub Wiki (`\(target.pageFile)`).
+                Copyright: MIT — Zigvee LLC (Brandon McClain, zigvee.com).
+
+                Documentation Goal:
+                - Page Title: `\(target.title)`
+                - Focus: \(target.focus)
+                - Pass #\(pass): \(existing.isEmpty ? "Write a thorough, accurate, well-structured developer wiki page." : "Improve, verify, and expand the existing wiki page using the live Swift source code below — keep all accurate sections, add missing APIs/types/examples/architecture tables, and tighten clarity.")
+
+                LIVE SWIFT CODEBASE SIGNATURES & ROUTES (`\(target.sourceFiles.joined(separator: ", "))`):
+                ```swift
+                \(digest)
+                ```
+
+                EXISTING WIKI PAGE (`\(target.pageFile)`):
+                \(existingPreview)
+
+                STRICT RULES:
+                1. Start directly with `# \(target.title)` on line 1 (NO outer markdown code fence around the whole page).
+                2. Document ONLY real types, methods, CLI flags, SQLite tables, and REST routes verified in the Swift signatures above.
+                3. Include clean Markdown sections: Overview, Key Components / Architecture (table), Key APIs / Usage Examples (Swift or CLI snippets), and Safety / Cross-Platform Notes.
+                4. PUBLIC REPO HYGIENE: NEVER include any private IP addresses, real passwords, API keys, or secrets (use placeholders like `<host>`, `<your-api-key>`).
+                """
+
+                TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold, "▶ [Pass \(pass) · #\(iteration)] Documenting \(target.pageFile) from \(target.sourceFiles.count) Swift file(s)…"))\n")
+                TerminalIO.writeOut(ANSI.style(ANSI.dim, "--- Local AI (\(activeModelLabel)) streaming ---\n"))
+
+                let rawOut: String
+                do {
+                    if let remote = remoteMCPURL {
+                        rawOut = try await generateRemoteMCPSwift(
+                            baseURL: remote,
+                            modelName: activeModelLabel,
+                            apiKey: options.mcpAPIKey,
+                            prompt: prompt,
+                            maxTokens: 1800,
+                            temperature: pass == 1 ? 0.30 : 0.45,
+                            database: db,
+                            logHandle: nil
+                        )
+                    } else {
+                        #if canImport(llama)
+                        guard let actor = persistentActor else { throw NSError(domain: "WikiLoop", code: 1) }
+                        let callbacks = StreamCallbacks(onContent: { tok in
+                            TerminalIO.writeOut(ANSI.style(ANSI.dim, tok))
+                        })
+                        let res = try await actor.generate(
+                            messages: [
+                                ["role": "system", "content": "You are a senior Swift technical writer documenting the open-source Zigvee codebase for GitHub Wiki. Be accurate, clear, and never invent private data."],
+                                ["role": "user", "content": prompt]
+                            ],
+                            tools: nil,
+                            temperature: pass == 1 ? 0.30 : 0.45,
+                            maxTokens: 1800,
+                            enableThinking: false,
+                            callbacks: callbacks
+                        )
+                        let pTok = (res.timings["prompt_n"] as? Int) ?? max(1, prompt.count / 4)
+                        let cTok = (res.timings["predicted_n"] as? Int) ?? max(1, res.content.count / 4)
+                        try? db.insertTokenUsage(
+                            provider: "local-wiki-loop",
+                            model: modelURL.lastPathComponent,
+                            promptTokens: pTok,
+                            completionTokens: cTok
+                        )
+                        rawOut = res.content
+                        #else
+                        throw NSError(domain: "WikiLoop", code: 1, userInfo: [NSLocalizedDescriptionKey: "In-process llama.cpp unavailable; pass --mcp-url"])
+                        #endif
+                    }
+                } catch {
+                    TerminalIO.writeOut("\n[\(timestamp())] \(ANSI.style(ANSI.red, "Generation error: \(error.localizedDescription)"))\n")
+                    skipped += 1
+                    continue
+                }
+                TerminalIO.writeOut(ANSI.style(ANSI.dim, "\n--- End local AI output ---\n"))
+
+                let cleaned = sanitizeWikiMarkdown(rawOut)
+                let check = isCleanPublicWikiMarkdown(cleaned, existingLength: existing.count)
+                if !check.ok {
+                    TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "↩️ Skipped \(target.pageFile): \(check.reason)"))\n")
+                    skipped += 1
+                    continue
+                }
+
+                do {
+                    try (cleaned + "\n").write(to: pageURL, atomically: true, encoding: .utf8)
+                    ensureSidebarLink(wikiDir: wikiDir, pageFile: target.pageFile, title: target.title)
+                    let diffStatus = runProcess("git", args: ["status", "--porcelain"], cwd: wikiDir).output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if diffStatus.isEmpty {
+                        TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.dim, "No changes for \(target.pageFile)"))\n")
+                        skipped += 1
+                    } else {
+                        _ = runProcess("git", args: ["add", target.pageFile, "_Sidebar.md"], cwd: wikiDir)
+                        let verb = existing.isEmpty ? "create" : "update"
+                        _ = runProcess("git", args: ["commit", "-m", "docs(wiki-loop): \(verb) \(target.pageFile) from Swift codebase (pass \(pass))"], cwd: wikiDir)
+                        let sha = runProcess("git", args: ["rev-parse", "--short", "HEAD"], cwd: wikiDir).output.trimmingCharacters(in: .whitespacesAndNewlines)
+                        committed += 1
+                        TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.bold + ANSI.green, "✅ COMMITTED [\(sha)] \(target.pageFile) (\(cleaned.count) chars)"))\n")
+                    }
+                } catch {
+                    TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "Write failed for \(target.pageFile): \(error.localizedDescription)"))\n")
+                    skipped += 1
+                }
+
+                let savings = db.localTokenSavingsSummary()
+                TerminalIO.writeOut(String(format: "Wiki Scoreboard: %d committed | %d skipped | %d total local tok (~$%.2f saved) | elapsed %@\n",
+                                           committed, skipped, savings.totalTokens, savings.estimatedUSDSaved, fmtDuration(Date().timeIntervalSince(startTime))))
+            }
+            if !isForever { break }
+        }
+
+        TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold + ANSI.cyan, "=== Zigvee Local AI Wiki Loop Complete ==="))\n")
+        TerminalIO.writeOut("  Wiki Branch : \(wikiBranch) (master untouched)\n")
+        TerminalIO.writeOut("  Committed   : \(committed) page update(s)\n\n")
+    }
 }
