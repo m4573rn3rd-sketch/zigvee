@@ -1610,4 +1610,84 @@ final class LinuxCoreTests: XCTestCase {
         let leakyMD = goodMD + "\nServer at 10.0.0.42"
         XCTAssertFalse(AutoLoop.isCleanPublicWikiMarkdown(leakyMD, existingLength: 0).ok)
     }
+
+    func testAIMLChatPacksAndPureSwiftNeuralModelBuilder() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-aiml-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // 1. AIML Bot Engine: wildcards, <set>/<get>/<bot>/<think>/<srai>/<random>
+        let aimlDir = tmp.appendingPathComponent("aiml")
+        try FileManager.default.createDirectory(at: aimlDir, withIntermediateDirectories: true)
+        let sampleAIML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <aiml version="1.0.1">
+          <category><pattern>WHO ARE YOU</pattern><template>I am <bot name="name"/>.</template></category>
+          <category><pattern>SET HUMOR *</pattern><template><think><set name="humor"><star/></set></think>Humor set to <get name="humor"/> percent.</template></category>
+          <category><pattern>HUMOR</pattern><template>Humor is <get name="humor"/> percent.</template></category>
+          <category><pattern>HI</pattern><template><srai>WHO ARE YOU</srai></template></category>
+        </aiml>
+        """
+        try sampleAIML.write(to: aimlDir.appendingPathComponent("zigvee.aiml"), atomically: true, encoding: .utf8)
+
+        let bot = AIMLBotEngine()
+        let loadedFiles = try bot.loadDirectory(aimlDir)
+        XCTAssertEqual(loadedFiles, 1)
+        XCTAssertEqual(bot.categoryCount, 4)
+        XCTAssertEqual(bot.respond(to: "who are you?"), "I am Zigvee.")
+        XCTAssertEqual(bot.respond(to: "hi"), "I am Zigvee.")
+        XCTAssertEqual(bot.respond(to: "set humor 85"), "Humor set to 85 percent.")
+        XCTAssertEqual(bot.respond(to: "humor"), "Humor is 85 percent.")
+
+        // 2. AIML GGUF Knowledge Pack: pack -> readCategories + SHA-256 -> unpack -> wtest
+        let packURL = tmp.appendingPathComponent("zigvee.gguf")
+        let packed = try ZigveeAIMLPack.pack(aimlDir: aimlDir, outURL: packURL)
+        XCTAssertEqual(packed.files, 1)
+        XCTAssertEqual(packed.categories, 4)
+        XCTAssertTrue(ZigveeAIMLPack.isAIMLPack(at: packURL))
+
+        let (_, readCats, readSHA, _) = try ZigveeAIMLPack.readCategories(from: packURL)
+        XCTAssertEqual(readCats.count, 4)
+        XCTAssertEqual(readSHA, packed.sha256)
+
+        let unpackDir = tmp.appendingPathComponent("unpacked")
+        let unpacked = try ZigveeAIMLPack.unpack(ggufURL: packURL, outDir: unpackDir)
+        XCTAssertEqual(unpacked.categories, 4)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unpackDir.appendingPathComponent("zigvee.aiml").path))
+
+        let wtestURL = tmp.appendingPathComponent("wtest.gguf")
+        let wtestBytes = try ZigveeAIMLPack.runWeightTest(outURL: wtestURL)
+        XCTAssertGreaterThan(wtestBytes, 100)
+
+        // 3. ByteTokenizer roundtrip & 260-token llama.cpp SPM vocab
+        let tok = ZigveeByteTokenizer()
+        let ids = tok.encode("hello zigvee!", addBos: true, addEos: true)
+        XCTAssertEqual(ids.first, ZigveeByteTokenizer.bos)
+        XCTAssertEqual(ids.last, ZigveeByteTokenizer.eos)
+        XCTAssertEqual(tok.decode(ids).trimmingCharacters(in: .whitespaces), "hello zigvee!")
+
+        // 4. Neural Model Builder: create F16 GGUF -> loadGGUF -> gradcheck -> train loss decreases
+        let cfg = ZigveeModelConfig(embeddingLength: 8, heads: 2, headsKv: 2, layers: 2, feedForward: 16, contextLength: 32, seed: 7, storeF16: true)
+        let modelURL = tmp.appendingPathComponent("tiny.gguf")
+        let weights = ZigveeModelWeights.random(cfg: cfg)
+        try weights.writeGGUF(to: modelURL)
+        XCTAssertFalse(ZigveeAIMLPack.isAIMLPack(at: modelURL))
+        let reloaded = try ZigveeModelWeights.loadGGUF(from: modelURL)
+        XCTAssertEqual(reloaded.cfg.embeddingLength, 8)
+        XCTAssertEqual(reloaded.tensorCount, weights.tensorCount)
+
+        let gradCheck = try ZigveeModelBuilder.runGradCheck()
+        XCTAssertTrue(gradCheck.ok, "Expected TinyLlama gradcheck PASS (maxRel=\(gradCheck.maxRelError))")
+
+        let tiny = try ZigveeTinyLlamaModel.random(cfg: cfg)
+        let seq = tok.encode("hello\nzigvee: hi", addBos: true, addEos: true)
+        let lossBefore = tiny.loss(seq)
+        for _ in 0..<8 {
+            tiny.zeroGrad()
+            _ = tiny.backward(seq)
+            tiny.adamStep(lr: 0.02)
+        }
+        let lossAfter = tiny.loss(seq)
+        XCTAssertLessThan(lossAfter, lossBefore, "Expected training loss to decrease")
+    }
 }
