@@ -2515,8 +2515,8 @@ enum AutoLoop {
         }
 
         // Baseline regression check
-        TerminalIO.writeOut("\n[\(timestamp())] Running baseline regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
-        let baseTest = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+        TerminalIO.writeOut("\n[\(timestamp())] Running baseline regression tests (all \(testGroups.count) groups)…\n")
+        let baseTest = runProcess("swift", args: ["test", "--filter", testGroups.joined(separator: "|")], cwd: repoRoot, timeoutSeconds: 900)
         guard baseTest.exitCode == 0 else {
             TerminalIO.writeErr("Baseline tests failed:\n\(baseTest.output.suffix(1200))\n")
             terminate(1)
@@ -2982,10 +2982,10 @@ enum AutoLoop {
                     }
 
                     publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attempt, stage: "Running SwiftPM tests (attempt \(attempt)/\(attemptsPerTask))")
-                    appendLiveStream("\n[Running swift test (LinuxCoreTests + LocalAILoopTests)…]\n", flushNow: true)
+                    appendLiveStream("\n[Running swift test (all \(testGroups.count) groups)…]\n", flushNow: true)
                     updateMCPTask(status: "running", stage: "Running SwiftPM regression tests (attempt \(attempt)/\(attemptsPerTask))…")
-                    TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
-                    var testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+                    TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (all \(testGroups.count) groups)…\n")
+                    var testRes = runProcess("swift", args: ["test", "--filter", testGroups.joined(separator: "|")], cwd: repoRoot, timeoutSeconds: 900)
                     var failedStage = "swift_test"
                     if testRes.exitCode == 0 && task.mode == .appendTest {
                         // Idempotency guardrail: re-run LocalAILoopTests a 2nd time (~0.01s) so a new test
@@ -3715,6 +3715,16 @@ extension AutoLoop {
     }
 
     /// Swaps `original` for `replacement`, restoring the original indentation.
+    /// Every test group must pass before a change is kept.
+    static let testGroups = ["LinuxCoreTests", "LocalAILoopTests", "RuntimeIntegrationTests", "DesktopFeatureTests"]
+
+    /// Code with whole-line and trailing `//` comments and all spacing removed, to spot changes that do nothing.
+    static func codeOnly(_ text: String) -> String {
+        text.components(separatedBy: "\n")
+            .map { $0.replacingOccurrences(of: #"(^|\s)//.*$"#, with: "", options: .regularExpression) }
+            .joined().filter { !$0.isWhitespace }
+    }
+
     static func applyReplaceSnippet(fileURL: URL, original: String, replacement: String) -> (ok: Bool, info: String) {
         guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else { return (false, "Target file not found: \(fileURL.path)") }
         guard let range = content.range(of: original), content[range.upperBound...].range(of: original) == nil else {
@@ -3741,6 +3751,12 @@ extension AutoLoop {
         let normUpd = updated.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
         if normUpd == normOrig {
             return (false, "Only whitespace changed. Make a real functional improvement")
+        }
+        if codeOnly(updated) == codeOnly(original) {
+            return (false, "Only comments changed. Make a real functional improvement")
+        }
+        if fileURL.lastPathComponent != "AutoLoop.swift", updated.contains("AutoLoop."), !original.contains("AutoLoop.") {
+            return (false, "Do not call `AutoLoop` here: it is the tool making this change, not part of this feature")
         }
         if let reason = placeholderOrNoOpReason(in: updated) {
             return (false, reason)
@@ -3825,12 +3841,20 @@ extension AutoLoop {
             add("Do not wrap a non-Optional value in `if let` or `guard let`; bind it directly with `let`.")
         }
         if errors.range(of: #"argument|cannot convert value"#, options: .regularExpression) != nil {
-            // The error does not name the function, so list the real form of each project function the code calls.
+            // The error does not name the function, so list the real form of each project function the code calls,
+            // starting with those that have the parameter the compiler asked for.
+            let labels = captures(#"missing argument for parameter '(\w+)'"#, in: errors).map { $0[1] }
+                + captures(#"expected '(\w+):"#, in: errors).map { $0[1] }
+            var matches: [ProjectFunction] = []
             for m in captures(#"(\w+)\.(\w+)\("#, in: candidate) {
                 let named = functions.filter { $0.name == m[2] }
                 let exact = named.filter { $0.owner == m[1] }
-                for match in (exact.isEmpty ? named : exact).prefix(1) { add("Real signature: `\(match.usage)`") }
+                if let match = (exact.isEmpty ? named : exact).first, !matches.contains(match) { matches.append(match) }
             }
+            func wanted(_ f: ProjectFunction) -> Bool {
+                labels.contains { f.usage.range(of: "\\b\($0)( \\w+)?:", options: .regularExpression) != nil }
+            }
+            for match in matches.filter(wanted) + matches.filter({ !wanted($0) }) { add("Real signature: `\(match.usage)`") }
         }
         return hints
     }
@@ -4058,17 +4082,20 @@ extension AutoLoop {
         return """
         Zigvee is a local AI app: chat, document search, memory notes, model tools and music, on macOS, Linux and Windows.
         Study this code from `\(file)` and think of ONE small improvement that a user would notice, made by changing ONE of these functions.
-        Good: clearer output, a missing case handled, a more useful result, a wrong or confusing result fixed.
-        Bad: comments, renaming, refactoring, logging, or anything needing new files or libraries.
+        Good: something visible on screen that is missing, wrong or hard to use today.
+        Bad: comments, renaming, refactoring, logging, error handling, default or fallback values, confirmation prompts, or anything needing new files or libraries.
+        Never hide a failure by returning a made-up value. Do not rely on names, codes or facts that are not in the code below.
         \(done.isEmpty ? "" : "\nAlready tried, choose something else:\n\(done)\n")
         ```swift
         \(functions.map(\.code).joined(separator: "\n\n"))
         ```
 
-        Answer with exactly these four lines:
+        Answer with exactly these six lines:
         TITLE: short name of the improvement
         FUNCTION: the one function to change (\(functions.map(\.name).joined(separator: ", ")))
-        CHANGE: exactly what the function should do differently, with an example
+        CHANGE: exactly what the function should do differently
+        NOW: the exact text or value a user gets today, for one real input
+        AFTER: the exact text or value they get after the change, for the same input
         WHY: what the user gains
         """
     }
@@ -4095,11 +4122,13 @@ extension AutoLoop {
         }
         guard let title = field("TITLE"), let change = field("CHANGE"), let raw = field("FUNCTION"),
               let function = firstRegexMatch(#"(?:\w+\.)?(\w+)"#, in: raw)?[1], functions.contains(function),
-              title.count >= 5, change.count >= 20 else { return nil }
+              title.count >= 5, change.count >= 20,
+              let now = field("NOW"), let after = field("AFTER"), after.count >= 2,
+              now.lowercased().filter({ !$0.isWhitespace }) != after.lowercased().filter({ !$0.isWhitespace }) else { return nil }
         let short = String(title.prefix(80))
         if tried.contains(where: { $0.lowercased() == "idea: \(short)".lowercased() }) { return nil }
-        let pointless = #"(?i)\b(rename|refactor|comments?|documentation|logging)\b"#
+        let pointless = #"(?i)\b(rename|refactor|comments?|documentation|logging|error[- ]handling|handle errors?|gracefully|non-finite|NaN|fallback|default (case|value)|custom error|confirmation|robust(ness)?|readability|clarity|consisten(t|cy))\b"#
         if "\(title) \(change)".range(of: pointless, options: .regularExpression) != nil { return nil }
-        return Idea(title: short, function: function, change: String(change.prefix(400)), why: String((field("WHY") ?? "").prefix(200)))
+        return Idea(title: short, function: function, change: "\(change.prefix(400)) Now: \(now.prefix(150)) After: \(after.prefix(150))", why: String((field("WHY") ?? "").prefix(200)))
     }
 }

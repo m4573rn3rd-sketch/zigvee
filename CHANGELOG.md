@@ -11,6 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** AutoLoop is stricter: every test group must pass before a change is kept, comment-only changes are refused, and each idea must show what the user sees now and after. Vague ideas (error handling, fallback values, confirmation prompts) are dropped, and repair hints start with the function the compiler complained about.
 - **[All]** AutoLoop thinks of its own improvements by studying real functions. Each idea waits on the MCP console until you approve it, and only then is it built; rejected ideas are not suggested again. It stays away from sign-in, mail, deletion and command-running code.
 - **[All]** AutoLoop now does useful work instead of adding unused helper functions:
   - Requests are split into 1–4 small steps that can change existing functions, not only add code at the end of a file. A failed step stops the ones after it, and Retry continues from there.
