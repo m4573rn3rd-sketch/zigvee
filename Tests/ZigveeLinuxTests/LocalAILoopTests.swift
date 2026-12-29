@@ -524,7 +524,7 @@ final class LocalAILoopTests: XCTestCase {
         // Test listGGUFModels
         let modelURLs = ModelStore.listGGUFModels(in: modelsDir)
         XCTAssertEqual(modelURLs.count, 1)
-        XCTAssertEqual(modelURLs[0], modelFile)
+        XCTAssertEqual(modelURLs[0].resolvingSymlinksInPath(), modelFile.resolvingSymlinksInPath())
 
         // Test buildSystemMessage
         let systemMessage = ConversationStore.buildSystemMessage(base: "base", toolsEnabled: true)
