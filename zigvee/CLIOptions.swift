@@ -532,6 +532,23 @@ struct CLIOptions: Equatable {
           --max-iterations <n>      Max task iterations for --autoloop (default: 40)
           --autoloop-branch <name>  Isolated git branch for --autoloop (default: autoloop/local-ai-improvements)
           --autoloop-report         Show tracked autoloop features, benchmarks & local token savings from zigvee.db
+          --wiki-loop               Run 100% Swift local-AI codebase-to-wiki documentation loop
+          --wiki-dir <dir>          Wiki git repository path (default: ~/Downloads/source/zigvee.wiki)
+          --wiki-branch <name>      Isolated wiki branch (default: docs/local-ai-wiki-loop)
+
+        Interactive Chat, AIML Packs & Neural Model Builder (100% Swift):
+          -chat [--gguf <file>]     Interactive AIML chat (supports status, set humor/honesty/..., osdrop)
+          -chat -llm [--model FILE] [--gpu N] [--ctx N]  Generative GGUF LLM chat via embedded llama.cpp
+          -aiml -pack   [--dir DIR] [--out FILE] [--name NAME]   Pack ./aiml/*.aiml into a GGUF knowledge pack
+          -aiml -unpack --gguf FILE [--out DIR]                  Extract AIML files back out of a GGUF pack
+          -aiml -info   --gguf FILE                              Inspect AIML GGUF metadata & verify SHA-256
+          -aiml -wtest  [--out FILE]                             Self-test weighted F16/F32 GGUF writer
+          -model -create [--out FILE] [--embd N] [--layers N] [--heads N] [--kv-heads N] [--ff N] [--ctx N] [--seed N] [--f16]
+          -model -train  [--data FILE | --aiml-src DIR | --builtin] [--out FILE] [--steps N] [--lr F] [--seq N] [--batch N]
+          -model -chat   [--gguf FILE] [--temp F] [--gpu N]      Chat REPL for your own trained neural GGUF
+          -model -run    [--gguf FILE] [--prompt TEXT] [--n N]   One-shot greedy generation smoke test
+          -model -info   --gguf FILE                             Inspect GGUF architecture & tensor metadata
+          -model -gradcheck                                      Numerical gradient check for TinyLlama backward pass
           -v, --verbose             Show raw llama-server logs
           -V, --version             Show version and developer info
           -h, --help                Show this help
