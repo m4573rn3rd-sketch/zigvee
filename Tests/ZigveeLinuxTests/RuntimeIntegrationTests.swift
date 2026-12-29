@@ -493,4 +493,65 @@ final class RuntimeIntegrationTests: XCTestCase {
             XCTAssertFalse(AutoLoop.ideaFunctions(in: text, used: [], rotation: 1).isEmpty, file)
         }
     }
+
+    func testAutoLoopRejectsStubsNoOpsBreakingThrowsAndBuildsNewRepairHints() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-guardrails-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let target = tmp.appendingPathComponent("Sample.swift")
+        let originalFn = """
+            static func compute(_ x: Int) -> Int {
+                return x + 1
+            }
+        """
+        try "enum Sample {\n\(originalFn)\n}\n".write(to: target, atomically: true, encoding: .utf8)
+
+        // 1. Placeholder stub in appendExtension is rejected
+        let stubRes = AutoLoop.applyAppendExtension(
+            fileURL: target,
+            typeName: "Sample",
+            swiftCode: "static func fake() -> Int {\n    // Placeholder for future work\n    return 0\n}"
+        )
+        XCTAssertFalse(stubRes.ok)
+
+        // 2. Whitespace-only snippet replacement is rejected
+        let wsRes = AutoLoop.applyReplaceSnippet(
+            fileURL: target,
+            original: originalFn,
+            replacement: "    static func compute(_ x: Int) -> Int {\n        return x + 1\n    }"
+        )
+        XCTAssertFalse(wsRes.ok)
+
+        // 3. No-op `+= ""` replacement is rejected
+        let noopRes = AutoLoop.applyReplaceSnippet(
+            fileURL: target,
+            original: originalFn,
+            replacement: "    static func compute(_ x: Int) -> Int {\n        var s = \"\"; s += \"\"\n        return x + 1\n    }"
+        )
+        XCTAssertFalse(noopRes.ok)
+
+        // 4. Adding `throws` to a non-throwing signature is rejected
+        let throwsRes = AutoLoop.applyReplaceSnippet(
+            fileURL: target,
+            original: originalFn,
+            replacement: "    static func compute(_ x: Int) throws -> Int {\n        return x + 2\n    }"
+        )
+        XCTAssertFalse(throwsRes.ok)
+
+        // 5. New repairHints cover Equatable, private access, and non-Optional binding
+        let hints = AutoLoop.repairHints(
+            errors: "error: type 'Any' cannot conform to 'Equatable'\nerror: 'canonicalRootURL' is inaccessible due to 'private'\nerror: initializer for conditional binding must have Optional type",
+            candidate: "",
+            functions: []
+        ).joined(separator: "\n")
+        XCTAssertTrue(hints.contains("Equatable") || hints.contains("Cast values first"))
+        XCTAssertTrue(hints.contains("private"))
+        XCTAssertTrue(hints.contains("non-Optional"))
+
+        // 6. Accurate GGUF fileTypeLabel values for modern IQ & BF16 types
+        XCTAssertEqual(GGUFInspector.fileTypeLabel(23), "MOSTLY_IQ4_NL")
+        XCTAssertEqual(GGUFInspector.fileTypeLabel(28), "MOSTLY_IQ4_XS")
+        XCTAssertEqual(GGUFInspector.fileTypeLabel(30), "MOSTLY_BF16")
+    }
 }
