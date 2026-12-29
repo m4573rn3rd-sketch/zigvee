@@ -4132,3 +4132,37 @@ extension AutoLoop {
         return Idea(title: short, function: function, change: "\(change.prefix(400)) Now: \(now.prefix(150)) After: \(after.prefix(150))", why: String((field("WHY") ?? "").prefix(200)))
     }
 }
+
+// MARK: - Status for the AutoLoop window
+
+extension AutoLoop {
+    struct LoopStatus: Equatable, Sendable {
+        var isActive = false
+        var isPaused = false
+        var task = ""
+        var waiting = 0
+        var queued = 0
+
+        var summary: String { isPaused ? "Paused" : (isActive ? "Running" : "Not running") }
+    }
+
+    /// A loop that was killed leaves "running" behind, so an old state counts as stopped. One AI reply can take up to
+    /// `remoteReplyTimeoutSeconds` without an update.
+    static func loopStatus(database: ZigveeDatabase, now: Date = Date()) -> LoopStatus {
+        var status = LoopStatus()
+        let paused = (database.getKV(namespace: "autoloop", key: "paused") ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "\" \n")).lowercased()
+        status.isPaused = paused == "true" || paused == "1"
+        if let text = database.getKV(namespace: "autoloop", key: "live_state"),
+           let state = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
+           (state["running"] as? Bool) == true,
+           let updated = (state["updatedAt"] as? String).flatMap({ ISO8601DateFormatter().date(from: $0) }),
+           now.timeIntervalSince(updated) < Double(remoteReplyTimeoutSeconds) + 60 {
+            status.isActive = true
+            status.task = (state["taskTitle"] as? String) ?? ""
+        }
+        let counts = database.autoLoopFeatureStatusCounts()
+        status.waiting = counts["proposed"] ?? 0
+        status.queued = (counts["requested"] ?? 0) + (counts["in_progress"] ?? 0)
+        return status
+    }
+}

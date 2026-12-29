@@ -69,6 +69,11 @@ final class AppWindowRegistry: ObservableObject {
         focusedViewModel ?? primaryViewModel
     }
 
+    /// The window that runs the MCP server, or the first window when none does.
+    var mcpServerOwner: ChatViewModel {
+        openWindows.values.compactMap(\.vm).first(where: \.mcpServerRunning) ?? primaryViewModel
+    }
+
     func viewModel(for windowID: UUID) -> ChatViewModel? {
         if let vm = openWindows[windowID]?.vm {
             return vm
@@ -478,6 +483,11 @@ struct LocalAIGUIApp: App {
                     .keyboardShortcut("m", modifiers: [.command, .shift])
                 }
 
+                Button("AutoLoop…") {
+                    openWindow(id: "autoloop")
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("Memory Files (.md)…") {
@@ -578,6 +588,12 @@ struct LocalAIGUIApp: App {
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
         .defaultSize(width: 720, height: 560)
+
+        Window("AutoLoop", id: "autoloop") {
+            AutoLoopWindowView(registry: registry)
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 560, height: 620)
 
         Window("Picture Studio", id: "media-manager") {
             MediaManagerWindowView(media: registry.sharedMediaManager)
