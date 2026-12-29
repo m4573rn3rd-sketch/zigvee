@@ -350,6 +350,7 @@ enum LocalRAG {
             lines.append(block)
             used += block.count
         }
+        lines.append("## Total Hits: \(hits.count)") // Summary line
         return lines.joined(separator: "\n\n")
     }
 
