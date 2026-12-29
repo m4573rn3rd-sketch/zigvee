@@ -1329,7 +1329,12 @@ struct LocalAI {
                     text = TerminalIO.readAllPipedStdin() ?? ""
                 } else {
                     let fileURL = expandPath(importPath)
-                    text = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+                    do {
+                        text = try String(contentsOf: fileURL, encoding: .utf8)
+                    } catch {
+                        TerminalIO.writeErr("Error reading file \(fileURL.path): \(error.localizedDescription)\n")
+                        exitProcess(1)
+                    }
                 }
                 let lines = text.components(separatedBy: .newlines)
                 let count = suite.importFail2BanLog(lines: lines)
