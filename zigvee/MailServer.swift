@@ -971,16 +971,22 @@ enum ZigveeSMTPClient {
             }
         }
 
-        guard let mf = cmd("MAIL FROM:<\(from)>"), mf.code == 250 else {
-            return .failure(NSError(domain: "ZigveeSMTPClient", code: 4, userInfo: [NSLocalizedDescriptionKey: "MAIL FROM rejected"]))
+        let mf = cmd("MAIL FROM:<\(from)>")
+        guard let mf, mf.code == 250 else {
+            let msg = mf?.lines.joined(separator: " ") ?? "MAIL FROM rejected"
+            return .failure(NSError(domain: "ZigveeSMTPClient", code: 4, userInfo: [NSLocalizedDescriptionKey: msg]))
         }
         for rcpt in recipients {
-            guard let rt = cmd("RCPT TO:<\(rcpt)>"), (250...251).contains(rt.code) else {
-                return .failure(NSError(domain: "ZigveeSMTPClient", code: 5, userInfo: [NSLocalizedDescriptionKey: "RCPT TO <\(rcpt)> rejected"]))
+            let rt = cmd("RCPT TO:<\(rcpt)>")
+            guard let rt, (250...251).contains(rt.code) else {
+                let msg = rt?.lines.joined(separator: " ") ?? "RCPT TO <\(rcpt)> rejected"
+                return .failure(NSError(domain: "ZigveeSMTPClient", code: 5, userInfo: [NSLocalizedDescriptionKey: msg]))
             }
         }
-        guard let dt = cmd("DATA"), dt.code == 354 else {
-            return .failure(NSError(domain: "ZigveeSMTPClient", code: 6, userInfo: [NSLocalizedDescriptionKey: "DATA rejected"]))
+        let dt = cmd("DATA")
+        guard let dt, dt.code == 354 else {
+            let msg = dt?.lines.joined(separator: " ") ?? "DATA rejected"
+            return .failure(NSError(domain: "ZigveeSMTPClient", code: 6, userInfo: [NSLocalizedDescriptionKey: msg]))
         }
 
         // RFC 5321 dot-stuffing
@@ -988,11 +994,16 @@ enum ZigveeSMTPClient {
         let str = String(decoding: norm, as: UTF8.self)
         let stuffed = str.components(separatedBy: "\r\n").map { $0.hasPrefix(".") ? ".\($0)" : $0 }.joined(separator: "\r\n")
         let payload = stuffed.hasSuffix("\r\n") ? "\(stuffed).\r\n" : "\(stuffed)\r\n.\r\n"
-        guard stream.write(payload), let done = readReply(), done.code == 250 else {
-            return .failure(NSError(domain: "ZigveeSMTPClient", code: 7, userInfo: [NSLocalizedDescriptionKey: "Message body rejected"]))
+        guard stream.write(payload) else {
+            return .failure(NSError(domain: "ZigveeSMTPClient", code: 7, userInfo: [NSLocalizedDescriptionKey: "Failed writing DATA payload"]))
+        }
+        let done = readReply()
+        guard let done, done.code == 250 else {
+            let msg = done?.lines.joined(separator: " ") ?? "Message body rejected"
+            return .failure(NSError(domain: "ZigveeSMTPClient", code: 7, userInfo: [NSLocalizedDescriptionKey: msg]))
         }
         _ = cmd("QUIT")
-        return .success("Delivered via \(host):\(port) (TLS=\(stream.isTLS))")
+        return .success("Delivered via \(host):\(port) (TLS=\(stream.isTLS)): \(done.lines.last ?? "250 Ok")")
     }
 
     private static func connectTCP(host: String, port: UInt16, timeoutSec: Int) -> Int32? {
@@ -1504,11 +1515,25 @@ final class BuiltInMailServer: @unchecked Sendable {
             )
         }
 
-        // 2. If submitted by an authenticated user, store Sent copy & relay external recipients
+        // 2. If submitted by an authenticated user, store Sent copy, log deliveries & relay external recipients
         if let auth = authedUser {
-            _ = storeEmailInSQLite(userId: auth.id, folder: "sent", parsed: parsed, isRead: true, rawRFC822: verbatimRaw)
+            let sentId = storeEmailInSQLite(userId: auth.id, folder: "sent", parsed: parsed, isRead: true, rawRFC822: verbatimRaw)
+            let fromAddr = "\(auth.username)@\(config.mailDomain)"
+            if !localRecipients.isEmpty, let suite = try? WebSuiteAPI(databaseURL: databaseURL) {
+                defer { suite.close() }
+                for rcpt in localRecipients {
+                    suite.recordEmailDelivery(
+                        emailId: sentId,
+                        userId: auth.id,
+                        sender: fromAddr,
+                        recipient: rcpt,
+                        subject: parsed.subject,
+                        status: "local",
+                        detail: "Delivered locally via SMTP submission"
+                    )
+                }
+            }
             if !externalRecipients.isEmpty {
-                let fromAddr = "\(auth.username)@\(config.mailDomain)"
                 let results = ZigveeSMTPClient.deliverExternal(
                     from: fromAddr,
                     recipients: externalRecipients,
@@ -1519,6 +1544,17 @@ final class BuiltInMailServer: @unchecked Sendable {
                     relayHost: config.outboundRelayHost,
                     relayPort: config.outboundRelayPort
                 )
+                if let suite = try? WebSuiteAPI(databaseURL: databaseURL) {
+                    defer { suite.close() }
+                    suite.processExternalDeliveryResults(
+                        emailId: sentId,
+                        userId: auth.id,
+                        sender: fromAddr,
+                        subject: parsed.subject,
+                        messageId: parsed.messageId,
+                        results: results
+                    )
+                }
                 return results.contains(where: { $0.delivered }) || !localRecipients.isEmpty
             }
         }
