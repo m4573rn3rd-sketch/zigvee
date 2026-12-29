@@ -97,7 +97,9 @@ enum TerminalIO {
             return nil
         }
         let data = FileHandle.standardInput.readDataToEndOfFile()
-        let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return nil
+        }
         return text.isEmpty ? nil : text
         #endif
     }

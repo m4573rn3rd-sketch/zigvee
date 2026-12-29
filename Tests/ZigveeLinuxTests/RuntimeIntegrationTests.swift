@@ -464,7 +464,7 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertEqual(AutoLoop.ideaFunctions(in: source, used: [], rotation: 0).map(\.name), ["show"], "risky and trivial functions are skipped")
         XCTAssertTrue(AutoLoop.ideaFunctions(in: source, used: ["show"], rotation: 0).isEmpty)
 
-        let reply = "**TITLE:** Show row numbers\nFUNCTION: `List.show()`\nCHANGE: Print the number before each row, for example \"1. row\".\nWHY: Easier to read."
+        let reply = "**TITLE:** Show row numbers\nFUNCTION: `List.show()`\nCHANGE: Print the number before each row, for example \"1. row\".\nNOW: row\nAFTER: 1. row\nWHY: Easier to read."
         let idea = try XCTUnwrap(AutoLoop.parseIdea(reply, functions: ["show"], tried: []))
         XCTAssertEqual(idea.title, "Show row numbers")
         XCTAssertEqual(idea.function, "show")
@@ -473,6 +473,13 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertNil(AutoLoop.parseIdea(reply, functions: ["show"], tried: ["Idea: show row numbers"]))
         XCTAssertNil(AutoLoop.parseIdea("TITLE: Tidy up\nFUNCTION: show\nCHANGE: Refactor the loop into a helper function", functions: ["show"], tried: []))
         XCTAssertNil(AutoLoop.parseIdea("TITLE: Real-time Collaboration", functions: ["show"], tried: []))
+
+        XCTAssertTrue(idea.change.hasSuffix("Now: row After: 1. row"), "the user sees the difference before approving")
+        XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "AFTER: 1. row", with: "AFTER: Row"), functions: ["show"], tried: []), "nothing visible changes")
+        XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "NOW: row\n", with: ""), functions: ["show"], tried: []))
+        for vague in ["Improved Error Handling for Non-Finite Values", "Handle Empty Results Gracefully", "Add a default case for lines", "Improve Readability of Context"] {
+            XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "Show row numbers", with: vague), functions: ["show"], tried: []), vague)
+        }
 
         // Nothing runs before approval.
         let repo = try makeRepo(["List.swift": source])
@@ -492,5 +499,96 @@ final class RuntimeIntegrationTests: XCTestCase {
             let text = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
             XCTAssertFalse(AutoLoop.ideaFunctions(in: text, used: [], rotation: 1).isEmpty, file)
         }
+    }
+
+    func testAutoLoopRejectsStubsNoOpsBreakingThrowsAndBuildsNewRepairHints() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-guardrails-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let target = tmp.appendingPathComponent("Sample.swift")
+        let originalFn = """
+            static func compute(_ x: Int) -> Int {
+                return x + 1
+            }
+        """
+        try "enum Sample {\n\(originalFn)\n}\n".write(to: target, atomically: true, encoding: .utf8)
+
+        // 1. Placeholder stub in appendExtension is rejected
+        let stubRes = AutoLoop.applyAppendExtension(
+            fileURL: target,
+            typeName: "Sample",
+            swiftCode: "static func fake() -> Int {\n    // Placeholder for future work\n    return 0\n}"
+        )
+        XCTAssertFalse(stubRes.ok)
+
+        // 2. Whitespace-only snippet replacement is rejected
+        let wsRes = AutoLoop.applyReplaceSnippet(
+            fileURL: target,
+            original: originalFn,
+            replacement: "    static func compute(_ x: Int) -> Int {\n        return x + 1\n    }"
+        )
+        XCTAssertFalse(wsRes.ok)
+
+        // 3. No-op `+= ""` replacement is rejected
+        let noopRes = AutoLoop.applyReplaceSnippet(
+            fileURL: target,
+            original: originalFn,
+            replacement: "    static func compute(_ x: Int) -> Int {\n        var s = \"\"; s += \"\"\n        return x + 1\n    }"
+        )
+        XCTAssertFalse(noopRes.ok)
+
+        // 4. Adding `throws` to a non-throwing signature is rejected
+        let throwsRes = AutoLoop.applyReplaceSnippet(
+            fileURL: target,
+            original: originalFn,
+            replacement: "    static func compute(_ x: Int) throws -> Int {\n        return x + 2\n    }"
+        )
+        XCTAssertFalse(throwsRes.ok)
+
+        // 5. New repairHints cover Equatable, private access, and non-Optional binding
+        let hints = AutoLoop.repairHints(
+            errors: "error: type 'Any' cannot conform to 'Equatable'\nerror: 'canonicalRootURL' is inaccessible due to 'private'\nerror: initializer for conditional binding must have Optional type",
+            candidate: "",
+            functions: []
+        ).joined(separator: "\n")
+        XCTAssertTrue(hints.contains("Equatable") || hints.contains("Cast values first"))
+        XCTAssertTrue(hints.contains("private"))
+        XCTAssertTrue(hints.contains("non-Optional"))
+
+        // 6. Accurate GGUF fileTypeLabel values for modern IQ & BF16 types
+        XCTAssertEqual(GGUFInspector.fileTypeLabel(23), "MOSTLY_IQ4_NL")
+        XCTAssertEqual(GGUFInspector.fileTypeLabel(28), "MOSTLY_IQ4_XS")
+        XCTAssertEqual(GGUFInspector.fileTypeLabel(30), "MOSTLY_BF16")
+    }
+
+    func testAutoLoopKeepsOnlyChangesThatDoSomethingAndRunsEveryTestGroup() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zigvee-gate-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Clock.swift")
+        let original = "    func link() -> String {\n        // old note\n        return \"http://a\"\n    }"
+        try "struct Clock {\n\(original)\n}\n".write(to: file, atomically: true, encoding: .utf8)
+        func apply(_ old: String, _ new: String) -> (ok: Bool, info: String) {
+            AutoLoop.applyReplaceSnippet(fileURL: file, original: original, replacement: original.replacingOccurrences(of: old, with: new))
+        }
+        XCTAssertTrue(apply("old note", "new note, same code").info.contains("Only comments"))
+        XCTAssertTrue(apply("\"http://a\"", "AutoLoop.timestamp()").info.contains("Do not call `AutoLoop`"))
+        XCTAssertTrue(apply("http://a", "http://b").ok, "a // inside a string is code")
+
+        // The hint names the function with the parameter the compiler asked for, not the first one called.
+        let functions = [
+            AutoLoop.ProjectFunction(name: "writeFull", owner: "MemoryStore", usage: "writeFull(topic: String? = nil, content: String) throws -> URL"),
+            AutoLoop.ProjectFunction(name: "forget", owner: "MemoryStore", usage: "forget(topic: String? = nil, matching query: String) throws -> Int")
+        ]
+        let hints = AutoLoop.repairHints(
+            errors: "error: extra argument 'query' in call\nerror: missing argument for parameter 'matching' in call",
+            candidate: "try store.writeFull(content: \"a\")\ntry store.forget(query: \"a\")", functions: functions)
+        XCTAssertTrue(hints.first?.contains("forget(") ?? false, "\(hints)")
+
+        // A new test file must also be added to the loop's checks.
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let groups = try FileManager.default.contentsOfDirectory(atPath: tests.path).filter { $0.hasSuffix("Tests.swift") }.map { String($0.dropLast(6)) }
+        XCTAssertEqual(Set(groups), Set(AutoLoop.testGroups))
     }
 }

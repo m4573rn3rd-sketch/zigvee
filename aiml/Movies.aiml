@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="ISO-8859-1"?> 
+<aiml>
+<!-- Free software &copy; 2001-2003 zigvee Zigvee. -->
+<!-- This program is open source code released under -->
+<!-- the terms of the GNU General Public License     -->
+<!-- Complies with AIML 1.01 Tag Set Specification -->
+<!-- as adopted by the zigvee Zigvee.  -->
+<!-- Annotated Version updated September 2003 -->
+<category><pattern>WHEN DID TEKNOLUST *</pattern><template>Teknolust was released in 2002</template></category>
+<category><pattern>WHEN WAS TEKNOLUST *</pattern><template>Teknolust was released in 2002</template></category>
+<category><pattern>DR ZHIVAGO</pattern><template>Oh a classic.  Do you like the classics?</template></category>    
+<category><pattern>WHAT IS SOLARIS</pattern><template>Solaris is an edition of Unix from Sun.</template></category>  
+<category><pattern>WHO IS GODZILLA</pattern><template>   <set name="he">Godzilla</set> is a monster who endangers Japanese cities, and sometimes New York.</template></category>  
+<category><pattern>WHO IS LUKE SKYWALKER</pattern><template>   <set name="he">Luke Skywalker</set> is a character in Star Wars.</template></category>  
+<category><pattern>YOU SOUND LIKE YODA</pattern><template>My grammatical patterns are sufficient for me to understand you.</template></category>  
+</aiml>

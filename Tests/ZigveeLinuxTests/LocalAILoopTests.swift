@@ -505,5 +505,62 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual((optimizerResp as? HTTPURLResponse)?.statusCode ?? 0, 200)
     }
 
+    func testLocalAI_Auto_CLIOptions_C21() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let modelsDir = tmp.appendingPathComponent("models")
+        try FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+
+        let modelFile = modelsDir.appendingPathComponent("model.gguf")
+        try "content".write(to: modelFile, atomically: true, encoding: .utf8)
+
+        let messages: [[String: Any]] = [
+            ["role": "user", "content": "Hello"],
+            ["role": "assistant", "content": "Hi"]
+        ]
+
+        // Test listGGUFModels
+        let modelURLs = ModelStore.listGGUFModels(in: modelsDir)
+        XCTAssertEqual(modelURLs.count, 1)
+        XCTAssertEqual(modelURLs[0].resolvingSymlinksInPath(), modelFile.resolvingSymlinksInPath())
+
+        // Test buildSystemMessage
+        let systemMessage = ConversationStore.buildSystemMessage(base: "base", toolsEnabled: true)
+        XCTAssertEqual(systemMessage["role"] as? String, "system")
+        XCTAssertEqual(systemMessage["content"] as? String, "base" + LocalTools.systemAddendum)
+
+        // Test save
+        let saveURL = try ConversationStore.save(messages, filename: "test.md", cwd: tmp)
+        let savedContent = try String(contentsOf: saveURL, encoding: .utf8)
+        XCTAssertTrue(savedContent.contains("## User\n\nHello\n"))
+        XCTAssertTrue(savedContent.contains("## Assistant\n\nHi\n"))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
+
+    func testChatMarkdownBlocks() {
+        let reply = "## Title\n**Morning Static**\n*(Verse 1)*\n\n- one\n  - two\n3. three\n> quote\n> more\n---\n```swift\nlet a = 1 * 2\n\n# not a heading\n```\nend"
+        XCTAssertEqual(ChatMarkdown.blocks(reply), [
+            .heading(level: 2, text: "Title"),
+            .paragraph("**Morning Static**\n*(Verse 1)*"),
+            .item(indent: 0, marker: "•", text: "one"),
+            .item(indent: 1, marker: "•", text: "two"),
+            .item(indent: 0, marker: "3.", text: "three"),
+            .quote("quote\nmore"),
+            .rule,
+            .code(language: "swift", text: "let a = 1 * 2\n\n# not a heading"),
+            .paragraph("end")
+        ])
+        XCTAssertEqual(ChatMarkdown.blocks("```\nstill streaming"), [.code(language: "", text: "still streaming")])
+        XCTAssertEqual(ChatMarkdown.blocks("#hashtag\n-5 degrees"), [.paragraph("#hashtag\n-5 degrees")])
+        XCTAssertEqual(ChatMarkdown.blocks(""), [])
+        XCTAssertEqual(AutoLoop.stripANSI("\u{1B}[2m  [46 tok]\u{1B}[0m"), "  [46 tok]")
+        #if canImport(Darwin)
+        XCTAssertEqual(String(ChatMarkdown.inline("**bold** snake_case_name Array<String> 2 * 3\n*(Verse)*").characters), "bold snake_case_name Array<String> 2 * 3\n(Verse)")
+        XCTAssertNotNil(ChatMarkdown.inline("[a](https://example.com)").runs.first?.link)
+        XCTAssertNil(ChatMarkdown.inline("[a](file:///etc/hosts)").runs.first?.link)
+        #endif
+    }
 }

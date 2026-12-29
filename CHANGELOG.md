@@ -11,6 +11,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** Added **100% Swift Interactive AIML Chat, GGUF Knowledge Packs, and Pure-Swift Neural Model Builder & Trainer** (`zigvee/AIMLEngine.swift`, `zigvee/NeuralModelBuilder.swift`, `aiml/` 34 sanitized Zigvee AIML files, `config/` 7 XML settings/substitution files):
+  - `zigvee -chat [--gguf FILE]` (offline AIML pattern-matching chat with personality dials, `[humor]` cues, and `osdrop`/`osexit` built-in OS shell) and `zigvee -chat -llm [--model FILE] [--gpu N] [--ctx N]` (embedded `llama.cpp` chat).
+  - `zigvee -aiml -pack | -unpack | -info | -wtest` (pure-Swift GGUF v3 binary reader/writer with gzip + base64 + SHA-256 integrity verification).
+  - `zigvee -model -create | -train | -chat | -run | -info | -gradcheck` (pure-Swift dense-LLaMA `ZigveeTinyLlamaModel` with analytical forward/backward pass, AdamW, 260-token byte-level SPM tokenizer, F16/F32 GGUF export/reload, and numerical gradient verification).
+- **[All]** AutoLoop is stricter: every test group must pass before a change is kept, comment-only changes are refused, and each idea must show what the user sees now and after. Vague ideas (error handling, fallback values, confirmation prompts) are dropped, and repair hints start with the function the compiler complained about.
 - **[All]** AutoLoop thinks of its own improvements by studying real functions. Each idea waits on the MCP console until you approve it, and only then is it built; rejected ideas are not suggested again. It stays away from sign-in, mail, deletion and command-running code.
 - **[All]** AutoLoop now does useful work instead of adding unused helper functions:
   - Requests are split into 1–4 small steps that can change existing functions, not only add code at the end of a file. A failed step stops the ones after it, and Retry continues from there.
@@ -70,6 +75,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **[All]** Updated MIT License and copyright notices across the app, CLI, website, and installers to `Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com`.
 
 ### Fixed
+- **[macOS]** Chat replies show bold, italics, headings, lists, links and code blocks instead of raw Markdown; stray `[2m`/`[0m` codes no longer appear under replies; the message box and other leftovers now say Zigvee instead of Local AI.
 - **[All]** AutoLoop now shows the model real function bodies when it writes tests, rejects a new helper whose name already exists anywhere in the app, and no longer teaches a wrong rule about `MemoryStore` topics.
 - **[Linux]** Simplified an AutoLoop expression that the x86_64 CI compiler could not check in time, which had been failing every build since JEPA task ranking was added.
 - **[macOS]** The Mac app builds again: `WebSuiteAPI.swift` had reused the llama framework's IDs in the Xcode project, so Xcode skipped it.

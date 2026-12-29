@@ -649,7 +649,7 @@ final class ChatViewModel: ObservableObject {
         case .local(let url):
             return url.lastPathComponent
         case nil:
-            return selectedModelURL?.lastPathComponent ?? "Local AI"
+            return selectedModelURL?.lastPathComponent ?? "Zigvee"
         }
     }
 
@@ -1813,7 +1813,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     private static func stripANSI(_ text: String) -> String {
-        text.replacingOccurrences(of: #"\u{001B}\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
+        AutoLoop.stripANSI(text)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

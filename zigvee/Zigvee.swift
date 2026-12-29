@@ -151,7 +151,7 @@ struct LocalAI {
             return "JEPA \(runtime.jepaEnabled ? "on" : "off")."
         case "learn":
             do { return ZigveeRuntime.learnText(try runtime.jepa.learnFromEpisodes()) } catch { return "Error: \(error.localizedDescription)" }
-        default: return "Usage: /jepa [on|off|learn]"
+        default: return "Error: Invalid command. Usage: /jepa [on|off|learn]"
         }
     }
 
@@ -175,6 +175,28 @@ struct LocalAI {
     }
 
     static func main() async {
+        // Intercept standalone Interactive Chat (`-chat`), AIML GGUF Packs (`-aiml`),
+        // and Pure-Swift Neural Model Builder (`-model -create|-train|-chat|-run|-info|-gradcheck`)
+        // before standard flag parsing (preserving `-m` / `--model <gguf>` for normal LLM chat).
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        if rawArgs.contains(where: { $0.caseInsensitiveCompare("-aiml") == .orderedSame || $0.caseInsensitiveCompare("--aiml") == .orderedSame }) {
+            exitProcess(ZigveeAIMLPack.runCLI(rawArgs))
+        }
+        let isModelBuilder: Bool = {
+            if rawArgs.contains(where: { $0.caseInsensitiveCompare("-model") == .orderedSame }) { return true }
+            let doubleDashSubs = ["--model-create", "--model-info", "--model-run", "--model-train", "--model-chat", "--model-gradcheck"]
+            return rawArgs.contains(where: { arg in doubleDashSubs.contains { $0.caseInsensitiveCompare(arg) == .orderedSame } })
+        }()
+        if isModelBuilder {
+            let rc = await ZigveeModelBuilder.runCLI(rawArgs)
+            exitProcess(rc)
+        }
+        if rawArgs.contains(where: { $0.caseInsensitiveCompare("-chat") == .orderedSame || $0.caseInsensitiveCompare("--chat") == .orderedSame })
+            || rawArgs.first?.caseInsensitiveCompare("chat") == .orderedSame {
+            let rc = await ZigveeAIMLChatConsole.run(rawArgs)
+            exitProcess(rc)
+        }
+
         let options: CLIOptions
         do {
             options = try CLIOptions.parse(CommandLine.arguments)
@@ -1329,7 +1351,12 @@ struct LocalAI {
                     text = TerminalIO.readAllPipedStdin() ?? ""
                 } else {
                     let fileURL = expandPath(importPath)
-                    text = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+                    do {
+                        text = try String(contentsOf: fileURL, encoding: .utf8)
+                    } catch {
+                        TerminalIO.writeErr("Error reading file \(fileURL.path): \(error.localizedDescription)\n")
+                        exitProcess(1)
+                    }
                 }
                 let lines = text.components(separatedBy: .newlines)
                 let count = suite.importFail2BanLog(lines: lines)
