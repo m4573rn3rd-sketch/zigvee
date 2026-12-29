@@ -151,7 +151,7 @@ struct LocalAI {
             return "JEPA \(runtime.jepaEnabled ? "on" : "off")."
         case "learn":
             do { return ZigveeRuntime.learnText(try runtime.jepa.learnFromEpisodes()) } catch { return "Error: \(error.localizedDescription)" }
-        default: return "Usage: /jepa [on|off|learn]"
+        default: return "Error: Invalid command. Usage: /jepa [on|off|learn]"
         }
     }
 
