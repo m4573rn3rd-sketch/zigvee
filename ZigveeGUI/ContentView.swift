@@ -1684,7 +1684,7 @@ struct SettingsSheetView: View {
                     // 4. Built-in MCP Server (host your local GGUF model over MCP)
                     GroupBox("Built-in MCP Server (Host Local Model)") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Serve your currently loaded local GGUF model and Markdown memory tools over Streamable-HTTP MCP (JSON-RPC 2.0 + /v1/chat/completions) directly from Local AI.")
+                            Text("Serve your currently loaded local GGUF model and Markdown memory tools over Streamable-HTTP MCP (JSON-RPC 2.0 + /v1/chat/completions) directly from Zigvee.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
 

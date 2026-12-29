@@ -133,6 +133,7 @@
 		C100F0010000000000000001 /* ZigveeRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F0010000000000000001 /* ZigveeRuntime.swift */; };
 		C10000350000000000000001 /* ModelOptimizerWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000230000000000000001 /* ModelOptimizerWindowView.swift */; };
 		C100F0020000000000000001 /* RuntimeWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C200F0020000000000000001 /* RuntimeWindowView.swift */; };
+		C1CD00020000000000000001 /* AutoLoopWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2CD00020000000000000001 /* AutoLoopWindowView.swift */; };
 		C10000980000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000990000000000000001 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C10000A10000000000000001 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = M20000010000000000000001 /* MLX */; };
@@ -228,6 +229,7 @@
 		C20000220000000000000001 /* VideoStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoStudio.swift; sourceTree = "<group>"; };
 		C20000230000000000000001 /* ModelOptimizerWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelOptimizerWindowView.swift; sourceTree = "<group>"; };
 		C200F0020000000000000001 /* RuntimeWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeWindowView.swift; sourceTree = "<group>"; };
+		C2CD00020000000000000001 /* AutoLoopWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoLoopWindowView.swift; sourceTree = "<group>"; };
 		C20000040000000000000001 /* ZigveeGUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ZigveeGUI.entitlements; sourceTree = "<group>"; };
 		C20000150000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C20000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -369,6 +371,7 @@
 				C20000220000000000000001 /* VideoStudio.swift */,
 				C20000230000000000000001 /* ModelOptimizerWindowView.swift */,
 				C200F0020000000000000001 /* RuntimeWindowView.swift */,
+				C2CD00020000000000000001 /* AutoLoopWindowView.swift */,
 				C20000050000000000000001 /* Assets.xcassets */,
 				C20000060000000000000001 /* AppIcon.xcf */,
 				C20000040000000000000001 /* ZigveeGUI.entitlements */,
@@ -642,6 +645,7 @@
 				C100F0010000000000000001 /* ZigveeRuntime.swift in Sources */,
 				C10000350000000000000001 /* ModelOptimizerWindowView.swift in Sources */,
 				C100F0020000000000000001 /* RuntimeWindowView.swift in Sources */,
+				C1CD00020000000000000001 /* AutoLoopWindowView.swift in Sources */,
 				C10000140000000000000001 /* LlamaServer.swift in Sources */,
 				C10000150000000000000001 /* ChatClient.swift in Sources */,
 			);

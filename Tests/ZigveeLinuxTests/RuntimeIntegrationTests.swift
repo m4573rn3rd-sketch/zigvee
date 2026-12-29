@@ -591,4 +591,24 @@ final class RuntimeIntegrationTests: XCTestCase {
         let groups = try FileManager.default.contentsOfDirectory(atPath: tests.path).filter { $0.hasSuffix("Tests.swift") }.map { String($0.dropLast(6)) }
         XCTAssertEqual(Set(groups), Set(AutoLoop.testGroups))
     }
+
+    func testAutoLoopStatusIgnoresAStoppedLoop() throws {
+        XCTAssertEqual(AutoLoop.loopStatus(database: db).summary, "Not running")
+        let now = Date()
+        func save(minutesAgo: Double, running: Bool = true) throws {
+            let time = ISO8601DateFormatter().string(from: now.addingTimeInterval(-minutesAgo * 60))
+            try db.setKV(namespace: "autoloop", key: "live_state", json: "{\"running\":\(running),\"taskTitle\":\"Fix it\",\"updatedAt\":\"\(time)\"}")
+        }
+        try save(minutesAgo: 5)
+        XCTAssertEqual(AutoLoop.loopStatus(database: db, now: now).summary, "Running")
+        XCTAssertEqual(AutoLoop.loopStatus(database: db, now: now).task, "Fix it")
+        try save(minutesAgo: 600)
+        XCTAssertEqual(AutoLoop.loopStatus(database: db, now: now).summary, "Not running", "a killed loop is not running")
+        try save(minutesAgo: 0, running: false)
+        try db.setKV(namespace: "autoloop", key: "paused", json: "true")
+        try db.upsertAutoLoopFeature(id: "a", title: "A", category: "feature", status: "proposed", targetFile: "", description: "", rationale: "")
+        let paused = AutoLoop.loopStatus(database: db, now: now)
+        XCTAssertEqual(paused.summary, "Paused")
+        XCTAssertEqual(paused.waiting, 1)
+    }
 }
