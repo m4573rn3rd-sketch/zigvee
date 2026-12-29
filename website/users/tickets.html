@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zigvee.com — Support Tickets</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/x-icon" href="/img/favicon.ico?v=2">
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=15">
+  <script src="/js/zigvee-suite.js?v=15" defer></script>
+</head>
+<body data-page="tickets">
+  <header class="navbar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/users/home.html"><img src="/logo.svg" alt="Zigvee logo" class="nav-brand-logo"><span>Zigvee</span></a>
+      <button
+        class="nav-toggle"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="nav-menu"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+      <nav id="nav-menu" class="nav-menu" aria-label="Primary">
+        <a class="nav-btn btn-link" href="/users/home.html">&larr; Home</a>
+        <a class="nav-link" href="/users/mail.html">Webmail</a>
+        <a class="nav-link" href="/users/chat.html">Chat</a>
+        <a class="nav-link is-active" href="/users/tickets.html">Tickets</a>
+        <a class="nav-link" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-link" href="/users/files.html">Files</a>
+        <a class="nav-link" href="/users/security.html" data-admin-only hidden>Security</a>
+        <span class="nav-user" id="nav-username"></span>
+        <button class="nav-btn nav-theme-btn" type="button" data-theme-toggle>Light Mode</button>
+        <button class="nav-btn" type="button" data-logout>Log Out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="tickets-shell" class="dashboard-shell tickets-page">
+    <section class="dashboard-hero">
+      <div>
+        <h1 class="auth-title">Support Tickets</h1>
+        <p class="auth-subtitle" id="tickets-subtitle">Track issues, requests, and updates in real time.</p>
+      </div>
+      <div class="dashboard-hero-actions">
+        <button id="ticket-new-btn" class="btn-primary btn-link" type="button">+ New Ticket</button>
+        <button id="ticket-refresh-btn" class="nav-btn" type="button">Refresh</button>
+      </div>
+    </section>
+
+    <section class="dashboard-grid" aria-label="Ticket summary">
+      <button class="stat-card stat-card-btn" type="button" data-ticket-status-filter="open">
+        <span class="stat-label">Open</span>
+        <strong id="ticket-stat-open" class="stat-value">0</strong>
+      </button>
+      <button class="stat-card stat-card-btn" type="button" data-ticket-status-filter="in_progress">
+        <span class="stat-label">In Progress</span>
+        <strong id="ticket-stat-progress" class="stat-value">0</strong>
+      </button>
+      <button class="stat-card stat-card-btn" type="button" data-ticket-status-filter="resolved">
+        <span class="stat-label">Resolved</span>
+        <strong id="ticket-stat-resolved" class="stat-value">0</strong>
+      </button>
+      <button class="stat-card stat-card-btn" type="button" data-ticket-status-filter="closed">
+        <span class="stat-label">Closed</span>
+        <strong id="ticket-stat-closed" class="stat-value">0</strong>
+      </button>
+    </section>
+
+    <section class="tickets-workspace">
+      <aside class="mail-list-pane tickets-list-pane" aria-label="Ticket queue">
+        <div class="pane-header">
+          <h2 class="pane-title">Ticket Queue</h2>
+          <span id="ticket-total-badge" class="badge badge-muted">0</span>
+        </div>
+
+        <form id="ticket-filter-form" class="ticket-filters" role="search">
+          <div class="ticket-filter-selects">
+            <select id="ticket-status-filter" class="fmt-select" aria-label="Filter by status">
+              <option value="all">All Statuses</option>
+              <option value="open">Open</option>
+              <option value="in_progress">In Progress</option>
+              <option value="resolved">Resolved</option>
+              <option value="closed">Closed</option>
+            </select>
+            <select id="ticket-priority-filter" class="fmt-select" aria-label="Filter by priority">
+              <option value="all">All Priorities</option>
+              <option value="urgent">Urgent</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
+          <div class="mail-search">
+            <input id="ticket-search-input" type="search" placeholder="Search #ID, title, category..." aria-label="Search tickets">
+            <button class="nav-btn" type="submit">Go</button>
+          </div>
+        </form>
+
+        <div id="ticket-list" class="mail-list">
+          <p class="mail-empty">Loading tickets...</p>
+        </div>
+      </aside>
+
+      <section class="mail-view-pane tickets-detail-pane" aria-label="Ticket workspace">
+        <button id="ticket-mobile-back" class="nav-btn mobile-back-btn" type="button">&larr; Back to queue</button>
+
+        <div id="ticket-detail" class="ticket-detail">
+          <p class="mail-empty">Select a ticket from the queue or click + New Ticket to open one.</p>
+        </div>
+
+        <form id="ticket-form" class="compose-form" hidden novalidate>
+          <div class="pane-header">
+            <h2 class="pane-title">Create New Ticket</h2>
+            <button id="ticket-form-cancel" class="nav-btn" type="button">Close</button>
+          </div>
+
+          <div class="form-field">
+            <label for="ticket-title">Subject / Title</label>
+            <input id="ticket-title" name="title" type="text" required minlength="3" maxlength="140" placeholder="Brief summary of the issue or request">
+          </div>
+
+          <div class="ticket-form-grid">
+            <div class="form-field">
+              <label for="ticket-category">Category</label>
+              <select id="ticket-category" name="category" class="fmt-select">
+                <option value="general">General</option>
+                <option value="email">Email</option>
+                <option value="network">Network</option>
+                <option value="server">Server</option>
+                <option value="account">Account</option>
+                <option value="security">Security</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="ticket-priority">Priority</label>
+              <select id="ticket-priority" name="priority" class="fmt-select">
+                <option value="low">Low</option>
+                <option value="medium" selected>Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+              </select>
+            </div>
+            <div class="form-field" id="ticket-assignee-field" hidden>
+              <label for="ticket-assignee">Assign To</label>
+              <select id="ticket-assignee" name="assigned_to" class="fmt-select">
+                <option value="">Unassigned</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="ticket-description">Description</label>
+            <textarea id="ticket-description" name="description" rows="6" maxlength="8000" placeholder="Include steps to reproduce, error messages, or relevant details..."></textarea>
+          </div>
+
+          <p id="ticket-form-status" class="auth-message" role="alert" hidden></p>
+
+          <div class="compose-actions">
+            <button id="ticket-submit-btn" class="btn-primary" type="submit">Submit Ticket</button>
+          </div>
+        </form>
+
+        <form id="ticket-comment-form" class="ticket-comment-form" hidden novalidate>
+          <div class="form-field">
+            <label for="ticket-comment-body">Add Reply</label>
+            <textarea id="ticket-comment-body" rows="3" maxlength="4000" placeholder="Write an update or reply..."></textarea>
+          </div>
+          <div class="ticket-comment-actions">
+            <label id="ticket-internal-wrap" class="ticket-checkbox" hidden>
+              <input id="ticket-comment-internal" type="checkbox">
+              <span>Internal note (sysadmin only)</span>
+            </label>
+            <button id="ticket-comment-submit" class="btn-primary chat-send-btn" type="submit">Post Reply</button>
+          </div>
+          <p id="ticket-comment-status" class="auth-message" role="alert" hidden></p>
+        </form>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

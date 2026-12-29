@@ -168,6 +168,15 @@ final class JEPAEngine: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Reloads weights when another process sharing this database has trained further.
+    func refreshIfNewer() {
+        guard let saved = database?.jepaTrainingSteps(modelID: modelID) else { return }
+        lock.lock()
+        let stale = saved > trainingSteps
+        lock.unlock()
+        if stale { hydrateFromDatabase() }
+    }
+
     private func persistLocked() {
         guard let db = database else { return }
         let ckpt = PersistedCheckpoint(
@@ -555,7 +564,8 @@ final class JEPAEngine: @unchecked Sendable {
         epochs: Int = 1,
         learningRate: Double = 0.04,
         emaDecayOverride: Double? = nil,
-        varianceWeight: Double = 0.08
+        varianceWeight: Double = 0.08,
+        persist: Bool = true
     ) throws -> [String: Any] {
         guard !pairs.isEmpty else {
             throw JEPAError.invalidInput("Provide at least one {context, target} training pair.")
@@ -701,7 +711,10 @@ final class JEPAEngine: @unchecked Sendable {
             }
         }
 
-        persistLocked()
+        if persist {
+            persistLocked()
+            reembedMemoriesLocked()
+        }
 
         let initAvg = initialEnergySum / Double(pairs.count)
         let finalAvg = finalEnergySum / Double(pairs.count)
@@ -1091,6 +1104,103 @@ final class JEPAEngine: @unchecked Sendable {
         }
         scored.sort { $0.sim > $1.sim }
         return scored.prefix(limit).map(\.item)
+    }
+
+    /// Stored vectors belong to the encoder that produced them, so recompute them whenever the weights change.
+    private func reembedMemoriesLocked() {
+        guard let db = database else { return }
+        for row in db.listJEPAMemories(limit: 200) {
+            guard let id = row["id"] as? String, let state = row["state"] as? String else { continue }
+            let outcome = (row["outcome"] as? String) ?? ""
+            let sVec = Self.forwardEncoder(Self.perceive(state), weights: contextEncoder).latent
+            let oVec = outcome.isEmpty ? sVec : Self.forwardEncoder(Self.perceive(outcome), weights: targetEncoder).latent
+            db.updateJEPAMemoryVectors(id: id, stateVecJSON: Self.encodeVectorJSON(sVec), outcomeVecJSON: Self.encodeVectorJSON(oVec))
+        }
+    }
+
+    // MARK: - Runtime Integration (RAG reranking, outcome estimates, learning from episodes)
+
+    /// Cosine similarity of each candidate to the query, or nil for an empty query.
+    func similarities(query: String, candidates: [String]) -> [Double]? {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        lock.lock()
+        let context = contextEncoder
+        let target = targetEncoder
+        lock.unlock()
+        let q = Self.forwardEncoder(Self.perceive(clean), weights: context).latent
+        return candidates.map { Self.cosineSimilarity(q, Self.forwardEncoder(Self.perceive($0), weights: target).latent) }
+    }
+
+    /// Similarity-weighted average reward of past episodes with this tag, or nil when nothing similar was recorded.
+    func expectedReward(state: String, tag: String, minimumSimilarity: Double = 0.4) -> Double? {
+        guard let found = try? searchMemories(query: state, limit: 20),
+              let memories = found["memories"] as? [[String: Any]] else { return nil }
+        var weight = 0.0
+        var total = 0.0
+        for m in memories {
+            let sim = (m["similarity"] as? Double) ?? 0
+            guard sim >= minimumSimilarity, ((m["tags"] as? String) ?? "").split(separator: ",").contains(Substring(tag)) else { continue }
+            weight += sim
+            total += sim * ((m["reward"] as? Double) ?? 0)
+        }
+        return weight > 0 ? total / weight : nil
+    }
+
+    static let minimumEpisodesToLearn = 15
+
+    /// Trains on recorded episodes, holding out every fifth one. The new weights are kept only if they get better at
+    /// telling a held-out episode's real outcome from the other outcomes; otherwise the old weights are restored.
+    func learnFromEpisodes(limit: Int = 200, epochs: Int = 12, learningRate: Double = 0.25, varianceWeight: Double = 0.08) throws -> [String: Any] {
+        guard let db = database else { throw JEPAError.invalidInput("JEPA has no database to learn from.") }
+        var seen = Set<String>() // repeats would leak held-out episodes into training
+        let pairs = db.listJEPAMemories(limit: limit).compactMap { row -> JEPATrainingPair? in
+            guard let state = row["state"] as? String, let outcome = row["outcome"] as? String, !outcome.isEmpty else { return nil }
+            let action = (row["action"] as? String) ?? ""
+            guard seen.insert("\(state)\u{0}\(action)\u{0}\(outcome)").inserted else { return nil }
+            return JEPATrainingPair(context: state, action: action, target: outcome)
+        }
+        guard pairs.count >= Self.minimumEpisodesToLearn else {
+            return ["ok": true, "accepted": false, "episodes": pairs.count,
+                    "reason": "needs at least \(Self.minimumEpisodesToLearn) different episodes to learn (have \(pairs.count))"]
+        }
+        let heldOut = pairs.enumerated().filter { $0.offset % 5 == 0 }.map(\.element)
+        let training = pairs.enumerated().filter { $0.offset % 5 != 0 }.map(\.element)
+
+        lock.lock()
+        defer { lock.unlock() }
+        let saved = (contextEncoder, targetEncoder, predictor, emaDecay, trainingSteps, avgEnergy)
+        let before = marginLocked(heldOut)
+        _ = try train(pairs: training, epochs: epochs, learningRate: learningRate, varianceWeight: varianceWeight, persist: false)
+        let after = marginLocked(heldOut)
+        let accepted = after > before
+        if accepted {
+            persistLocked()
+            reembedMemoriesLocked()
+        } else {
+            (contextEncoder, targetEncoder, predictor, emaDecay, trainingSteps, avgEnergy) = saved
+        }
+        return [
+            "ok": true, "accepted": accepted, "episodes": pairs.count, "held_out": heldOut.count,
+            "margin_before": Self.round4(before), "margin_after": Self.round4(after), "total_training_steps": trainingSteps
+        ]
+    }
+
+    /// Mean energy to mismatched outcomes minus energy to the real one. Unlike raw energy, collapse cannot improve it.
+    private func marginLocked(_ pairs: [JEPATrainingPair]) -> Double {
+        let targets = pairs.map { Self.forwardEncoder(Self.perceive($0.target), weights: targetEncoder).latent }
+        var total = 0.0
+        for (i, pair) in pairs.enumerated() {
+            let ctx = Self.forwardEncoder(Self.perceive(pair.context), weights: contextEncoder).latent
+            let act = pair.action.isEmpty
+                ? [Double](repeating: 0, count: Self.latentDim)
+                : Self.forwardEncoder(Self.perceive(pair.action), weights: contextEncoder).latent
+            let predicted = Self.forwardPredictor(contextLatent: ctx, actionLatent: act, weights: predictor).predicted
+            let energies = targets.map { Self.latentEnergy(predicted, $0) }
+            let others = energies.enumerated().filter { $0.offset != i }.map(\.element)
+            total += others.reduce(0, +) / Double(max(1, others.count)) - energies[i]
+        }
+        return total / Double(max(1, pairs.count))
     }
 
     // MARK: - Status & Anti-Collapse Diagnostics

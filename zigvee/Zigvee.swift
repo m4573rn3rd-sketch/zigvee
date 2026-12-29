@@ -133,11 +133,45 @@ struct LocalAI {
           \(ANSI.style(ANSI.cyan, "/memory [topic|open]"))  View .md memory files or open memory folder in Finder
           \(ANSI.style(ANSI.cyan, "/remember <note>"))      Save a note to MEMORY.md (or '/remember topic: note')
           \(ANSI.style(ANSI.cyan, "/forget <text>"))        Remove matching lines from MEMORY.md
+          \(ANSI.style(ANSI.cyan, "/jepa [on|off|learn]"))  Show the JEPA world model, toggle it, or train it on recorded episodes
+          \(ANSI.style(ANSI.cyan, "/hot [load|unload]"))    List hot modules; '/hot load <name> <file>' or '/hot unload <name>'
           \(ANSI.style(ANSI.cyan, "/save [file.md]"))       Save conversation to Markdown
           \(ANSI.style(ANSI.cyan, "exit")) / \(ANSI.style(ANSI.cyan, "/exit")) / \(ANSI.style(ANSI.cyan, "/quit"))  Exit (or Control+C / Control+D)
           \(ANSI.style(ANSI.dim, "Tip: Press Control+C while generating to stop just the current reply."))
         """
         TerminalIO.writeOut(help + "\n")
+    }
+
+    static func runJEPACommand(_ argument: String, runtime: ZigveeRuntime?) -> String {
+        guard let runtime else { return "zigvee.db is unavailable." }
+        switch argument.lowercased() {
+        case "": return runtime.summaryText()
+        case "on", "off":
+            runtime.jepaEnabled = argument.lowercased() == "on"
+            return "JEPA \(runtime.jepaEnabled ? "on" : "off")."
+        case "learn":
+            do { return ZigveeRuntime.learnText(try runtime.jepa.learnFromEpisodes()) } catch { return "Error: \(error.localizedDescription)" }
+        default: return "Error: Invalid command. Usage: /jepa [on|off|learn]"
+        }
+    }
+
+    static func runHotCommand(_ argument: String, runtime: ZigveeRuntime?) -> String {
+        guard let runtime else { return "zigvee.db is unavailable." }
+        let parts = argument.split(separator: " ", maxSplits: 2).map(String.init)
+        do {
+            switch (parts.first?.lowercased(), parts.count) {
+            case (nil, _), ("list", 1): return runtime.summaryText()
+            case ("load", 3):
+                let res = try runtime.loadModule(name: parts[1], file: expandPath(parts[2]))
+                return "Loaded \(parts[1]) v\((res["current"] as? [String: Any])?["version"] ?? "?")."
+            case ("unload", 2):
+                _ = try runtime.hotSwap.moduleManager.unloadModule(name: parts[1])
+                return "Removed \(parts[1])."
+            default: return "Usage: /hot [list] | /hot load <name> <file.swift|.dylib|.so> | /hot unload <name>"
+            }
+        } catch {
+            return "Error: \(error.localizedDescription)"
+        }
     }
 
     static func main() async {
@@ -178,6 +212,31 @@ struct LocalAI {
 
         if options.showVersion {
             TerminalIO.writeOut(AppMetadata.versionLine + "\n")
+            return
+        }
+
+        if options.noHotModules { ZigveeRuntime.safeMode = true }
+
+        if let name = options.hotUnloadName {
+            do {
+                let db = try ZigveeDatabase.shared(at: MemoryStore.shared.databaseURL)
+                _ = try ZigveeRuntime.shared(database: db, storageDir: options.hotStorageDir).hotSwap.moduleManager.unloadModule(name: name)
+                TerminalIO.writeOut("Removed hot module '\(name)'.\n")
+            } catch {
+                TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
+            return
+        }
+
+        if options.jepaLearn {
+            do {
+                let res = try JEPAEngine(database: try ZigveeDatabase.shared(at: MemoryStore.shared.databaseURL)).learnFromEpisodes()
+                TerminalIO.writeOut((options.jsonOutput ? LocalTools.jsonString(res) : ZigveeRuntime.learnText(res)) + "\n")
+            } catch {
+                TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
+                exitProcess(1)
+            }
             return
         }
 
@@ -590,6 +649,16 @@ struct LocalAI {
             return
         }
 
+        if options.fail2banEvent || options.fail2banImportPath != nil || options.fail2banBackfillGeoIP {
+            runFail2BanCLI(options: options)
+            return
+        }
+
+        if options.serveMail {
+            await runMailServerMode(options: options)
+            return
+        }
+
         if options.serveWeb {
             await runWebServerMode(options: options)
             return
@@ -683,6 +752,21 @@ struct LocalAI {
         }
 
         let memoryStore = MemoryStore.shared
+        let runtime = ZigveeRuntime.activate(databaseURL: memoryStore.databaseURL, storageDir: options.hotStorageDir)
+        let isRemoteModel = options.url.map { ZigveeRuntime.isRemoteEndpoint($0) } ?? false
+        func toolRunner(for prompt: String) -> TurnRunner.ExecuteHandler {
+            { name, args in
+                let outcome = LocalTools.execute(name: name, args: args, memoryStore: memoryStore)
+                runtime?.recordTool(prompt: prompt, name: name, args: args, summary: outcome.summary,
+                                    isError: LocalTools.isErrorResult(outcome.result, summary: outcome.summary))
+                return outcome
+            }
+        }
+        func finishTurn(prompt: String) -> String {
+            guard messages.last?["role"] as? String == "assistant", let reply = messages.last?["content"] as? String,
+                  let score = runtime?.finishTurn(prompt: prompt, reply: reply) else { return "" }
+            return String(format: "JEPA alignment %.0f%%", score * 100)
+        }
         var baseSystemPrompt = options.systemPrompt
         var messages: [[String: Any]] = [
             ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
@@ -690,7 +774,7 @@ struct LocalAI {
         var approvedTools = Set<String>()
 
         if let prompt = singleShotPrompt {
-            messages.append(["role": "user", "content": prompt])
+            messages.append(["role": "user", "content": runtime?.prepareTurn(prompt: prompt, isRemote: isRemoteModel) ?? prompt])
             do {
                 let (timings, interrupted) = try await TurnRunner.runTurnWithTools(
                     client: backend,
@@ -698,10 +782,12 @@ struct LocalAI {
                     printPrefix: false,
                     autoApproveAll: options.autoApprove,
                     approvedTools: &approvedTools,
-                    onTaskChange: { signals.setActiveTask($0) }
+                    onTaskChange: { signals.setActiveTask($0) },
+                    executeHandler: toolRunner(for: prompt)
                 )
+                let alignment = interrupted ? "" : finishTurn(prompt: prompt)
                 if options.showStats && isatty(STDERR_FILENO) != 0 {
-                    let s = formatStats(timings: timings)
+                    let s = [formatStats(timings: timings), ANSI.style(ANSI.dim, alignment)].filter { !$0.isEmpty }.joined(separator: " ")
                     if !s.isEmpty { TerminalIO.writeErr(s + "\n") }
                 }
                 if interrupted {
@@ -887,6 +973,10 @@ struct LocalAI {
                             TerminalIO.writeOut(ANSI.style(ANSI.yellow, "\(error.localizedDescription)\n\n"))
                         }
                     }
+                case "/jepa":
+                    TerminalIO.writeOut(runJEPACommand(rest, runtime: runtime) + "\n\n")
+                case "/hot":
+                    TerminalIO.writeOut(runHotCommand(rest, runtime: runtime) + "\n\n")
                 case "/save":
                     do {
                         let saved = try ConversationStore.save(messages, filename: rest.isEmpty ? nil : rest)
@@ -901,18 +991,20 @@ struct LocalAI {
             }
 
             messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
-            messages.append(["role": "user", "content": input])
+            messages.append(["role": "user", "content": runtime?.prepareTurn(prompt: input, isRemote: isRemoteModel) ?? input])
             do {
-                let (timings, _) = try await TurnRunner.runTurnWithTools(
+                let (timings, interrupted) = try await TurnRunner.runTurnWithTools(
                     client: backend,
                     messages: &messages,
                     printPrefix: true,
                     autoApproveAll: options.autoApprove,
                     approvedTools: &approvedTools,
-                    onTaskChange: { signals.setActiveTask($0) }
+                    onTaskChange: { signals.setActiveTask($0) },
+                    executeHandler: toolRunner(for: input)
                 )
+                let alignment = interrupted ? "" : finishTurn(prompt: input)
                 if options.showStats {
-                    let s = formatStats(timings: timings)
+                    let s = [formatStats(timings: timings), ANSI.style(ANSI.dim, alignment)].filter { !$0.isEmpty }.joined(separator: " ")
                     if !s.isEmpty { TerminalIO.writeOut(s + "\n") }
                 }
                 TerminalIO.writeOut("\n")
@@ -1243,12 +1335,120 @@ struct LocalAI {
         }
     }
 
+    static func runFail2BanCLI(options: CLIOptions) {
+        let env = ProcessInfo.processInfo.environment
+        let envDB: URL? = env["ZIGVEE_WEB_DB"].flatMap { raw in
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (t.isEmpty || t.lowercased() == "none") ? nil : expandPath(t)
+        }
+        let dbURL = options.webDBPath ?? envDB ?? ZigveeDatabase.defaultDatabaseURL
+        do {
+            let suite = try WebSuiteAPI(databaseURL: dbURL)
+            defer { suite.close() }
+            if let importPath = options.fail2banImportPath {
+                let text: String
+                if importPath == "-" {
+                    text = TerminalIO.readAllPipedStdin() ?? ""
+                } else {
+                    let fileURL = expandPath(importPath)
+                    do {
+                        text = try String(contentsOf: fileURL, encoding: .utf8)
+                    } catch {
+                        TerminalIO.writeErr("Error reading file \(fileURL.path): \(error.localizedDescription)\n")
+                        exitProcess(1)
+                    }
+                }
+                let lines = text.components(separatedBy: .newlines)
+                let count = suite.importFail2BanLog(lines: lines)
+                TerminalIO.writeOut("Processed \(count) fail2ban log event(s) into \(dbURL.path)\n")
+                return
+            }
+            if options.fail2banBackfillGeoIP {
+                let updated = suite.backfillFail2BanGeoIP()
+                TerminalIO.writeOut("Backfilled GeoIP for \(updated) fail2ban row(s) in \(dbURL.path)\n")
+                return
+            }
+            try suite.logFail2BanEvent(
+                jail: options.fail2banJail,
+                action: options.fail2banAction,
+                ip: options.fail2banIP,
+                failures: options.fail2banFailures,
+                bantime: WebSuiteAPI.parseFail2BanDuration(options.fail2banBantime),
+                details: options.fail2banDetails,
+                location: options.fail2banLocation,
+                isp: options.fail2banISP
+            )
+        } catch {
+            TerminalIO.writeErr("Fail2Ban logger error: \(error.localizedDescription)\n")
+            exitProcess(1)
+        }
+    }
+
+    static func runMailServerMode(options: CLIOptions) async {
+        let env = ProcessInfo.processInfo.environment
+        let envDB: URL? = env["ZIGVEE_WEB_DB"].flatMap { raw in
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (t.isEmpty || t.lowercased() == "none") ? nil : expandPath(t)
+        }
+        let dbURL = options.webDBPath ?? envDB ?? ZigveeDatabase.defaultDatabaseURL
+        let domain = (options.mailDomain ?? env["ZIGVEE_MAIL_DOMAIN"] ?? "zigvee.com")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let cfg = BuiltInMailServerConfig(
+            host: options.webHost,
+            mailDomain: domain.isEmpty ? "zigvee.com" : domain,
+            databaseURL: dbURL,
+            smtpPort: options.smtpPort,
+            submissionPort: options.submissionPort,
+            imapsPort: options.imapsPort,
+            imapPort: options.imapPort,
+            tlsCertPath: options.mailTLSCert ?? env["ZIGVEE_MAIL_TLS_CERT"],
+            tlsKeyPath: options.mailTLSKey ?? env["ZIGVEE_MAIL_TLS_KEY"],
+            dkimKeyPath: options.dkimKey ?? env["ZIGVEE_DKIM_KEY"],
+            dkimSelector: env["ZIGVEE_DKIM_SELECTOR"] ?? options.dkimSelector,
+            outboundRelayHost: env["ZIGVEE_SMTP_RELAY"],
+            outboundRelayPort: UInt16(env["ZIGVEE_SMTP_RELAY_PORT"] ?? "25") ?? 25
+        )
+        let server = BuiltInMailServer(config: cfg)
+
+        let signals = SignalController()
+        signals.install(onTerminate: {
+            server.stop()
+        })
+        defer {
+            server.stop()
+        }
+
+        do {
+            try server.start()
+        } catch {
+            TerminalIO.writeErr("Failed to start Zigvee Mail Server: \(error.localizedDescription)\n")
+            exitProcess(1)
+        }
+
+        TerminalIO.writeOut("Zigvee 100% Swift Mail Server v\(AppMetadata.version) (\(cfg.mailDomain))\n")
+        TerminalIO.writeOut("  SQLite DB:     \(dbURL.path)\n")
+        TerminalIO.writeOut("  TLS (STARTTLS/IMAPS): \(server.tlsEnabled ? "ENABLED" : "disabled (no cert/key found)")\n")
+        if server.boundSMTPPort > 0 { TerminalIO.writeOut("  SMTP Inbound:  \(cfg.host):\(server.boundSMTPPort)\n") }
+        if server.boundSubmissionPort > 0 { TerminalIO.writeOut("  Submission:    \(cfg.host):\(server.boundSubmissionPort)\n") }
+        if server.boundIMAPSPort > 0 { TerminalIO.writeOut("  IMAPS (TLS):   \(cfg.host):\(server.boundIMAPSPort)\n") }
+        if server.boundIMAPPort > 0 { TerminalIO.writeOut("  IMAP:          \(cfg.host):\(server.boundIMAPPort)\n") }
+        TerminalIO.writeOut("Press Control+C to stop.\n")
+
+        while server.isRunning {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
     static func runWebServerMode(options: CLIOptions) async {
         let env = ProcessInfo.processInfo.environment
-        let dbURL: URL? = options.webDBPath ?? env["ZIGVEE_WEB_DB"].flatMap { raw in
+        let envDB: URL? = env["ZIGVEE_WEB_DB"].flatMap { raw in
             let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? nil : expandPath(t)
+            if t.isEmpty || t.lowercased() == "none" { return nil }
+            return expandPath(t)
         }
+        let disableDB = (env["ZIGVEE_WEB_DB"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none")
+        let dbURL: URL? = options.webDBPath ?? envDB ?? (disableDB ? nil : ZigveeDatabase.defaultDatabaseURL)
         let seedUser = options.apiUser ?? env["ZIGVEE_API_USER"]
         let seedPass = options.apiPassword ?? env["ZIGVEE_API_PASSWORD"]
 
@@ -1282,6 +1482,7 @@ struct LocalAI {
         TerminalIO.writeOut("  Rendered:      .html, .css, .js, .svg, .json, images & static assets\n")
         if let db = dbURL {
             TerminalIO.writeOut("  SQLite DB:     \(db.path)\n")
+            TerminalIO.writeOut("  Web Suite:     http://\(cfg.host):\(server.boundPort)/portal.html  (Mail, Chat, Files, Tickets, Time Clock, Security)\n")
             TerminalIO.writeOut("  Data API:      /api/auth/login  |  /api/data[/:collection[/:id]]  |  /api/collections\n")
         }
         TerminalIO.writeOut("  Health check:  http://\(cfg.host):\(server.boundPort)/_health\n")

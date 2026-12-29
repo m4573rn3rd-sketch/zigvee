@@ -143,18 +143,37 @@ enum ZigveeCrypto {
 
     static func verifyPassword(_ password: String, storedHash: String) -> Bool {
         let parts = storedHash.split(separator: "$", omittingEmptySubsequences: false)
-        guard parts.count == 4,
-              parts[0] == "pbkdf2_sha256",
-              let iterations = Int(parts[1]), iterations > 0,
-              let salt = fromHex(String(parts[2])),
-              let expected = fromHex(String(parts[3])) else {
-            return false
+        // Native Zigvee format: pbkdf2_sha256$<iterations>$<hex_salt>$<hex_dk>
+        if parts.count == 4,
+           parts[0] == "pbkdf2_sha256",
+           let iterations = Int(parts[1]), iterations > 0,
+           let salt = fromHex(String(parts[2])),
+           let expected = fromHex(String(parts[3])) {
+            let actual = pbkdf2SHA256(password: password, salt: salt, iterations: iterations)
+            return constantTimeEqual(actual, expected)
         }
-        let actual = pbkdf2SHA256(password: password, salt: salt, iterations: iterations)
-        guard actual.count == expected.count else { return false }
+        // Compatibility with Werkzeug pbkdf2:sha256[:iterations]$<utf8_salt>$<hex_dk>
+        if parts.count == 3, parts[0].hasPrefix("pbkdf2:sha256") {
+            let methodParts = parts[0].split(separator: ":")
+            let iterations: Int
+            if methodParts.count >= 3, let parsed = Int(methodParts[2]), parsed > 0 {
+                iterations = parsed
+            } else {
+                iterations = 600_000
+            }
+            let salt = Array(String(parts[1]).utf8)
+            guard let expected = fromHex(String(parts[2])) else { return false }
+            let actual = pbkdf2SHA256(password: password, salt: salt, iterations: iterations)
+            return constantTimeEqual(actual, expected)
+        }
+        return false
+    }
+
+    private static func constantTimeEqual(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        guard a.count == b.count else { return false }
         var diff: UInt8 = 0
-        for i in 0..<actual.count {
-            diff |= actual[i] ^ expected[i]
+        for i in 0..<a.count {
+            diff |= a[i] ^ b[i]
         }
         return diff == 0
     }
@@ -250,12 +269,19 @@ final class SQLiteStore: @unchecked Sendable {
         try execLocked("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
+            username TEXT UNIQUE NOT NULL COLLATE NOCASE,
             password_hash TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT 'admin',
-            created_at TEXT NOT NULL
+            status TEXT NOT NULL DEFAULT 'approved',
+            is_online INTEGER NOT NULL DEFAULT 0,
+            last_seen_at INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         """)
+        ensureColumnLocked(table: "users", column: "role", definition: "TEXT NOT NULL DEFAULT 'admin'")
+        ensureColumnLocked(table: "users", column: "status", definition: "TEXT NOT NULL DEFAULT 'approved'")
+        ensureColumnLocked(table: "users", column: "is_online", definition: "INTEGER NOT NULL DEFAULT 0")
+        ensureColumnLocked(table: "users", column: "last_seen_at", definition: "INTEGER NOT NULL DEFAULT 0")
         try execLocked("""
         CREATE TABLE IF NOT EXISTS records (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -274,6 +300,23 @@ final class SQLiteStore: @unchecked Sendable {
             expires_at REAL NOT NULL
         );
         """)
+    }
+
+    private func ensureColumnLocked(table: String, column: String, definition: String) {
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        var existing: Set<String> = []
+        if sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK, let stmt {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let cStr = sqlite3_column_text(stmt, 1) {
+                    existing.insert(String(cString: cStr).lowercased())
+                }
+            }
+        }
+        if !existing.contains(column.lowercased()) {
+            try? execLocked("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
+        }
     }
 
     private static func isoNow() -> String {
@@ -297,9 +340,9 @@ final class SQLiteStore: @unchecked Sendable {
         guard let db else { throw NSError(domain: "SQLiteStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Database closed."]) }
 
         let sql = """
-        INSERT INTO users (username, password_hash, role, created_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash, role = excluded.role;
+        INSERT INTO users (username, password_hash, role, status, created_at)
+        VALUES (?, ?, ?, 'approved', ?)
+        ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash, role = excluded.role, status = 'approved';
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {

@@ -383,7 +383,17 @@ enum GGUFInspector {
         case 17: return "MOSTLY_Q5_K_M"
         case 18: return "MOSTLY_Q6_K"
         case 19: return "MOSTLY_IQ2_XXS"
-        case 32: return "MOSTLY_BF16"
+        case 20: return "MOSTLY_IQ2_XS"
+        case 21: return "MOSTLY_IQ3_XXS"
+        case 22: return "MOSTLY_IQ1_S"
+        case 23: return "MOSTLY_IQ4_NL"
+        case 24: return "MOSTLY_IQ3_S"
+        case 25: return "MOSTLY_IQ3_M"
+        case 26: return "MOSTLY_IQ2_S"
+        case 27: return "MOSTLY_IQ2_M"
+        case 28: return "MOSTLY_IQ4_XS"
+        case 29: return "MOSTLY_IQ1_M"
+        case 30, 32: return "MOSTLY_BF16"
         default: return "FTYPE_\(ftype)"
         }
     }
@@ -1136,5 +1146,20 @@ extension ModelBenchmarker {
         guard !values.isEmpty else { return 0.0 }
         let sum = values.reduce(0.0, +)
         return sum / Float(values.count)
+    }
+}
+
+extension ModelBenchmarker {
+    static func calculateMaxLatency(_ results: [Float]) -> Float {
+        guard !results.isEmpty else { return 0.0 }
+        return results.max() ?? 0.0
+    }
+}
+
+extension ModelBenchmarker {
+    static func calculateAverageLatency(_ results: [Float]) -> Float {
+        guard !results.isEmpty else { return 0.0 }
+        let sum = results.reduce(0.0, +)
+        return sum / Float(results.count)
     }
 }

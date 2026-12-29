@@ -448,9 +448,9 @@ extension DesktopApp {
         services.locked { services.children[ObjectIdentifier(process)] = process }
         defer { _ = services.locked { services.children.removeValue(forKey: ObjectIdentifier(process)) } }
         let drained = DispatchSemaphore(value: 0)
-        var log = Data()
+        let log = LockedValue(Data())
         DispatchQueue.global().async {
-            log = pipe.fileHandleForReading.readDataToEndOfFile()
+            log.value = pipe.fileHandleForReading.readDataToEndOfFile()
             drained.signal()
         }
         let started = Date()
@@ -462,7 +462,7 @@ extension DesktopApp {
         }
         _ = drained.wait(timeout: .now() + 5)
         guard process.terminationStatus == 0, let data = try? Data(contentsOf: output), !data.isEmpty else {
-            throw StudioError(message: "sd-cli failed (exit \(process.terminationStatus)): \(String(decoding: log, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).suffix(400))")
+            throw StudioError(message: "sd-cli failed (exit \(process.terminationStatus)): \(String(decoding: log.value, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).suffix(400))")
         }
         return (data, file)
     }

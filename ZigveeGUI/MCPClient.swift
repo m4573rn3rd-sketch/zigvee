@@ -241,7 +241,7 @@ enum MCPClient {
                 code: NSURLErrorNotConnectedToInternet,
                 userInfo: [
                     NSLocalizedDescriptionKey:
-                        "macOS blocked Local Network access to \(host). Open System Settings → Privacy & Security → Local Network, enable \"Local AI\", and try again."
+                        "macOS blocked Local Network access to \(host). Open System Settings → Privacy & Security → Local Network, enable \"Zigvee\", and try again."
                 ]
             )
         }

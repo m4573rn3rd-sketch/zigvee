@@ -311,10 +311,11 @@ enum LocalRAG {
         if autoSyncIfEmpty && database.ragStats().chunks == 0 {
             _ = try? syncDatabaseSources(database: database)
         }
+        let runtime = ZigveeRuntime.existing(databaseURL: database.databaseURL)
         let ftsQuery = sanitizeFTS5Query(query)
         let terms = extractTerms(query)
-        let rows = database.searchRAGFTS(ftsQuery: ftsQuery, fallbackTerms: terms, sourceType: sourceType, limit: limit)
-        return rows.enumerated().map { idx, row in
+        let rows = database.searchRAGFTS(ftsQuery: ftsQuery, fallbackTerms: terms, sourceType: sourceType, limit: runtime == nil ? limit : max(limit, min(limit * 3, 40)))
+        let hits = rows.enumerated().map { idx, row in
             RAGSearchHit(
                 id: "\((row["docId"] as? String) ?? "doc")-\(idx)",
                 docId: (row["docId"] as? String) ?? "",
@@ -328,6 +329,7 @@ enum LocalRAG {
                 engine: (row["engine"] as? String) ?? "fts5"
             )
         }
+        return runtime?.rerank(query: query, hits: hits, limit: limit) ?? hits
     }
 
     /// Builds a cited RAG context block ready to inject into any LLM prompt.
@@ -371,5 +373,14 @@ enum LocalRAG {
             }
             return lines.joined(separator: "\n")
         }
+    }
+}
+
+extension LocalRAG {
+    static func sanitizeForFTS5(_ raw: String) -> String {
+        // Replace special characters that are not allowed in FTS5 queries
+        let allowedCharacterSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        let sanitized = raw.components(separatedBy: allowedCharacterSet.inverted).joined(separator: " ")
+        return sanitized
     }
 }

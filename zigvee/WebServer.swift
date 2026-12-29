@@ -16,8 +16,8 @@ struct BuiltInWebServerConfig: Equatable {
     var databasePath: URL? = nil
     var apiSeedUser: String? = nil
     var apiSeedPassword: String? = nil
-    /// Largest request body accepted. The desktop GUI raises it so rendered storyboard videos can be saved.
-    var maxBodyBytes: Int = 10 * 1024 * 1024
+    /// Largest request body accepted (supports 25 MB Web Suite uploads & rendered storyboard videos).
+    var maxBodyBytes: Int = 100 * 1024 * 1024
 }
 
 /// 100% Swift cross-platform (macOS + Linux) HTTP/1.1 static web server + SQLite JSON REST API.
@@ -30,6 +30,7 @@ final class BuiltInWebServer: @unchecked Sendable {
     private var running = false
     private var actualPort: UInt16 = 0
     private var sqliteStore: SQLiteStore? = nil
+    private var webSuiteAPI: WebSuiteAPI? = nil
 
     /// Optional hook consulted before the built-in routes. Return `true` when the request was fully
     /// handled (response already written to `fd`). Used by the desktop GUI mode (`zigvee --gui`) to add
@@ -82,7 +83,7 @@ final class BuiltInWebServer: @unchecked Sendable {
             return
         }
 
-        // Open SQLite store & seed API account if configured
+        // Open SQLite store, Web Suite backend & seed API account if configured
         if let dbPath = config.databasePath {
             let store = try SQLiteStore(databaseURL: dbPath)
             if let user = config.apiSeedUser?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -90,7 +91,9 @@ final class BuiltInWebServer: @unchecked Sendable {
                !user.isEmpty, !pass.isEmpty {
                 try store.upsertUser(username: user, password: pass, role: "admin")
             }
+            let suite = try WebSuiteAPI(databaseURL: dbPath)
             self.sqliteStore = store
+            self.webSuiteAPI = suite
         }
 
         // Ignore SIGPIPE so disconnecting HTTP clients never terminate the server process
@@ -199,15 +202,18 @@ final class BuiltInWebServer: @unchecked Sendable {
         stateLock.lock()
         let fd = listenFD
         let store = sqliteStore
+        let suite = webSuiteAPI
         listenFD = -1
         running = false
         actualPort = 0
         sqliteStore = nil
+        webSuiteAPI = nil
         stateLock.unlock()
         if fd >= 0 {
             shutdown(fd, Int32(SHUT_RDWR))
             close(fd)
         }
+        suite?.close()
         store?.close()
     }
 
@@ -369,17 +375,37 @@ final class BuiltInWebServer: @unchecked Sendable {
     private func handleClient(fd: Int32) {
         defer { close(fd) }
 
-        // Prevent slowloris/stalled connections with 15s read/write timeout
-        var tv = timeval(tv_sec: 15, tv_usec: 0)
+        // Prevent slowloris/stalled connections with 30s per-packet read/write timeout (handles cellular mobile uploads)
+        var tv = timeval(tv_sec: 30, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-        guard let req = readHTTPRequest(fd: fd) else {
+        switch readHTTPRequest(fd: fd) {
+        case .payloadTooLarge(let limitBytes):
+            let limitMB = max(1, limitBytes / (1024 * 1024))
+            sendJSON(
+                fd: fd,
+                status: 413,
+                reason: "Payload Too Large",
+                object: ["error": "Upload exceeds the \(limitMB) MB single-request limit."],
+                extraHeaders: ["Cache-Control": "no-store"]
+            )
+            return
+        case .invalid:
             sendSimpleError(fd: fd, status: 400, reason: "Bad Request", message: "Malformed HTTP request.", headOnly: false)
+            return
+        case .ok(let req):
+            handleParsedRequest(fd: fd, req: req)
+        }
+    }
+
+    private func handleParsedRequest(fd: Int32, req: ParsedHTTPRequest) {
+
+        if let routeHandler, routeHandler(req, fd, self) {
             return
         }
 
-        if let routeHandler, routeHandler(req, fd, self) {
+        if let suite = currentWebSuiteAPI(), suite.handle(request: req, fd: fd, server: self) {
             return
         }
 
@@ -497,6 +523,12 @@ final class BuiltInWebServer: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         return sqliteStore
+    }
+
+    private func currentWebSuiteAPI() -> WebSuiteAPI? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return webSuiteAPI
     }
 
     // MARK: - Authenticated SQLite REST API (/api/*)
@@ -736,7 +768,13 @@ final class BuiltInWebServer: @unchecked Sendable {
         )
     }
 
-    private func readHTTPRequest(fd: Int32) -> ParsedHTTPRequest? {
+    private enum ReadHTTPOutcome {
+        case ok(ParsedHTTPRequest)
+        case payloadTooLarge(Int)
+        case invalid
+    }
+
+    private func readHTTPRequest(fd: Int32) -> ReadHTTPOutcome {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 65_536)
         let separator = Data([13, 10, 13, 10]) // \r\n\r\n
@@ -755,13 +793,13 @@ final class BuiltInWebServer: @unchecked Sendable {
         }
         guard let sepRange = headerEndRange,
               let headerStr = String(data: data.subdata(in: 0..<sepRange.lowerBound), encoding: .utf8) else {
-            return nil
+            return .invalid
         }
 
         let lines = headerStr.components(separatedBy: "\r\n")
-        guard let firstLine = lines.first else { return nil }
+        guard let firstLine = lines.first else { return .invalid }
         let parts = firstLine.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 2 else { return nil }
+        guard parts.count >= 2 else { return .invalid }
 
         let method = String(parts[0]).uppercased()
         let target = String(parts[1])
@@ -778,7 +816,7 @@ final class BuiltInWebServer: @unchecked Sendable {
         var body = data.subdata(in: sepRange.upperBound..<data.count)
         let contentLength = Int(headers["content-length"] ?? "") ?? 0
         if contentLength > maxBodyBytes {
-            return nil
+            return .payloadTooLarge(maxBodyBytes)
         }
         if let expect = headers["expect"], expect.lowercased().contains("100-continue"), body.count < contentLength {
             sendAll(fd: fd, data: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
@@ -791,12 +829,12 @@ final class BuiltInWebServer: @unchecked Sendable {
             body.append(buffer, count: n)
         }
         // A connection that dies mid-upload must not be stored as a shorter file.
-        guard body.count >= contentLength else { return nil }
+        guard body.count >= contentLength else { return .invalid }
         if body.count > contentLength && contentLength >= 0 {
             body = body.subdata(in: 0..<contentLength)
         }
 
-        return ParsedHTTPRequest(method: method, target: target, headers: headers, body: body)
+        return .ok(ParsedHTTPRequest(method: method, target: target, headers: headers, body: body))
     }
 
     private func sendSimpleError(fd: Int32, status: Int, reason: String, message: String, headOnly: Bool) {
@@ -876,5 +914,13 @@ extension BuiltInWebServer {
     static func sanitizeURLPath(_ path: String) -> String {
         let allowedCharacterSet = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "?&=+"))
         return path.components(separatedBy: "/").map { $0.addingPercentEncoding(withAllowedCharacters: allowedCharacterSet) ?? "" }.joined(separator: "/")
+    }
+}
+
+extension BuiltInWebServer {
+    static func sanitizeHTML(_ html: String) -> String {
+        let unescaped = html.replacingOccurrences(of: "&", with: "&amp;")
+        let escaped = unescaped.replacingOccurrences(of: "<", with: "&lt;")
+        return escaped.replacingOccurrences(of: ">", with: "&gt;")
     }
 }

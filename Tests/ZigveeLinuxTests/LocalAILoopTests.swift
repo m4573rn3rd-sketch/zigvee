@@ -165,7 +165,10 @@ final class LocalAILoopTests: XCTestCase {
     }
 
     func testLocalAI_GGUFInspectorRejectsCorruptFiles() throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        // A private folder: fixed names in the shared temp folder fail when another user owns them.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
 
         // Test 1: Inspect a missing file
         XCTAssertThrowsError(try GGUFInspector.inspect(url: tmp.appendingPathComponent("missing.gguf")))
@@ -188,7 +191,7 @@ final class LocalAILoopTests: XCTestCase {
     }
 
     func testLocalAI_ZigveeDatabaseTableCountsAndCRUD() throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ZigveeDBTest")
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ZigveeDBTest-\(UUID().uuidString)")
         try? FileManager.default.removeItem(at: tmp)
         defer { try? FileManager.default.removeItem(at: tmp) }
 
@@ -466,5 +469,98 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertFalse(ZigveeCrypto.verifyPassword("WrongPassword", storedHash: h1), "Password verification should fail for incorrect password")
     }
 
+    func testLocalAI_DesktopOptimizerAndRAGRoutes() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let app = DesktopApp(dataDirectory: tmp.appendingPathComponent("data"), memoryStore: MemoryStore(directory: tmp.appendingPathComponent("mem")))
+        let server = BuiltInWebServer(config: BuiltInWebServerConfig(host: "127.0.0.1", port: 0, rootDirectory: tmp))
+        server.routeHandler = { req, fd, srv in app.handle(request: req, fd: fd, server: srv) }
+        try server.start(); defer { server.stop() }
+
+        let base = "http://127.0.0.1:\(server.boundPort)"
+
+        try app.database?.upsertMemoryNote(topic: "loop.md", content: "Swift FTS5 endpoint verified")
+
+        var req = URLRequest(url: URL(string: "\(base)/desktop-api/rag/index")!)
+        req.httpMethod = "POST"
+        req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode ?? 0, 200)
+
+        req = URLRequest(url: URL(string: "\(base)/desktop-api/rag/search?q=FTS5")!)
+        req.httpMethod = "GET"
+        req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+        let (searchData, searchResp) = try await URLSession.shared.data(for: req)
+        XCTAssertEqual((searchResp as? HTTPURLResponse)?.statusCode ?? 0, 200)
+        let searchJSON = try JSONSerialization.jsonObject(with: searchData, options: []) as? [String: Any]
+        let count = searchJSON?["count"] as? Int ?? 0
+        XCTAssertTrue(count >= 1)
+
+        req = URLRequest(url: URL(string: "\(base)/desktop-api/optimizer/models")!)
+        req.httpMethod = "GET"
+        req.setValue("1", forHTTPHeaderField: "X-Zigvee-Desktop")
+        let (_, optimizerResp) = try await URLSession.shared.data(for: req)
+        XCTAssertEqual((optimizerResp as? HTTPURLResponse)?.statusCode ?? 0, 200)
+    }
+
+    func testLocalAI_Auto_CLIOptions_C21() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let modelsDir = tmp.appendingPathComponent("models")
+        try FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+
+        let modelFile = modelsDir.appendingPathComponent("model.gguf")
+        try "content".write(to: modelFile, atomically: true, encoding: .utf8)
+
+        let messages: [[String: Any]] = [
+            ["role": "user", "content": "Hello"],
+            ["role": "assistant", "content": "Hi"]
+        ]
+
+        // Test listGGUFModels
+        let modelURLs = ModelStore.listGGUFModels(in: modelsDir)
+        XCTAssertEqual(modelURLs.count, 1)
+        XCTAssertEqual(modelURLs[0].resolvingSymlinksInPath(), modelFile.resolvingSymlinksInPath())
+
+        // Test buildSystemMessage
+        let systemMessage = ConversationStore.buildSystemMessage(base: "base", toolsEnabled: true)
+        XCTAssertEqual(systemMessage["role"] as? String, "system")
+        XCTAssertEqual(systemMessage["content"] as? String, "base" + LocalTools.systemAddendum)
+
+        // Test save
+        let saveURL = try ConversationStore.save(messages, filename: "test.md", cwd: tmp)
+        let savedContent = try String(contentsOf: saveURL, encoding: .utf8)
+        XCTAssertTrue(savedContent.contains("## User\n\nHello\n"))
+        XCTAssertTrue(savedContent.contains("## Assistant\n\nHi\n"))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
+
+    func testChatMarkdownBlocks() {
+        let reply = "## Title\n**Morning Static**\n*(Verse 1)*\n\n- one\n  - two\n3. three\n> quote\n> more\n---\n```swift\nlet a = 1 * 2\n\n# not a heading\n```\nend"
+        XCTAssertEqual(ChatMarkdown.blocks(reply), [
+            .heading(level: 2, text: "Title"),
+            .paragraph("**Morning Static**\n*(Verse 1)*"),
+            .item(indent: 0, marker: "•", text: "one"),
+            .item(indent: 1, marker: "•", text: "two"),
+            .item(indent: 0, marker: "3.", text: "three"),
+            .quote("quote\nmore"),
+            .rule,
+            .code(language: "swift", text: "let a = 1 * 2\n\n# not a heading"),
+            .paragraph("end")
+        ])
+        XCTAssertEqual(ChatMarkdown.blocks("```\nstill streaming"), [.code(language: "", text: "still streaming")])
+        XCTAssertEqual(ChatMarkdown.blocks("#hashtag\n-5 degrees"), [.paragraph("#hashtag\n-5 degrees")])
+        XCTAssertEqual(ChatMarkdown.blocks(""), [])
+        XCTAssertEqual(AutoLoop.stripANSI("\u{1B}[2m  [46 tok]\u{1B}[0m"), "  [46 tok]")
+        #if canImport(Darwin)
+        XCTAssertEqual(String(ChatMarkdown.inline("**bold** snake_case_name Array<String> 2 * 3\n*(Verse)*").characters), "bold snake_case_name Array<String> 2 * 3\n(Verse)")
+        XCTAssertNotNil(ChatMarkdown.inline("[a](https://example.com)").runs.first?.link)
+        XCTAssertNil(ChatMarkdown.inline("[a](file:///etc/hosts)").runs.first?.link)
+        #endif
+    }
 }

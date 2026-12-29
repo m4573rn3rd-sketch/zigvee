@@ -46,6 +46,9 @@ struct CLIOptions: Equatable {
     var jepaCriticCandidate: String? = nil
     var jepaContextText: String? = nil
     var jepaTrainPath: URL? = nil
+    var jepaLearn: Bool = false
+    var hotUnloadName: String? = nil
+    var noHotModules: Bool = false
     var imageModelPath: URL? = nil
     var imageModelsDir: URL? = nil
     var musicEngineDir: URL? = nil
@@ -71,6 +74,27 @@ struct CLIOptions: Equatable {
     var webDBPath: URL? = nil
     var apiUser: String? = nil
     var apiPassword: String? = nil
+    var serveMail: Bool = false
+    var mailDomain: String? = nil
+    var smtpPort: UInt16 = 25
+    var submissionPort: UInt16 = 587
+    var imapsPort: UInt16 = 993
+    var imapPort: UInt16 = 0
+    var mailTLSCert: String? = nil
+    var mailTLSKey: String? = nil
+    var dkimKey: String? = nil
+    var dkimSelector: String = "mail"
+    var fail2banEvent: Bool = false
+    var fail2banImportPath: String? = nil
+    var fail2banBackfillGeoIP: Bool = false
+    var fail2banJail: String = ""
+    var fail2banAction: String = ""
+    var fail2banIP: String = ""
+    var fail2banFailures: Int = 0
+    var fail2banBantime: String = "0"
+    var fail2banDetails: String = ""
+    var fail2banLocation: String = ""
+    var fail2banISP: String = ""
     var gui: Bool = false
     var guiPort: UInt16 = 0
     var guiRoot: URL? = nil
@@ -200,6 +224,12 @@ struct CLIOptions: Equatable {
                 opts.jepaContextText = try requireValue(arg)
             case "--jepa-train":
                 opts.jepaTrainPath = expandPath(try requireValue(arg))
+            case "--jepa-learn":
+                opts.jepaLearn = true
+            case "--hot-unload":
+                opts.hotUnloadName = try requireValue(arg)
+            case "--no-hot-modules":
+                opts.noHotModules = true
             case "--image-model":
                 opts.imageModelPath = expandPath(try requireValue(arg))
             case "--image-models-dir":
@@ -277,6 +307,56 @@ struct CLIOptions: Equatable {
                 opts.apiUser = try requireValue(arg)
             case "--api-password":
                 opts.apiPassword = try requireValue(arg)
+            case "--serve-mail":
+                opts.serveMail = true
+            case "--mail-domain":
+                opts.mailDomain = try requireValue(arg)
+            case "--smtp-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else { throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --smtp-port: \(val)"]) }
+                opts.smtpPort = p
+            case "--submission-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else { throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --submission-port: \(val)"]) }
+                opts.submissionPort = p
+            case "--imaps-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else { throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --imaps-port: \(val)"]) }
+                opts.imapsPort = p
+            case "--imap-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val) else { throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --imap-port: \(val)"]) }
+                opts.imapPort = p
+            case "--mail-tls-cert":
+                opts.mailTLSCert = expandPath(try requireValue(arg)).path
+            case "--mail-tls-key":
+                opts.mailTLSKey = expandPath(try requireValue(arg)).path
+            case "--dkim-key":
+                opts.dkimKey = expandPath(try requireValue(arg)).path
+            case "--dkim-selector":
+                opts.dkimSelector = try requireValue(arg)
+            case "--fail2ban-event":
+                opts.fail2banEvent = true
+            case "--fail2ban-import":
+                opts.fail2banImportPath = try requireValue(arg)
+            case "--fail2ban-backfill-geoip":
+                opts.fail2banBackfillGeoIP = true
+            case "--jail":
+                opts.fail2banJail = try requireValue(arg)
+            case "--action":
+                opts.fail2banAction = try requireValue(arg)
+            case "--ip":
+                opts.fail2banIP = try requireValue(arg)
+            case "--failures":
+                opts.fail2banFailures = Int(try requireValue(arg)) ?? 0
+            case "--bantime":
+                opts.fail2banBantime = try requireValue(arg)
+            case "--details":
+                opts.fail2banDetails = try requireValue(arg)
+            case "--location":
+                opts.fail2banLocation = try requireValue(arg)
+            case "--isp":
+                opts.fail2banISP = try requireValue(arg)
             case "--gui":
                 opts.gui = true
             case "--gui-port":
@@ -392,6 +472,9 @@ struct CLIOptions: Equatable {
           --jepa-critic <text>      Score a candidate claim against --jepa-context & zigvee.db memory in embedding space
           --jepa-context <text>     Context/state input for --jepa-critic
           --jepa-train <file.json>  Train JEPA Context Encoder + Predictor (stop-gradient EMA Target Encoder) from JSON pairs
+          --jepa-learn              Train JEPA on recorded tool/AutoLoop episodes (kept only if held-out episodes improve)
+          --hot-unload <name>       Remove a saved hot module without loading it
+          --no-hot-modules          Start without loading saved hot modules (safe mode)
           --image-model <path>      Optional diffusion model (.gguf/.safetensors) for MCP image generation
           --image-models-dir <dir>  Optional directory containing image diffusion models
           --music-engine-dir <dir>  Optional directory containing music engine (ace-lm / ace-synth)
@@ -415,6 +498,19 @@ struct CLIOptions: Equatable {
           --web-db <path>           SQLite database file for /api/* REST endpoints (or ZIGVEE_WEB_DB)
           --api-user <user>         Seed/update API username in SQLite (or ZIGVEE_API_USER)
           --api-password <pass>     Seed/update API password in SQLite (or ZIGVEE_API_PASSWORD)
+          --serve-mail              Run built-in 100% Swift Mail Server (SMTP 25, Submission 587, IMAPS 993) backed by zigvee.db
+          --mail-domain <domain>    Primary mail domain (default: zigvee.com or ZIGVEE_MAIL_DOMAIN)
+          --smtp-port <port>        Inbound SMTP port (default: 25; 0 disables)
+          --submission-port <port>  Authenticated Submission port (default: 587; 0 disables)
+          --imaps-port <port>       Implicit TLS IMAP4rev1 port (default: 993; 0 disables)
+          --imap-port <port>        Plain/STARTTLS IMAP4rev1 port (default: 0; set 143 to enable)
+          --mail-tls-cert <pem>     TLS certificate chain PEM for STARTTLS/IMAPS (or ZIGVEE_MAIL_TLS_CERT)
+          --mail-tls-key <pem>      TLS private key PEM for STARTTLS/IMAPS (or ZIGVEE_MAIL_TLS_KEY)
+          --dkim-key <pem>          RSA private key PEM for DKIM signing (or ZIGVEE_DKIM_KEY)
+          --dkim-selector <sel>     DKIM DNS selector (default: mail or ZIGVEE_DKIM_SELECTOR)
+          --fail2ban-event          Record a Fail2Ban ban/unban event + GeoIP into zigvee.db (--jail, --action, --ip)
+          --fail2ban-import <log>   Import Fail2Ban log events into zigvee.db (use '-' for stdin)
+          --fail2ban-backfill-geoip Resolve missing GeoIP locations in zigvee.db fail2ban_events
           --gui                     Open the Zigvee desktop app window (Windows; served from ./desktop)
           --gui-port <port>         Desktop app local port (default: auto)
           --gui-root <dir>          Directory containing the desktop app files (default: ./desktop next to zigvee)
@@ -534,7 +630,11 @@ enum ConversationStore {
     static func save(_ messages: [[String: Any]], filename: String?, cwd: URL? = nil) throws -> URL {
         let outURL: URL
         if let filename, !filename.isEmpty {
-            outURL = expandPath(filename)
+            if let cwd, !filename.hasPrefix("/"), !filename.hasPrefix("~") {
+                outURL = cwd.appendingPathComponent(filename)
+            } else {
+                outURL = expandPath(filename)
+            }
         } else {
             let fmt = DateFormatter()
             fmt.dateFormat = "yyyyMMdd-HHmmss"

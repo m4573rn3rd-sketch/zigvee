@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zigvee.com — Sign In</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/x-icon" href="/img/favicon.ico?v=2">
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=15">
+  <script src="/js/zigvee-suite.js?v=15" defer></script>
+</head>
+<body data-page="login">
+  <header class="navbar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/"><img src="/logo.svg" alt="Zigvee logo" class="nav-brand-logo"><span>Zigvee</span></a>
+      <button
+        class="nav-toggle"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="nav-menu"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+      <nav id="nav-menu" class="nav-menu" aria-label="Primary">
+        <a class="nav-link is-active" href="/">Home</a>
+        <a class="nav-link" href="/users/home.html" data-auth-only hidden>Dashboard</a>
+        <a class="nav-link" href="#login-card" data-guest-only>Sign In</a>
+        <button class="nav-btn nav-theme-btn" type="button" data-theme-toggle>Light Mode</button>
+        <button class="nav-btn" type="button" data-logout data-auth-only hidden>Log Out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="page-center">
+    <section id="login-card" class="auth-card" aria-labelledby="auth-heading">
+      <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+        <button
+          class="auth-tab is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          data-mode="login"
+        >
+          Sign In
+        </button>
+        <button
+          class="auth-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          data-mode="register"
+        >
+          Create Account
+        </button>
+      </div>
+
+      <h1 id="auth-heading" class="auth-title">Welcome back</h1>
+      <p id="auth-subtitle" class="auth-subtitle">Sign in to access your zigvee.com dashboard.</p>
+
+      <form id="auth-form" class="auth-form" method="post" action="/api/login" novalidate>
+        <div class="form-field">
+          <label for="username">Username</label>
+          <input
+            id="username"
+            name="username"
+            type="text"
+            autocomplete="username"
+            required
+            minlength="3"
+            maxlength="32"
+            placeholder="Enter username"
+          >
+        </div>
+
+        <div class="form-field">
+          <label for="password">Password</label>
+          <input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+            minlength="6"
+            placeholder="Enter password"
+          >
+        </div>
+
+        <p id="auth-message" class="auth-message" role="alert" hidden></p>
+
+        <button id="auth-submit" class="btn-primary" type="submit">Sign In</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

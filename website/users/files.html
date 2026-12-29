@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zigvee.com — Cloud Files</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/x-icon" href="/img/favicon.ico?v=2">
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=15">
+  <script src="/js/zigvee-suite.js?v=15" defer></script>
+</head>
+<body data-page="files">
+  <header class="navbar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/users/home.html"><img src="/logo.svg" alt="Zigvee logo" class="nav-brand-logo"><span>Zigvee</span></a>
+      <button
+        class="nav-toggle"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="nav-menu"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+      <nav id="nav-menu" class="nav-menu" aria-label="Primary">
+        <a class="nav-btn btn-link" href="/users/home.html">&larr; Home</a>
+        <a class="nav-link" href="/users/mail.html">Webmail</a>
+        <a class="nav-link" href="/users/chat.html">Chat</a>
+        <a class="nav-link" href="/users/tickets.html">Tickets</a>
+        <a class="nav-link" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-link is-active" href="/users/files.html">Files</a>
+        <a class="nav-link" href="/users/security.html" data-admin-only hidden>Security</a>
+        <span class="nav-user" id="nav-username"></span>
+        <button class="nav-btn nav-theme-btn" type="button" data-theme-toggle>Light Mode</button>
+        <button class="nav-btn" type="button" data-logout>Log Out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="drive-shell" class="dashboard-shell drive-page">
+    <section class="dashboard-hero">
+      <div>
+        <h1 class="auth-title">Cloud Files</h1>
+        <p class="auth-subtitle">Upload, organize in folders, and share files with your team or by link.</p>
+      </div>
+      <div class="dashboard-hero-actions">
+        <input id="drive-file-input" class="sr-only" type="file" multiple>
+        <button id="drive-upload-btn" class="btn-primary btn-link" type="button">+ Upload Files</button>
+        <button id="drive-new-folder-btn" class="nav-btn" type="button">+ New Folder</button>
+        <button id="drive-refresh-btn" class="nav-btn" type="button">Refresh</button>
+      </div>
+    </section>
+
+    <section class="dashboard-grid" aria-label="Storage overview">
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">Storage Used</span>
+        <strong id="drive-stat-storage" class="stat-value drive-stat-compact">0 B / 500 MB</strong>
+        <div class="drive-quota-track" aria-hidden="true">
+          <div id="drive-quota-bar" class="drive-quota-bar"></div>
+        </div>
+      </div>
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">My Files</span>
+        <strong id="drive-stat-files" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">Folders</span>
+        <strong id="drive-stat-folders" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card stat-card-static">
+        <span class="stat-label">Shared Files</span>
+        <strong id="drive-stat-shared" class="stat-value">0</strong>
+      </div>
+    </section>
+
+    <section class="security-panel drive-workspace">
+      <div class="drive-toolbar">
+        <div class="drive-tabs" role="tablist" aria-label="Drive views">
+          <button id="drive-tab-my" class="nav-btn is-active" type="button" data-drive-view="my" role="tab" aria-selected="true">My Files</button>
+          <button id="drive-tab-shared" class="nav-btn" type="button" data-drive-view="shared" role="tab" aria-selected="false">Shared with Team</button>
+        </div>
+
+        <form id="drive-search-form" class="security-filters" role="search">
+          <input id="drive-search-input" type="search" placeholder="Search files &amp; folders..." aria-label="Search files and folders">
+          <button class="nav-btn" type="submit">Search</button>
+          <button id="drive-search-clear" class="nav-btn" type="button" hidden>Clear</button>
+        </form>
+      </div>
+
+      <nav id="drive-breadcrumbs" class="drive-breadcrumbs" aria-label="Folder path"></nav>
+
+      <div id="drive-dropzone" class="drive-dropzone">
+        <span>Drag &amp; drop files here to upload into this folder (up to 25 MB per upload)</span>
+      </div>
+
+      <p id="drive-feedback" class="auth-message" role="status" hidden></p>
+
+      <div class="table-wrap">
+        <table class="security-table drive-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th id="drive-col-owner" hidden>Owner</th>
+              <th>Size</th>
+              <th>Sharing</th>
+              <th>Updated (UTC)</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="drive-list-body">
+            <tr><td colspan="6" class="mail-empty">Loading files...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div id="drive-preview-modal" class="drive-preview-modal" role="dialog" aria-modal="true" aria-labelledby="drive-preview-title" hidden>
+    <div class="globe-modal-backdrop" data-close-drive-preview></div>
+    <div class="drive-preview-card">
+      <div class="globe-modal-header">
+        <div>
+          <h2 id="drive-preview-title" class="pane-title">File Preview</h2>
+          <p id="drive-preview-meta" class="auth-subtitle"></p>
+        </div>
+        <div class="globe-modal-actions">
+          <a id="drive-preview-open-tab" class="nav-btn btn-link" href="#" target="_blank" rel="noopener noreferrer">Open in New Tab &#8599;</a>
+          <a id="drive-preview-download" class="nav-btn btn-link" href="#">Download</a>
+          <button id="drive-preview-close-btn" class="nav-btn" type="button" data-close-drive-preview aria-label="Close file preview">&times; Close</button>
+        </div>
+      </div>
+      <div id="drive-preview-body" class="drive-preview-body">
+        <p class="mail-empty">Loading preview...</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

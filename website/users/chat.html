@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zigvee.com — Chat</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/x-icon" href="/img/favicon.ico?v=2">
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=15">
+  <script src="/js/zigvee-suite.js?v=15" defer></script>
+</head>
+<body data-page="chat">
+  <header class="navbar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/users/home.html"><img src="/logo.svg" alt="Zigvee logo" class="nav-brand-logo"><span>Zigvee</span></a>
+      <button
+        class="nav-toggle"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="nav-menu"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+      <nav id="nav-menu" class="nav-menu" aria-label="Primary">
+        <a class="nav-btn btn-link" href="/users/home.html">&larr; User Home</a>
+        <a class="nav-link" href="/users/mail.html">Webmail</a>
+        <a class="nav-link is-active" href="/users/chat.html">Chat</a>
+        <a class="nav-link" href="/users/tickets.html">Tickets</a>
+        <a class="nav-link" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-link" href="/users/files.html">Files</a>
+        <span class="nav-user">
+          <span class="status-dot is-online" aria-hidden="true"></span>
+          <span id="nav-username"></span>
+        </span>
+        <button class="nav-btn nav-theme-btn" type="button" data-theme-toggle>Light Mode</button>
+        <button class="nav-btn" type="button" data-logout>Log Out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="chat-shell" class="chat-shell">
+    <aside class="chat-sidebar" aria-label="Teams, channels, and direct messages">
+      <div class="chat-me-bar">
+        <span class="status-dot is-online" aria-hidden="true"></span>
+        <div class="chat-me-meta">
+          <strong id="chat-me-name">...</strong>
+          <span class="chat-me-status">Online</span>
+        </div>
+      </div>
+
+      <div class="chat-nav-section">
+        <div class="chat-section-title">Teams &amp; Channels</div>
+        <div id="chat-teams-list" class="chat-teams-list">
+          <p class="mail-empty">Loading channels...</p>
+        </div>
+      </div>
+
+      <div class="chat-nav-section">
+        <div class="chat-section-title">Direct Messages</div>
+        <div id="chat-users-list" class="chat-users-list">
+          <p class="mail-empty">Loading users...</p>
+        </div>
+      </div>
+    </aside>
+
+    <section class="chat-main" aria-label="Conversation">
+      <div class="chat-header">
+        <div class="chat-header-left">
+          <button id="chat-mobile-back" class="nav-btn chat-mobile-back" type="button">&larr; Channels</button>
+          <div>
+            <h1 id="chat-room-title" class="pane-title">Select a channel or user</h1>
+            <p id="chat-room-subtitle" class="chat-room-subtitle">Choose a team channel or direct message on the left to start chatting.</p>
+          </div>
+        </div>
+        <span id="chat-live-pill" class="badge badge-unban" hidden>LIVE</span>
+      </div>
+
+      <div id="chat-messages" class="chat-messages" aria-live="polite">
+        <p class="mail-empty">No conversation selected yet.</p>
+      </div>
+
+      <form id="chat-form" class="chat-composer" hidden>
+        <textarea
+          id="chat-input"
+          rows="2"
+          maxlength="4000"
+          placeholder="Message... (Enter to send, Shift+Enter for new line)"
+          aria-label="Message"
+        ></textarea>
+        <button id="chat-send-btn" class="btn-primary chat-send-btn" type="submit">Send</button>
+      </form>
+    </section>
+
+    <aside id="chat-members-pane" class="chat-members-pane" aria-label="Channel members">
+      <div class="pane-header">
+        <h2 class="pane-title">Members</h2>
+        <span id="chat-members-count" class="badge badge-muted">0</span>
+      </div>
+      <div id="chat-members-list" class="chat-members-list">
+        <p class="mail-empty">Select a channel to view members.</p>
+      </div>
+    </aside>
+  </main>
+</body>
+</html>

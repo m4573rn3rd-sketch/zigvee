@@ -15,7 +15,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run SwiftPM Unit Tests
-        run: swift test
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
+
+      - name: List failing tests on the run page
+        if: failure()
+        run: grep -aE "error:|Fatal error" "$RUNNER_TEMP/swift-test.log" | sort -u | head -10 | cut -c1-600 | sed 's/^/::error::/' || true
 
       - name: Build Release zigvee Binary
         run: swift build -c release
@@ -25,6 +31,7 @@ jobs:
         run: |
           set -e
           sudo systemctl stop zigvee-web.service || true
+          sudo systemctl stop zigvee-mail.service || true
           sudo install -m 755 .build/release/zigvee /usr/local/bin/zigvee
           sudo mkdir -p /var/www/zigvee/downloads
           sudo cp -R website/. /var/www/zigvee/
@@ -107,3 +114,10 @@ jobs:
           sudo systemctl start zigvee-web.service
           sleep 1
           sudo systemctl is-active zigvee-web.service
+          if systemctl list-unit-files zigvee-mail.service >/dev/null 2>&1; then
+            sudo systemctl start zigvee-mail.service || true
+          fi
+
+          if [ -f linux/setup-fail2ban.sh ]; then
+            sudo bash linux/setup-fail2ban.sh || true
+          fi

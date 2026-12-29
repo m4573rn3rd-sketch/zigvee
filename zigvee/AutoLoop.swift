@@ -17,6 +17,8 @@ struct AutoLoopTask: Sendable {
         case searchReplace
         case appendTest
         case appendExtension
+        /// Rewrites `original`, a whole function or excerpt.
+        case replaceSnippet
     }
 
     let id: String
@@ -28,6 +30,7 @@ struct AutoLoopTask: Sendable {
     let requireXcode: Bool
     let skipIfContains: String?
     let extensionTypeName: String?
+    let original: String?
     let prompt: String
 
     init(
@@ -40,6 +43,7 @@ struct AutoLoopTask: Sendable {
         requireXcode: Bool,
         skipIfContains: String?,
         extensionTypeName: String? = nil,
+        original: String? = nil,
         prompt: String
     ) {
         self.id = id
@@ -51,6 +55,7 @@ struct AutoLoopTask: Sendable {
         self.requireXcode = requireXcode
         self.skipIfContains = skipIfContains
         self.extensionTypeName = extensionTypeName
+        self.original = original
         self.prompt = prompt
     }
 }
@@ -95,7 +100,9 @@ enum AutoLoop {
     static let insertMarker = "    // AUTOLOOP_INSERT_TESTS_HERE"
     static let defaultModelFile = "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
     static let fallbackModelFile = "Qwen2.5-Coder-7B-Instruct-Q3_K_M.gguf"
-    static let maxInjectedLessons = 16
+    static let maxInjectedLessons = 24
+    /// Whole-reply limit for a remote model. A Raspberry Pi needs over 15 minutes for the longest replies.
+    static let remoteReplyTimeoutSeconds = 1800
 
     static let seedLessons: [String] = [
         "Always explicitly annotate Float arrays in Swift (`let xs: [Float] = [...]`) because decimal literals default to `[Double]`.",
@@ -111,8 +118,22 @@ enum AutoLoop {
         "`CLIOptions` uses `.temperature` (NOT `.temp`), and `CLIOptions.parse([\"zigvee\"])` succeeds with defaults — test errors with an unknown flag like `\"--unknown-xyz\"` or out-of-range `--temp \"5.0\"`.",
         "`ChatTemplateFamily.detect(architecture:template:)` lives on `ChatTemplateFamily` (NOT `QwenChatFormatter`); its cases are ONLY `.qwenChatML`, `.gemma`, `.phi4`, `.llama3` (NO `.unknown` case).",
         "`ZigveeCrypto.hashPassword` / `verifyPassword` live on `ZigveeCrypto` (NOT `SQLiteStore`); `SQLiteStore` initializes with `SQLiteStore(databaseURL:)` (NOT `directory:`).",
-        "Swift Foundation `URL` has NO `.write(to:)` method — write files with `try \"text\".write(to: fileURL, atomically: true, encoding: .utf8)` or `try Data(...).write(to: fileURL)`."
+        "Swift Foundation `URL` has NO `.write(to:)` method — write files with `try \"text\".write(to: fileURL, atomically: true, encoding: .utf8)` or `try Data(...).write(to: fileURL)`.",
+        "`URLSession.shared.data(for:)` returns a plain `URLResponse` — read the status with `(resp as? HTTPURLResponse)?.statusCode`.",
+        "NEVER invent types: Zigvee has no `CLIError`, `CLIOptionsParser` or `Database`. `CLIOptions.parse` throws `NSError`; new code that must throw should use `NSError(domain:code:userInfo:)`.",
+        "Tuples and `Any` are not `Equatable` — compare each tuple element in its own `XCTAssertEqual`, and use `XCTAssertNil` for nil checks.",
+        "In `MemoryStore`, an empty topic is stored in the file `MEMORY.md`, but `MemoryFileInfo.topic` reports it as `memory`. Hyphenated topics are valid; `..`, `/` and `\\` throw `.invalidTopic`; only a blank entry throws `.emptyEntry`. `MemoryFileInfo` has `name`, `topic`, `url`, `bytes`, `modifiedDate`.",
+        "`LocalRAG.chunkText` never uses chunks smaller than 120 characters, whatever `maxChars` is; do not guess exact chunk counts.",
+        "Write nested types with their parent, e.g. `BuiltInWebServer.ParsedHTTPRequest`, not `ParsedHTTPRequest`."
     ]
+
+    /// Lessons older versions derived from the model's own wrong guesses.
+    private static func isJunkLesson(_ rule: String) -> Bool {
+        rule.contains("SwiftDriver") || rule.contains("SwiftCompile normal") || rule.contains("drop or rename `REPLACE`")
+            || rule.contains("isValidMIMEType") || rule.hasPrefix("Check exact behavior for `")
+            || rule.contains("declared in scope when editing snippets")
+            || rule.contains("treats an empty topic as MEMORY.md and accepts")
+    }
 
     static let forbiddenPatterns: [String] = [
         "sk-[A-Za-z0-9]{20,}",
@@ -911,25 +932,22 @@ enum AutoLoop {
         AutoLoopTask(
             id: "feat_db_top_tables_helper",
             category: "feature",
-            mode: .searchReplace,
+            mode: .appendExtension,
             title: "Add `ZigveeDatabase.topTablesByRowCount(limit:)` helper for DB diagnostics",
             file: "zigvee/ZigveeDatabase.swift",
-            preserveSearch: true,
+            preserveSearch: false,
             requireXcode: false,
             skipIfContains: "func topTablesByRowCount(",
+            extensionTypeName: "ZigveeDatabase",
             prompt: """
-            In `zigvee/ZigveeDatabase.swift`, add a `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]` method right AFTER `func tableCounts() -> [String: Int]`.
+            Write a Swift `extension ZigveeDatabase { ... }` containing one instance method:
+            `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]`
 
-            Exact existing lines at the end of `func tableCounts()` (KEEP all lines intact!):
-                    return counts
-                }
+            It calls the existing instance method `tableCounts() -> [String: Int]`, sorts descending by count (ties ascending by table name),
+            and returns at most `max(1, limit)` items. Convert each dictionary entry with `.map { (table: $0.key, count: $0.value) }`,
+            because dictionary elements are labelled `key` and `value`, not `table` and `count`.
 
-                // MARK: - AutoLoop Feature Tracker & Local Token Savings
-
-            Insert right after `}` and before `// MARK: - AutoLoop Feature Tracker & Local Token Savings`:
-            `func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)]` that calls `tableCounts()`, sorts descending by count (ties broken ascending by table name), and returns `Array(sorted.prefix(max(1, limit)))`.
-
-            Output ONLY one <<<SEARCH / ===REPLACE / >>>END block.
+            Output ONLY the Swift extension inside one ```swift code block.
             """
         ),
         AutoLoopTask(
@@ -1077,7 +1095,7 @@ enum AutoLoop {
             guard s.hasPrefix("- ") else { continue }
             let rule = s.replacingOccurrences(of: #"^- \[\d{4}-\d{2}-\d{2}\]\s*"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if rule.isEmpty || rule.contains("SwiftDriver") || rule.contains("SwiftCompile normal") || rule.contains("drop or rename `REPLACE`") || rule.contains("isValidMIMEType") {
+            if rule.isEmpty || isJunkLesson(rule) {
                 continue
             }
             if !cleaned.contains(where: { $0.lowercased() == rule.lowercased() }) {
@@ -1116,7 +1134,7 @@ enum AutoLoop {
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         guard clean.count >= 16, clean.count <= 240 else { return false }
-        if clean.contains("SwiftDriver") || clean.contains("SwiftCompile normal") { return false }
+        if isJunkLesson(clean) { return false }
         let existing = loadLessons(database: database, limit: 200)
         let low = clean.lowercased()
         for prev in existing {
@@ -1165,7 +1183,10 @@ enum AutoLoop {
         }
         if let m = firstRegexMatch(#"cannot find '([^']+)' in scope"#, in: e), m.count >= 2,
            !["SEARCH", "REPLACE", "END"].contains(m[1]) {
-            return "Keep `\(m[1])` declared in scope when editing snippets; do not drop variables used later."
+            return "`\(m[1])` was not found: use only names shown in the prompt, and keep declarations that later lines need."
+        }
+        if let m = firstRegexMatch(#"value of type '([^']+)' has no member '([^']+)'"#, in: e), m.count >= 3 {
+            return "`\(m[1])` has no member `\(m[2])`; use only members shown in the prompt."
         }
         if e.contains("preserve_search") {
             return "In additive `<<<SEARCH`/`===REPLACE` tasks, keep EVERY original line from SEARCH intact inside REPLACE."
@@ -1173,9 +1194,7 @@ enum AutoLoop {
         if e.contains("Exact SEARCH block not found") {
             return "Copy the `<<<SEARCH` block verbatim (exact indentation and characters) from the prompt."
         }
-        if let m = firstRegexMatch(#"(XCTAssert[A-Za-z]+ failed:[^\n]+)"#, in: e), m.count >= 2 {
-            return "Check exact behavior for `\(taskID)` (\(String(m[1].prefix(120))))."
-        }
+        // A failed assertion in a generated test usually means the guess was wrong, so it teaches no rule.
         return nil
     }
 
@@ -1418,10 +1437,29 @@ enum AutoLoop {
         return declared.last
     }
 
+    /// Rejects obvious placeholder stubs or no-op additions generated by small local models.
+    static func placeholderOrNoOpReason(in code: String) -> String? {
+        let lower = code.lowercased()
+        let bannedMarkers = [
+            "// placeholder",
+            "// todo",
+            "for demonstration",
+            "fatalerror(\"not implemented"
+        ]
+        for marker in bannedMarkers where lower.contains(marker) {
+            return "Rejected placeholder/stub implementation (`\(marker)`). Write real working Swift code."
+        }
+        if code.range(of: #"\+=\s*\"\""#, options: .regularExpression) != nil {
+            return "Rejected no-op `+= \"\"` addition. Make a meaningful functional improvement."
+        }
+        return nil
+    }
+
     static func applyAppendExtension(
         fileURL: URL,
         typeName: String,
-        swiftCode: String
+        swiftCode: String,
+        projectFunctions: [String: [String]] = [:]
     ) -> (ok: Bool, info: String) {
         guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
             return (false, "Target file not found: \(fileURL.path)")
@@ -1434,13 +1472,19 @@ enum AutoLoop {
         guard !cleaned.isEmpty else {
             return (false, "Empty Swift extension candidate")
         }
+        if let reason = placeholderOrNoOpReason(in: cleaned) {
+            return (false, reason)
+        }
         guard let fnMatch = firstRegexMatch(#"\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\("#, in: cleaned),
               fnMatch.count >= 2 else {
             return (false, "No Swift `func` declaration found in extension candidate")
         }
         let fnName = fnMatch[1]
         if content.contains("func \(fnName)(") || content.contains("func \(fnName)<") {
-            return (false, "Method `\(fnName)` already exists in \(fileURL.lastPathComponent)")
+            return (false, "Method `\(fnName)` already exists in \(fileURL.lastPathComponent). Write a helper that does something different, under a new name")
+        }
+        if let other = projectFunctions[fnName]?.first {
+            return (false, "A function named `\(fnName)` already exists in \(other). Write a helper that does something different, under a new name")
         }
         let block: String
         let firstNonComment = cleanedLines.first(where: {
@@ -1490,11 +1534,14 @@ enum AutoLoop {
             )) || line.contains("unable to protect path to swift-backtrace") || line.contains("unable to protect environment for swift-backtrace")
             if !isDriverNoise {
                 let lower = line.lowercased()
-                let isConcreteError = line.contains(": error:") ||
+                // Warnings, and the source lines quoted under them ("487 |  XCTAssertEqual(…"), are not failures.
+                let isQuotedSource = line.range(of: #"^\s*\d*\s*\|"#, options: .regularExpression) != nil
+                let isConcreteError = !isQuotedSource && !line.contains(": warning:") && (
+                    line.contains(": error:") ||
                     lower.contains("xctassert") ||
                     lower.contains("xctfail") ||
                     lower.contains("fatal error:") ||
-                    (lower.contains("test case '") && lower.contains("failed"))
+                    (lower.contains("test case '") && lower.contains("failed")))
                 if isConcreteError {
                     picked.append(line)
                     // Include up to 2 short source/caret context lines directly underneath Swift compiler errors
@@ -1547,6 +1594,10 @@ enum AutoLoop {
             if line.trimmingCharacters(in: .whitespaces).isEmpty { return "" }
             return "    " + String(line.dropFirst(min(minIndent, line.count)))
         }.joined(separator: "\n")
+
+        guard hasBalancedBraces(indented) else {
+            return (false, "Unbalanced `{` / `}` in `\(fnName)`: close every loop, `do` and `if` block")
+        }
 
         let updated = content.replacingOccurrences(of: insertMarker, with: "\(indented)\n\n\(insertMarker)")
         do {
@@ -1671,6 +1722,11 @@ enum AutoLoop {
         #endif
     }
 
+    /// Whether a reply reached its closing code fence or `>>>END` marker.
+    static func isCompleteReply(_ reply: String) -> Bool {
+        reply.contains(">>>END") || reply.components(separatedBy: "```").count >= 3
+    }
+
     private static func generateRemoteMCPSwift(
         baseURL: URL,
         modelName: String,
@@ -1704,7 +1760,7 @@ enum AutoLoop {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         var curlArgs = [
-            "curl", "-sS", "-N", "--max-time", "900",
+            "curl", "-sS", "-N", "--max-time", String(remoteReplyTimeoutSeconds),
             "-X", "POST",
             "-H", "Content-Type: application/json"
         ]
@@ -1792,6 +1848,12 @@ enum AutoLoop {
             throw NSError(domain: "AutoLoop", code: 502, userInfo: [NSLocalizedDescriptionKey: "Empty MCP stream (exit \(proc.terminationStatus)): \(errText.prefix(300))"])
         }
 
+        // curl exit 28 = time limit reached. A cut-off reply is not a formatting mistake, so report it as what it is.
+        if proc.terminationStatus == 28, !isCompleteReply(fullContent) {
+            throw NSError(domain: "AutoLoop", code: 28, userInfo: [NSLocalizedDescriptionKey:
+                "Model reply cut off after \(remoteReplyTimeoutSeconds)s (\(fullContent.count) characters received)"])
+        }
+
         if promptTok == 0 { promptTok = max(1, prompt.count / 4) }
         if compTok == 0 { compTok = max(1, fullContent.count / 4) }
         try? database.insertTokenUsage(
@@ -1817,110 +1879,127 @@ enum AutoLoop {
         "zigvee/Tools.swift"
     ]
 
-    private static func discoverCompilerWarningTask(
-        repoRoot: URL,
-        retiredIDs: Set<String>
-    ) -> AutoLoopTask? {
-        let build = runProcess("swift", args: ["build", "--build-tests"], cwd: repoRoot)
-        let lines = stripANSI(build.output).components(separatedBy: .newlines)
-        for line in lines {
-            guard line.contains(": warning:"),
-                  let m = firstRegexMatch(#"(/[^\s:]+\.swift):(\d+):\d+:\s*warning:\s*(.+)$"#, in: line),
-                  m.count >= 4 else { continue }
-            let absPath = m[1]
-            guard let lineNum = Int(m[2]) else { continue }
-            let warningMsg = m[3].trimmingCharacters(in: .whitespacesAndNewlines)
-            let prefix = repoRoot.path.hasSuffix("/") ? repoRoot.path : repoRoot.path + "/"
-            guard absPath.hasPrefix(prefix) else { continue }
-            let relPath = String(absPath.dropFirst(prefix.count))
-            guard relPath.hasPrefix("zigvee/") else { continue }
-            let slug = relPath.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
-            let tid = "autofix_\(slug)_L\(lineNum)"
-            if retiredIDs.contains(tid) { continue }
-            guard let content = try? String(contentsOfFile: absPath, encoding: .utf8) else { continue }
-            let fileLines = content.components(separatedBy: .newlines)
-            let startIdx = max(0, lineNum - 8)
-            let endIdx = min(fileLines.count - 1, lineNum + 8)
-            guard startIdx <= endIdx else { continue }
-            let snippet = fileLines[startIdx...endIdx].joined(separator: "\n")
-            return AutoLoopTask(
-                id: tid,
-                category: "polish",
-                mode: .searchReplace,
-                title: "Fix compiler warning in \(relPath):\(lineNum) (\(String(warningMsg.prefix(70))))",
-                file: relPath,
-                preserveSearch: false,
-                requireXcode: false,
-                skipIfContains: nil,
-                prompt: """
-                Fix this real Swift compiler warning in `\(relPath)` at line \(lineNum) before it becomes a bug or Swift 6 error:
-                Warning: `\(warningMsg)`
+    /// Lists the non-private members of every type in a source file, one per line, with full multi-line signatures.
+    /// `maxCharacters` keeps prompts inside the model's 4096-token context.
+    /// Relies on this repository's 4-space indentation to tell members from local variables.
+    static func memberSignatures(in source: String, limit: Int = 90, maxCharacters: Int = 5000) -> [String] {
+        let lines = source.components(separatedBy: .newlines)
+        let typePattern = #"^(?:(?:public|internal|final|private|fileprivate|indirect)\s+)*(?:enum|struct|class|actor|extension)\s+[A-Z]"#
+        let memberPattern = #"^(?:(?:public|internal|private\(set\)|static|class|mutating|nonisolated|override|convenience|@\w+)\s+)*(?:func\s|init[?(<]|var\s|let\s)"#
+        var stack: [(indent: Int, name: String, isEnum: Bool, hidden: Bool)] = []
+        var announced = ""
+        var out: [String] = []
+        var used = 0
+        var i = 0
+        while i < lines.count && out.count < limit && used < maxCharacters {
+            let line = lines[i]
+            i += 1
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { continue }
+            let indent = line.prefix(while: { $0 == " " }).count
+            while let top = stack.last, indent <= top.indent { stack.removeLast() }
+            let atMemberLevel = stack.last.map { indent == $0.indent + 4 } ?? (indent == 0)
+            guard atMemberLevel else { continue }
 
-                Exact verbatim context from `\(relPath)`:
-                \(snippet)
+            if text.range(of: typePattern, options: .regularExpression) != nil {
+                let name = text.components(separatedBy: "{")[0].trimmingCharacters(in: .whitespaces)
+                let hidden = text.contains("private ") || (stack.last?.hidden ?? false)
+                if !text.hasSuffix("}") { stack.append((indent, name, name.contains("enum "), hidden)) }
+                continue
+            }
+            guard let owner = stack.last, !owner.hidden, !text.contains("private ") || text.contains("private(set)") else { continue }
+            let isCase = owner.isEnum && text.hasPrefix("case ")
+            guard isCase || text.range(of: memberPattern, options: .regularExpression) != nil else { continue }
 
-                Make the smallest, safest Swift fix that eliminates this warning without changing public behavior.
-                Output ONLY one <<<SEARCH / ===REPLACE / >>>END block with verbatim lines from `\(relPath)`.
-                """
-            )
+            var signature = text
+            func openParens() -> Int { signature.filter { $0 == "(" }.count - signature.filter { $0 == ")" }.count }
+            let isCallable = text.contains("func ") || text.hasPrefix("init")
+            while isCallable, openParens() > 0, i < lines.count {
+                signature += (signature.hasSuffix("(") ? "" : " ") + lines[i].trimmingCharacters(in: .whitespaces)
+                i += 1
+            }
+            if let body = signature.range(of: isCallable ? " {" : " = ", options: isCallable ? .backwards : []) {
+                signature = String(signature[..<body.lowerBound])
+            } else if !isCallable, let body = signature.range(of: " {") {
+                signature = String(signature[..<body.lowerBound])
+            }
+            if announced != owner.name {
+                announced = owner.name
+                out.append("// Inside \(owner.name)")
+            }
+            out.append("  " + signature)
+            used += signature.count + 3
         }
-        return nil
+        return out
     }
 
-    private static func discoverAutonomousFeatureTask(
-        repoRoot: URL,
-        cycle: Int,
-        database: ZigveeDatabase,
-        retiredIDs: Set<String>
-    ) -> AutoLoopTask? {
-        let count = autonomousTargetFiles.count
-        for offset in 0..<count {
-            let relPath = autonomousTargetFiles[(cycle + offset) % count]
-            let fullURL = repoRoot.appendingPathComponent(relPath)
-            guard let text = try? String(contentsOf: fullURL, encoding: .utf8),
-                  let typeName = primaryTypeName(in: text, filename: relPath) else { continue }
-            let allLines = text.components(separatedBy: .newlines)
-            guard allLines.count >= 20 else { continue }
-            let existingFuncs = allLines.filter { $0.contains("func ") }
-                .prefix(45)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .joined(separator: "\n")
-            let slug = relPath.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
-            let tid = "autofeat_\(slug)_c\(cycle)"
-            if retiredIDs.contains(tid) { continue }
-            let proposals = database.listAutoLoopFeatures(limit: 20)
-                .filter { ($0["status"] as? String) == "proposed" }
-                .prefix(5)
-                .compactMap { $0["title"] as? String }
-                .joined(separator: ", ")
-            return AutoLoopTask(
-                id: tid,
-                category: "feature",
-                mode: .appendExtension,
-                title: "Autonomous feature improvement in \(relPath) (cycle \(cycle))",
-                file: relPath,
-                preserveSearch: false,
-                requireXcode: false,
-                skipIfContains: nil,
-                extensionTypeName: typeName,
-                prompt: """
-                You are autonomously improving Zigvee's cross-platform Swift core (`\(relPath)`).
-                Add ONE genuinely useful, practical, self-contained `static func` helper method to `\(typeName)` inside a Swift `extension \(typeName)` block (for example: formatting, validation, diagnostics, stats, sanitization, or summary helper — NOT duplicating any existing method below).
-                \(proposals.isEmpty ? "" : "Recent feature themes for inspiration: \(proposals)")
+    /// Every function name in a source file, private ones included, so new helpers never collide.
+    static func functionNames(in source: String) -> [String] {
+        guard let re = try? NSRegularExpression(pattern: #"\bfunc\s+([A-Za-z_]\w*)"#) else { return [] }
+        let ns = source as NSString
+        return Set(re.matches(in: source, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: 1)) }).sorted()
+    }
 
-                Existing methods already in `\(relPath)` (DO NOT duplicate any name):
-                \(existingFuncs)
-
-                IMPORTANT:
-                - Write a `static func` inside `extension \(typeName) { ... }` (100% self-contained using only Foundation/Swift stdlib types — do NOT call any undefined helper functions or access private properties!).
-                - Must compile cleanly on macOS, Linux ARM64/x86_64, and Windows (avoid macOS-only APIs like `DateComponentsFormatter` or `AppKit`).
-                - Keep all `{` and `}` braces balanced.
-
-                Output ONLY the single Swift extension inside one ```swift code block. No `import` lines, no explanation.
-                """
-            )
+    /// Picks a run of complete, non-private functions from a source file, with their bodies, for a test prompt.
+    /// `rotation` moves the starting point so later cycles cover different functions.
+    static func functionExcerpts(in source: String, rotation: Int, maxCharacters: Int = 3400) -> String {
+        let lines = source.components(separatedBy: .newlines)
+        let funcPattern = #"^    (?:(?:static|mutating|@\w+)\s+)*(?:func\s+\w|init[?(])"#
+        let typePattern = #"^(?:(?:public|internal|final|private|fileprivate|indirect)\s+)*(?:enum|struct|class|actor|extension)\s+[A-Z]"#
+        var owner = ""
+        var found: [(owner: String, text: String)] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if line.range(of: typePattern, options: .regularExpression) != nil {
+                owner = line.contains("private ") ? "" : line.components(separatedBy: "{")[0].trimmingCharacters(in: .whitespaces)
+            }
+            guard !owner.isEmpty, line.range(of: funcPattern, options: .regularExpression) != nil else {
+                i += 1
+                continue
+            }
+            // This repository indents members by 4 spaces, so the body ends at the next `    }`.
+            var end = i
+            if !line.hasSuffix("}") {
+                end = i + 1
+                while end < lines.count && lines[end] != "    }" && lines[end] != "}" { end += 1 }
+            }
+            if end < lines.count && lines[end] != "}" {
+                let text = lines[i...end].joined(separator: "\n")
+                if text.count <= maxCharacters / 2 { found.append((owner, text)) }
+            }
+            i = end + 1
         }
-        return nil
+        guard !found.isEmpty else { return "" }
+        // A stride of 5 spreads consecutive visits across the file.
+        let start = (max(0, rotation) * 5) % found.count
+        var out: [String] = []
+        var used = 0
+        var lastOwner = ""
+        for k in 0..<found.count {
+            let item = found[(start + k) % found.count]
+            let cost = item.text.count + (item.owner == lastOwner ? 1 : item.owner.count + 12)
+            if used + cost > maxCharacters { break }
+            if item.owner != lastOwner {
+                out.append("// Inside \(item.owner)")
+                lastOwner = item.owner
+            }
+            out.append(item.text)
+            used += cost
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// Function name → files that define it, across the whole app, so helpers are not duplicated between types.
+    static func projectFunctionIndex(repoRoot: URL) -> [String: [String]] {
+        let folder = repoRoot.appendingPathComponent("zigvee")
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".swift") }.sorted()
+        var index: [String: [String]] = [:]
+        for file in files {
+            guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8) else { continue }
+            for name in functionNames(in: text) { index[name, default: []].append(file) }
+        }
+        return index
     }
 
     private static func discoverAutonomousTestTask(
@@ -1935,24 +2014,10 @@ enum AutoLoop {
             let relPath = autonomousTargetFiles[(cycle + offset + 3) % count]
             let fullURL = repoRoot.appendingPathComponent(relPath)
             guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
-            var scopedSigs: [String] = []
-            var currentType = ""
-            var inEnum = false
-            for line in text.components(separatedBy: .newlines) {
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if (t.hasPrefix("enum ") || t.hasPrefix("struct ") || t.hasPrefix("final class ") || t.hasPrefix("class ")) && !t.hasPrefix("private ") {
-                    currentType = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
-                    inEnum = currentType.hasPrefix("enum ")
-                    scopedSigs.append("// Inside \(currentType)")
-                } else if inEnum && t.hasPrefix("case ") && !t.contains(":") && !t.contains("private ") {
-                    scopedSigs.append("  \(t)")
-                } else if (t.hasPrefix("init(") || t.hasPrefix("static func ") || t.hasPrefix("func ") || t.hasPrefix("var ") || t.hasPrefix("let ")) && !t.contains("private ") && !t.hasPrefix("let _") {
-                    let sig = t.components(separatedBy: "{").first?.trimmingCharacters(in: .whitespaces) ?? t
-                    scopedSigs.append("  \(sig)")
-                }
-                if scopedSigs.count >= 64 { break }
-            }
-            guard !scopedSigs.isEmpty else { continue }
+            // Bodies matter more than a long signature list: a test can only assert what the code really does.
+            let excerpts = functionExcerpts(in: text, rotation: cycle)
+            let scopedSigs = memberSignatures(in: text, limit: 40, maxCharacters: 1800)
+            guard !scopedSigs.isEmpty, !excerpts.isEmpty else { continue }
             let extraHint = relPath.hasSuffix("CLIOptions.swift")
                 ? "\nValid CLI flags in CLIOptions.parse (ALWAYS pass \"zigvee\" as argv[0], NEVER invent flags):\n--model, --models-dir, --ctx-size, --temp, --max-tokens, --no-tools, --yes, --no-think, --list-models, --serve-mcp, --mcp-port, --serve-web, --web-port, --inspect-model, --optimize-model, --quantize, --prune, --benchmark-model, --benchmark-history, --rag-index, --rag-search, --db-stats, --json, --autoloop, --overnight, --forever, --hours, --max-iterations, --autoloop-branch, --autoloop-report\n"
                 : ""
@@ -1970,15 +2035,23 @@ enum AutoLoop {
                 requireXcode: false,
                 skipIfContains: "func \(fnName)(",
                 prompt: """
-                Write ONE brand-new Swift XCTest method named `func \(fnName)() throws` for `LocalAILoopTests` that tests real edge cases (empty inputs, invalid inputs, boundary values, Unicode, or error handling) of APIs in `\(relPath)` so bugs are caught before they happen.
+                Write ONE brand-new Swift XCTest method named `func \(fnName)() throws` for `LocalAILoopTests` that tests real edge cases (empty inputs, invalid inputs, boundary values, Unicode, or error handling) of the functions below from `\(relPath)` so bugs are caught before they happen.
 
-                Available types & methods in `\(relPath)` (call static methods on the exact enclosing type shown!):
+                Source code to test (test one or two of these functions):
+                ```swift
+                \(excerpts)
+                ```
+
+                Other available types & methods in `\(relPath)` (call static methods on the exact enclosing type shown!):
                 \(scopedSigs.joined(separator: "\n"))
                 \(extraHint)
                 Rules:
-                - Use ONLY verified types, parameter labels, and CLI flags from the list above.
-                - If you need temporary files or SQLite DBs, ALWAYS use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` + `createDirectory` + `defer { try? FileManager.default.removeItem(at: tmp) }`.
+                - Use ONLY public/internal types, parameter labels, and CLI flags shown above. Never access `private` or `fileprivate` properties seen inside function bodies.
+                - Work out every expected value by reading the source code above. Never guess what a function returns.
+                - Never pass `Any`, `[String: Any]`, or tuples directly to `XCTAssertEqual`; cast values first (e.g. `as? String`) or compare individual fields separately.
+                - If you need temporary files or SQLite DBs, ALWAYS use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` + `createDirectory` + `defer { try? FileManager.default.removeItem(at: tmp) }`, and compare file URLs with `.resolvingSymlinksInPath()`.
                 - Test must be 100% deterministic and pass twice in a row.
+                - Keep it under 40 lines, and unwrap optionals with `try XCTUnwrap(...)` before comparing them.
 
                 Output ONLY the single Swift function inside one ```swift code block. No imports, no class wrapper.
                 """
@@ -2041,12 +2114,19 @@ enum AutoLoop {
         return "zigvee/Zigvee.swift"
     }
 
+    static func resolvedRequestFile(_ row: [String: Any], repoRoot: URL) -> String {
+        resolveRequestedTargetFile(
+            requested: (row["targetFile"] as? String) ?? "", title: (row["title"] as? String) ?? "",
+            description: (row["description"] as? String) ?? "", repoRoot: repoRoot
+        )
+    }
+
     static func discoverUserRequestedFeatureTasks(
         repoRoot: URL,
         database: ZigveeDatabase,
         retiredIDs: Set<String>
     ) -> [AutoLoopTask] {
-        let requested = database.listAutoLoopFeatures(limit: 25, status: "requested")
+        let requested = database.listAutoLoopFeatures(limit: 100, status: "requested")
         var out: [AutoLoopTask] = []
         for row in requested {
             guard let id = row["id"] as? String, !id.isEmpty, !retiredIDs.contains(id),
@@ -2054,20 +2134,16 @@ enum AutoLoop {
             let category = ((row["category"] as? String) ?? "feature").lowercased()
             let desc = (row["description"] as? String) ?? ""
             let rationale = (row["rationale"] as? String) ?? ""
+            // A request that has been split runs through its steps, the first unfinished one only: each step builds on the last.
+            if isStepID(id), requested.contains(where: {
+                guard let other = $0["id"] as? String else { return false }
+                return isStepID(other) && other < id && parentID(ofStep: other) == parentID(ofStep: id)
+            }) { continue }
             let rawTarget = (row["targetFile"] as? String) ?? ""
             let isTest = (category == "test")
             let relPath = isTest
                 ? "Tests/ZigveeLinuxTests/LocalAILoopTests.swift"
                 : resolveRequestedTargetFile(requested: rawTarget, title: title, description: desc, repoRoot: repoRoot)
-            let fullURL = repoRoot.appendingPathComponent(relPath)
-            guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
-            let allLines = text.components(separatedBy: .newlines)
-            let tailLines = allLines.suffix(36).joined(separator: "\n")
-            let existingFuncs = allLines.filter { $0.contains("func ") }
-                .prefix(40)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .joined(separator: "\n")
-
             if isTest {
                 let slug = id.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
                 let fnName = "testLocalAI_Req_\(slug.prefix(36))"
@@ -2093,39 +2169,15 @@ enum AutoLoop {
                     """
                 ))
             } else {
-                out.append(AutoLoopTask(
-                    id: id,
-                    category: category,
-                    mode: .searchReplace,
-                    title: title,
-                    file: relPath,
-                    preserveSearch: true,
-                    requireXcode: false,
-                    skipIfContains: nil,
-                    prompt: """
-                    You are implementing a high-priority USER-REQUESTED feature in `\(relPath)`.
-                    Feature Title: \(title)
-                    Specification: \(desc.isEmpty ? title : desc)
-                    \(rationale.isEmpty ? "" : "Goal / Rationale: \(rationale)")
-
-                    Existing methods already in `\(relPath)` (DO NOT duplicate):
-                    \(existingFuncs)
-
-                    Exact verbatim last 36 lines of `\(relPath)` (you MUST keep ALL existing lines intact and insert your clean Swift implementation before the final closing `}`):
-                    \(tailLines)
-
-                    IMPORTANT:
-                    - Write clean, 100% self-contained Swift 5/6 cross-platform code (macOS + Linux + Windows).
-                    - Do NOT call undefined functions or wrap your answer in markdown code fences.
-
-                    Output ONLY this exact format:
-                    <<<SEARCH
-                    <exact verbatim lines copied from the last 36 lines above>
-                    ===REPLACE
-                    <those exact same lines with your new Swift implementation inserted cleanly>
-                    >>>END
-                    """
-                ))
+                let source = (try? String(contentsOf: repoRoot.appendingPathComponent(relPath), encoding: .utf8)) ?? ""
+                let step = isStepID(id)
+                    ? PlanStep(stored: desc)
+                    : fallbackPlan(title: title, description: desc, changeable: Set(changeableFunctions(in: source).keys))[0]
+                guard let task = stepTask(id: id, title: title, category: category, file: relPath, step: step, repoRoot: repoRoot) else {
+                    finishStep(id: id, committed: false, detail: "Could not find the code to change in \(relPath)", database: database)
+                    continue
+                }
+                out.append(task)
             }
         }
         return out
@@ -2463,8 +2515,8 @@ enum AutoLoop {
         }
 
         // Baseline regression check
-        TerminalIO.writeOut("\n[\(timestamp())] Running baseline regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
-        let baseTest = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+        TerminalIO.writeOut("\n[\(timestamp())] Running baseline regression tests (all \(testGroups.count) groups)…\n")
+        let baseTest = runProcess("swift", args: ["test", "--filter", testGroups.joined(separator: "|")], cwd: repoRoot, timeoutSeconds: 900)
         guard baseTest.exitCode == 0 else {
             TerminalIO.writeErr("Baseline tests failed:\n\(baseTest.output.suffix(1200))\n")
             terminate(1)
@@ -2496,47 +2548,31 @@ enum AutoLoop {
             return (true, "clean")
         }
 
+        /// Lets the model study real code and think of one improvement. It waits as "proposed" until the user approves it.
         func runBrainstormRound(_ roundNum: Int) async {
-            TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Autonomous Feature Brainstorm Round #\(roundNum) -> zigvee.db ===\n"))
-            let existing = db.listAutoLoopFeatures(limit: 30)
-            let existingList = existing.map { "- [\(( $0["status"] as? String ) ?? "")] \(( $0["title"] as? String ) ?? "")" }.joined(separator: "\n")
-            let prompt = """
-            You are advising Brandon on new practical features for Zigvee (a 100% Swift cross-platform AI app for macOS, Windows, Linux ARM64/x86_64, CLI, MCP Server, Picture/Video/Music Studios, unified SQLite `zigvee.db`, Model Optimizer, and FTS5 Local RAG).
-
-            Already tracked/built features (DO NOT repeat these):
-            \(existingList.isEmpty ? "(none yet)" : existingList)
-
-            Propose 3 concrete, practical NEW features or developer polish improvements for Zigvee in Swift.
-            Format EACH feature on its own line using EXACT pipe-separated fields:
-            IDEA | <short title> | <feature|polish|test|docs> | <primary target file like zigvee/Zigvee.swift> | <1-sentence concrete spec> | <1-sentence user benefit>
-
-            Output ONLY the 3 lines starting with `IDEA |`.
-            """
-            guard let raw = try? await generateSwift(prompt: prompt, maxTokens: 700, logHandle: logHandle) else {
+            TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Thinking of an improvement (#\(roundNum)) ===\n"))
+            // A second file gets a chance if the first reply is unusable.
+            for offset in 0..<2 {
+                let file = ideaFiles[(roundNum * 2 + offset) % ideaFiles.count]
+                guard let source = try? String(contentsOf: repoRoot.appendingPathComponent(file), encoding: .utf8) else { continue }
+                let past = db.listAutoLoopFeatures(limit: 1000)
+                let used = Set(past.compactMap { row -> String? in
+                    (row["targetFile"] as? String) == file ? PlanStep(stored: (row["description"] as? String) ?? "").function : nil
+                })
+                let choices = ideaFunctions(in: source, used: used, rotation: roundNum)
+                guard !choices.isEmpty else { continue }
+                let titles = past.compactMap { $0["title"] as? String }.filter { $0.hasPrefix("Idea: ") && !$0.contains(" — step ") }
+                publishLiveState(running: true, mode: "Brainstorm", taskTitle: "Thinking of an improvement", targetFile: file, attempt: 1, stage: "Studying \(choices.count) function(s)")
+                guard let raw = try? await generateSwift(prompt: ideaPrompt(file: file, functions: choices, tried: titles), maxTokens: 300, temperature: 0.6, logHandle: logHandle) else { return }
+                guard let idea = parseIdea(raw, functions: Set(choices.map(\.name)), tried: titles) else {
+                    TerminalIO.writeOut("[\(timestamp())] No usable idea for \(file)\n")
+                    continue
+                }
+                let slug = idea.title.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression)
+                let id = "idea_\(slug.prefix(40))"
+                do { try proposeIdea(idea, id: id, file: file, database: db) } catch { return }
+                TerminalIO.writeOut("[\(timestamp())] 💡 Waiting for approval: \(idea.title) [\(file), \(idea.function)]\n")
                 return
-            }
-            for line in stripANSI(raw).components(separatedBy: .newlines) {
-                let s = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard s.uppercased().hasPrefix("IDEA |") else { continue }
-                let parts = s.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
-                guard parts.count >= 5 else { continue }
-                let title = parts[1]
-                let cat = ["feature", "polish", "test", "docs"].contains(parts[2].lowercased()) ? parts[2].lowercased() : "feature"
-                let target = parts[3]
-                let desc = parts[4]
-                let rationale = parts.count > 5 ? parts[5] : ""
-                let slug = title.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-                guard !slug.isEmpty else { continue }
-                try? db.upsertAutoLoopFeature(
-                    id: "idea_\(slug.prefix(40))",
-                    title: title,
-                    category: cat,
-                    status: "proposed",
-                    targetFile: target,
-                    description: desc,
-                    rationale: rationale
-                )
-                TerminalIO.writeOut("[\(timestamp())] 💡 Saved idea to zigvee.db (`autoloop_features`): \(title) [\(target)]\n")
             }
         }
 
@@ -2620,6 +2656,23 @@ enum AutoLoop {
             }
         }
 
+        // JEPA remembers which kinds of tasks succeeded, across runs.
+        let runtime = ZigveeRuntime.shared(database: db, storageDir: options.hotStorageDir)
+        func recordTaskOutcome(_ task: AutoLoopTask, committed: Bool, detail: String) {
+            runtime.recordEpisode(state: task.title, action: "autoloop \(task.category) \(task.file)",
+                                  outcome: "\(committed ? "committed" : "reverted"): \(detail)", reward: committed ? 1 : -1, tags: ["autoloop"])
+        }
+
+        // Steps left half-done by a restart go back in the queue.
+        for row in db.listAutoLoopFeatures(limit: 100, status: "in_progress") {
+            if let id = row["id"] as? String, isStepID(id) || steps(ofRequest: id, database: db).isEmpty {
+                try? db.updateAutoLoopFeatureStatus(id: id, status: "requested")
+            }
+        }
+        var knownWarnings: [BuildWarning] = []
+        var scannedCommit = ""
+        var outcomesSinceLearning = 0
+
         while iteration < maxIterations && Date() < deadline {
             cycle += 1
             await waitWhilePaused(mode: "cycle", taskTitle: "Cycle \(cycle)", targetFile: "", taskID: nil, startedAt: isoFmt.string(from: Date()))
@@ -2642,26 +2695,78 @@ enum AutoLoop {
                 }
             }
 
-            // Build this cycle's smart queue: User-Requested DB features FIRST -> Curated -> Warning Fixer -> Autonomous Feature -> Autonomous Test
+            // Requests come first and get every cycle until they are done. Otherwise: curated work, real warnings, then tests.
+            for row in db.listAutoLoopFeatures(limit: 100, status: "requested") {
+                guard let id = row["id"] as? String, !isStepID(id), (row["category"] as? String) != "test" else { continue }
+                if resumeRequest(id, database: db) { continue }
+                let title = (row["title"] as? String) ?? id
+                let desc = (row["description"] as? String) ?? ""
+                let file = resolvedRequestFile(row, repoRoot: repoRoot)
+                let source = (try? String(contentsOf: repoRoot.appendingPathComponent(file), encoding: .utf8)) ?? ""
+                let changeable = Set(changeableFunctions(in: source).keys)
+                // An approved idea already names its function, so it needs no plan.
+                let ready = PlanStep(stored: desc)
+                if let name = ready.function, changeable.contains(name) {
+                    try? storePlan([ready], requestID: id, title: title, category: (row["category"] as? String) ?? "feature", file: file, database: db)
+                    continue
+                }
+                publishLiveState(running: true, mode: "Planning", taskTitle: title, targetFile: file, attempt: 1, stage: "Splitting the request into small steps")
+                let reply = try? await generateSwift(
+                    prompt: planPrompt(title: title, description: desc, file: file, source: source), maxTokens: 400, logHandle: logHandle
+                )
+                let plan = parsePlan(reply ?? "", changeable: changeable) ?? fallbackPlan(title: title, description: desc, changeable: changeable)
+                try? storePlan(plan, requestID: id, title: title, category: (row["category"] as? String) ?? "feature", file: file, database: db)
+                TerminalIO.writeOut("[\(timestamp())] Request \"\(title)\" -> \(plan.count) step(s): \(plan.map(\.stored).joined(separator: " | "))\n")
+            }
+
             var cycleQueue: [(mode: String, task: AutoLoopTask)] = []
-            for reqTask in discoverUserRequestedFeatureTasks(repoRoot: repoRoot, database: db, retiredIDs: retiredIDs) {
+            // A request's own status decides whether it runs, so `retiredIDs` must not hide a retried one.
+            for reqTask in discoverUserRequestedFeatureTasks(repoRoot: repoRoot, database: db, retiredIDs: []) {
                 cycleQueue.append(("User Feature Request", reqTask))
             }
-            for t in curatedTasks {
-                #if !os(macOS)
-                if t.requireXcode { continue }
-                #endif
-                if completedIDs.contains(t.id) || retiredIDs.contains(t.id) || isAlreadyDone(t) { continue }
-                cycleQueue.append(("Curated", t))
-            }
-            if let warnTask = discoverCompilerWarningTask(repoRoot: repoRoot, retiredIDs: retiredIDs) {
-                cycleQueue.append(("Bug & Warning Fixer", warnTask))
-            }
-            if let featTask = discoverAutonomousFeatureTask(repoRoot: repoRoot, cycle: cycle, database: db, retiredIDs: retiredIDs) {
-                cycleQueue.append(("Autonomous Feature", featTask))
-            }
-            if let testTask = discoverAutonomousTestTask(repoRoot: repoRoot, cycle: cycle, retiredIDs: retiredIDs) {
-                cycleQueue.append(("Autonomous Regression Test", testTask))
+            let hasRequests = !cycleQueue.isEmpty
+            if !hasRequests {
+                for t in curatedTasks {
+                    #if !os(macOS)
+                    if t.requireXcode { continue }
+                    #endif
+                    if completedIDs.contains(t.id) || retiredIDs.contains(t.id) || isAlreadyDone(t) { continue }
+                    cycleQueue.append(("Curated", t))
+                }
+                // Curated tasks similar to past successes go first; requests stay ahead of them, ties keep their order.
+                if runtime.jepaEnabled, let firstCurated = cycleQueue.firstIndex(where: { $0.mode == "Curated" }) {
+                    // Plain typed steps: chained closures here were too slow to type-check on the Linux CI server.
+                    let curated = Array(cycleQueue[firstCurated...])
+                    let scores: [Double] = curated.map { entry in
+                        Double(runtime.jepa.expectedReward(state: entry.task.title, tag: "autoloop") ?? 0)
+                    }
+                    let order: [Int] = curated.indices.sorted { (a: Int, b: Int) -> Bool in
+                        if scores[a] != scores[b] { return scores[a] > scores[b] }
+                        return a < b
+                    }
+                    cycleQueue.replaceSubrange(firstCurated..., with: order.map { (i: Int) in curated[i] })
+                }
+                // Rescan only after the code changed: a scan is a full build.
+                let head = runProcess("git", args: ["rev-parse", "HEAD"], cwd: repoRoot).output
+                if head != scannedCommit {
+                    publishLiveState(running: true, mode: "Bug & Warning Fixer", taskTitle: "Looking for compiler warnings", targetFile: "", attempt: 1, stage: "Building from scratch")
+                    if let found = scanCompilerWarnings(repoRoot: repoRoot) {
+                        knownWarnings = found
+                        scannedCommit = head
+                        TerminalIO.writeOut("[\(timestamp())] Compiler warnings in the app: \(found.count)\n")
+                    }
+                }
+                let fixes = warningTasks(knownWarnings, repoRoot: repoRoot, retiredIDs: retiredIDs)
+                // JEPA picks the fix most like past successes.
+                var best: (task: AutoLoopTask, score: Double)?
+                for fix in fixes {
+                    let score = runtime.jepaEnabled ? Double(runtime.jepa.expectedReward(state: fix.title, tag: "autoloop") ?? 0) : 0
+                    if best == nil || score > best!.score { best = (fix, score) }
+                }
+                if let best { cycleQueue.insert(("Bug & Warning Fixer", best.task), at: 0) }
+                if let testTask = discoverAutonomousTestTask(repoRoot: repoRoot, cycle: cycle, retiredIDs: retiredIDs) {
+                    cycleQueue.append(("Autonomous Regression Test", testTask))
+                }
             }
 
             if cycleQueue.isEmpty {
@@ -2674,7 +2779,14 @@ enum AutoLoop {
 
             for (modeLabel, task) in cycleQueue {
                 if iteration >= maxIterations || Date() >= deadline { break }
-                if isAlreadyDone(task) || retiredIDs.contains(task.id) { continue }
+                if modeLabel == "User Feature Request" {
+                    if isAlreadyDone(task) {
+                        finishStep(id: task.id, committed: true, detail: "Already in \(task.file)", database: db)
+                        continue
+                    }
+                } else if isAlreadyDone(task) || retiredIDs.contains(task.id) {
+                    continue
+                }
 
                 let iterStarted = isoFmt.string(from: Date())
                 await waitWhilePaused(mode: modeLabel, taskTitle: task.title, targetFile: task.file, taskID: nil, startedAt: iterStarted)
@@ -2714,6 +2826,7 @@ enum AutoLoop {
                 var detailMsg = ""
                 var lastCandidate = ""
                 var lastErrorForLesson = ""
+                var lookedUpFact: String?
 
                 for attempt in 1...attemptsPerTask {
                     await waitWhilePaused(mode: modeLabel, taskTitle: task.title, targetFile: task.file, taskID: iterTaskID, startedAt: iterStarted)
@@ -2786,7 +2899,20 @@ enum AutoLoop {
                         lastCandidate = code
                         let targetURL = repoRoot.appendingPathComponent(task.file)
                         let typeName = task.extensionTypeName ?? primaryTypeName(in: (try? String(contentsOf: targetURL, encoding: .utf8)) ?? "", filename: task.file) ?? "Zigvee"
-                        applyResult = applyAppendExtension(fileURL: targetURL, typeName: typeName, swiftCode: code)
+                        applyResult = applyAppendExtension(
+                            fileURL: targetURL, typeName: typeName, swiftCode: code,
+                            projectFunctions: projectFunctionIndex(repoRoot: repoRoot)
+                        )
+                    } else if task.mode == .replaceSnippet {
+                        if let code = extractSwiftBlock(rawOut) {
+                            lastCandidate = code
+                            applyResult = applyReplaceSnippet(
+                                fileURL: repoRoot.appendingPathComponent(task.file), original: task.original ?? "", replacement: code
+                            )
+                        } else {
+                            lastCandidate = String(rawOut.prefix(1200))
+                            applyResult = (false, "No complete ```swift code block in the reply")
+                        }
                     } else {
                         guard let sr = extractSearchReplace(rawOut) else {
                             detailMsg = "Could not extract <<<SEARCH/===REPLACE/>>>END block"
@@ -2856,10 +2982,10 @@ enum AutoLoop {
                     }
 
                     publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attempt, stage: "Running SwiftPM tests (attempt \(attempt)/\(attemptsPerTask))")
-                    appendLiveStream("\n[Running swift test (LinuxCoreTests + LocalAILoopTests)…]\n", flushNow: true)
+                    appendLiveStream("\n[Running swift test (all \(testGroups.count) groups)…]\n", flushNow: true)
                     updateMCPTask(status: "running", stage: "Running SwiftPM regression tests (attempt \(attempt)/\(attemptsPerTask))…")
-                    TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (LinuxCoreTests + LocalAILoopTests)…\n")
-                    var testRes = runProcess("swift", args: ["test", "--filter", "LinuxCoreTests|LocalAILoopTests"], cwd: repoRoot)
+                    TerminalIO.writeOut("[\(timestamp())] Running SwiftPM regression tests (all \(testGroups.count) groups)…\n")
+                    var testRes = runProcess("swift", args: ["test", "--filter", testGroups.joined(separator: "|")], cwd: repoRoot, timeoutSeconds: 900)
                     var failedStage = "swift_test"
                     if testRes.exitCode == 0 && task.mode == .appendTest {
                         // Idempotency guardrail: re-run LocalAILoopTests a 2nd time (~0.01s) so a new test
@@ -2868,6 +2994,16 @@ enum AutoLoop {
                         if repeatRes.exitCode != 0 {
                             failedStage = "idempotency"
                             testRes = (repeatRes.exitCode, "Idempotency check failed on 2nd run (use a UUID temp dir + defer cleanup!):\n" + repeatRes.output)
+                        }
+                    }
+                    if testRes.exitCode == 0 && modeLabel == "Bug & Warning Fixer" {
+                        // Passing tests is not enough: the warning must be gone and no new one added.
+                        updateMCPTask(status: "running", stage: "Checking that the warning is gone…")
+                        let left = scanCompilerWarnings(repoRoot: repoRoot)
+                        if left == nil || left!.count >= knownWarnings.count || left!.contains(where: { $0.id == task.id }) {
+                            failedStage = "warning_check"
+                            let now = (left ?? []).filter { $0.file == task.file }.map { "\($0.file):\($0.line):1: error: still warns: \($0.message)" }
+                            testRes = (1, now.isEmpty ? "error: the warning count did not go down" : now.joined(separator: "\n"))
                         }
                     }
                     if testRes.exitCode == 0 {
@@ -2892,11 +3028,16 @@ enum AutoLoop {
                         )
                         TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.yellow, "Build/test failed on attempt \(attempt):\n\(errSummary)"))\n")
                         rollback()
+                        let hints = repairHints(errors: errSummary, candidate: lastCandidate, functions: projectFunctions(repoRoot: repoRoot))
+                        lookedUpFact = hints.first ?? lookedUpFact
                         if attempt < attemptsPerTask {
                             usedRepair = true
-                            currentPrompt = basePrompt
+                            // The general lessons are left out here to make room for the code, its errors and the real signatures.
+                            let facts = hints.isEmpty ? "" : "\nREAL PROJECT CODE you must match:\n" + String(hints.map { "- \($0)" }.joined(separator: "\n").prefix(1000)) + "\n"
+                            currentPrompt = task.prompt
                                 + "\n\nYour previous code was:\n```swift\n\(numberLines(lastCandidate))\n```\n"
-                                + "It FAILED with these exact compiler/test errors:\n```\n\(errSummary)\n```\n"
+                                + "It FAILED with these exact compiler/test errors:\n```\n\(errSummary.prefix(1300))\n```\n"
+                                + facts
                                 + "CRITICAL: DO NOT repeat the broken line(s) or nonexistent APIs from your previous attempt. "
                                 + "Fix EVERY error above by changing the failing expression/approach and output ONLY the corrected result in the required format."
                         } else {
@@ -2906,7 +3047,7 @@ enum AutoLoop {
                 }
 
                 if !lastErrorForLesson.isEmpty,
-                   let lesson = deriveLessonFromError(taskID: task.id, errorSummary: lastErrorForLesson),
+                   let lesson = lookedUpFact ?? deriveLessonFromError(taskID: task.id, errorSummary: lastErrorForLesson),
                    recordLesson(lesson, database: db) {
                     lessonsLearned += 1
                     TerminalIO.writeOut("[\(timestamp())] 🧠 Learned Swift lesson -> zigvee.db: \(lesson)\n")
@@ -2938,6 +3079,7 @@ enum AutoLoop {
                             )
                             rollback()
                             reverted += 1
+                            recordTaskOutcome(task, committed: false, detail: xcReason)
                             updateMCPTask(status: "failed", stage: "Reverted (Xcode)", error: String(xcReason.prefix(180)), finished: true)
                             try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(xcReason.prefix(240)))
                             reportRows.append("| \(iteration) | `\(task.id)` | ↩️ REVERTED (Xcode) | \(xcReason.prefix(120)) |")
@@ -2948,10 +3090,12 @@ enum AutoLoop {
                     }
                     #endif
 
-                    _ = runProcess("git", args: ["add", "-A"], cwd: repoRoot)
+                    // Stage ONLY the intended target file so stray test artifacts are never committed.
+                    _ = runProcess("git", args: ["add", "--", task.file], cwd: repoRoot)
                     _ = runProcess("git", args: ["commit", "-m", "autoloop(\(task.id)): \(task.title)"], cwd: repoRoot)
                     let sha = runProcess("git", args: ["rev-parse", "--short", "HEAD"], cwd: repoRoot).output.trimmingCharacters(in: .whitespacesAndNewlines)
                     accepted += 1
+                    recordTaskOutcome(task, committed: true, detail: detailMsg)
                     if usedRepair { repaired += 1 }
                     completedIDs.insert(task.id)
                     let tag = usedRepair ? "COMMITTED (self-repaired)" : "COMMITTED"
@@ -2960,7 +3104,7 @@ enum AutoLoop {
                     publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attemptsPerTask, stage: "✅ Committed [\(sha)]")
                     updateMCPTask(status: "completed", stage: "✅ \(tag) [\(sha)]", finished: true)
                     if modeLabel == "User Feature Request" {
-                        try? db.updateAutoLoopFeatureStatus(id: task.id, status: "committed", commitSHA: sha, rationale: detailMsg)
+                        finishStep(id: task.id, committed: true, commitSHA: sha, detail: detailMsg, database: db)
                     } else {
                         try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "committed", commitSHA: sha, targetFile: task.file, description: detailMsg)
                     }
@@ -2969,6 +3113,7 @@ enum AutoLoop {
                 } else {
                     rollback()
                     reverted += 1
+                    recordTaskOutcome(task, committed: false, detail: detailMsg)
                     taskFailures[task.id, default: 0] += 1
                     // Retire autonomous tasks after 1 attempt and curated tasks after 2 failures so it NEVER loops endlessly on stuck tasks
                     if modeLabel != "Curated" || (taskFailures[task.id] ?? 0) >= 2 {
@@ -2978,12 +3123,19 @@ enum AutoLoop {
                     publishLiveState(running: true, mode: modeLabel, taskTitle: task.title, targetFile: task.file, attempt: attemptsPerTask, stage: "Reverted — moving to next smart task")
                     updateMCPTask(status: "failed", stage: "Reverted after \(attemptsPerTask) attempts", error: String(detailMsg.prefix(180)), finished: true)
                     if modeLabel == "User Feature Request" {
-                        try? db.updateAutoLoopFeatureStatus(id: task.id, status: "reverted", rationale: String(detailMsg.prefix(240)))
+                        finishStep(id: task.id, committed: false, detail: detailMsg, database: db)
                     } else {
                         try? db.upsertAutoLoopFeature(id: task.id, title: task.title, category: task.category, status: "reverted", targetFile: task.file, description: String(detailMsg.prefix(240)))
                     }
                     TerminalIO.writeOut("[\(timestamp())] \(ANSI.style(ANSI.red, "↩️ REVERTED — \(task.title) (\(detailMsg.prefix(120)))"))\n")
                     reportRows.append("| \(iteration) | `\(task.id)` | ↩️ REVERTED | \(detailMsg.prefix(120)) |")
+                }
+
+                // A forever loop never reaches the end of the run, so learn along the way.
+                outcomesSinceLearning += 1
+                if runtime.jepaEnabled, outcomesSinceLearning >= 5, let learned = try? runtime.jepa.learnFromEpisodes() {
+                    outcomesSinceLearning = 0
+                    TerminalIO.writeOut("[\(timestamp())] \(ZigveeRuntime.learnText(learned))\n")
                 }
 
                 let totalDone = accepted + reverted
@@ -2994,7 +3146,10 @@ enum AutoLoop {
                 writeBrief()
             }
 
-            if options.autoloopOvernight && Date() < deadline && (isForever || brainstormRound < 4) {
+            if hasRequests { continue }
+
+            // Ideas wait for the user's approval; stop thinking of more while enough are waiting.
+            if options.autoloopOvernight && ideasAwaitingApproval(database: db) < maxWaitingIdeas && Date() < deadline && (isForever || brainstormRound < 4) {
                 brainstormRound += 1
                 await waitWhilePaused(mode: "Brainstorm", taskTitle: "Brainstorm Round #\(brainstormRound)", targetFile: "zigvee.db", taskID: nil, startedAt: isoFmt.string(from: Date()))
                 await runBrainstormRound(brainstormRound)
@@ -3010,9 +3165,8 @@ enum AutoLoop {
 
         publishLiveState(running: false, mode: "Idle", taskTitle: "Completed", targetFile: "", attempt: 0, stage: "AutoLoop finished (\(accepted) committed)")
 
-        if options.autoloopOvernight && Date() < deadline && brainstormRound < 3 {
-            brainstormRound += 1
-            await runBrainstormRound(brainstormRound)
+        if runtime.jepaEnabled, let learned = try? runtime.jepa.learnFromEpisodes() {
+            TerminalIO.writeOut("[\(timestamp())] \(ZigveeRuntime.learnText(learned))\n")
         }
 
         #if os(macOS)
@@ -3435,5 +3589,546 @@ enum AutoLoop {
         TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold + ANSI.cyan, "=== Zigvee Local AI Wiki Loop Complete ==="))\n")
         TerminalIO.writeOut("  Wiki Branch : \(wikiBranch) (master untouched)\n")
         TerminalIO.writeOut("  Committed   : \(committed) page update(s)\n\n")
+    }
+}
+
+// MARK: - Useful Work: Compiler Warnings, Planned Requests & Real Signatures
+
+extension AutoLoop {
+    /// One compiler warning in the app's own code. `id` survives line shifts, so a failed fix is not retried under a new name.
+    struct BuildWarning: Equatable {
+        let id: String
+        let file: String
+        let line: Int
+        let message: String
+    }
+
+    /// Builds from scratch in a private folder: a cached build does not repeat its warnings. Returns nil if the build fails.
+    static func scanCompilerWarnings(repoRoot: URL) -> [BuildWarning]? {
+        let scratch = repoRoot.appendingPathComponent(".build/autoloop-warnings")
+        try? FileManager.default.removeItem(at: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let build = runProcess("swift", args: ["build", "--scratch-path", scratch.path], cwd: repoRoot, timeoutSeconds: 900)
+        return build.exitCode == 0 ? parseWarnings(build.output, repoRoot: repoRoot) : nil
+    }
+
+    static func parseWarnings(_ output: String, repoRoot: URL) -> [BuildWarning] {
+        let prefix = repoRoot.path.hasSuffix("/") ? repoRoot.path : repoRoot.path + "/"
+        var seen = Set<String>()
+        var sources: [String: [String]] = [:]
+        var found: [BuildWarning] = []
+        for line in stripANSI(output).components(separatedBy: .newlines) {
+            guard let m = firstRegexMatch(#"^(/.+?\.swift):(\d+):\d+: warning: (.+)$"#, in: line),
+                  let number = Int(m[2]) else { continue }
+            // macOS compilers print /private/tmp for /tmp.
+            let path = m[1].hasPrefix("/private" + prefix) ? String(m[1].dropFirst(8)) : m[1]
+            guard path.hasPrefix(prefix) else { continue }
+            let file = String(path.dropFirst(prefix.count))
+            guard file.hasPrefix("zigvee/") else { continue }
+            // Drop the documentation link that Linux Swift adds after the message.
+            let message = (m[3].components(separatedBy: " [#").first ?? m[3]).trimmingCharacters(in: .whitespaces)
+            if sources[file] == nil {
+                sources[file] = ((try? String(contentsOfFile: m[1], encoding: .utf8)) ?? "").components(separatedBy: "\n")
+            }
+            let lines = sources[file] ?? []
+            let text = lines.indices.contains(number - 1) ? lines[number - 1].trimmingCharacters(in: .whitespaces) : ""
+            var hash: UInt64 = 0xcbf29ce484222325 // FNV-1a: Swift's own hash changes on every launch
+            for byte in "\(message)|\(text)".utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+            let slug = file.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "_", options: .regularExpression)
+            guard seen.insert("\(file):\(number):\(message)").inserted else { continue }
+            found.append(BuildWarning(id: "autofix_\(slug)_\(String(hash, radix: 16))", file: file, line: number, message: message))
+        }
+        return found
+    }
+
+    /// The member function around a 0-based line, by this repository's 4-space member indentation.
+    static func enclosingFunction(in lines: [String], at index: Int) -> ClosedRange<Int>? {
+        guard lines.indices.contains(index) else { return nil }
+        let pattern = #"^    (?:(?:static|private|fileprivate|internal|public|mutating|override|@\w+)\s+)*(?:func\s+\w|init[?(])"#
+        var start = index
+        while start >= 0, lines[start].range(of: pattern, options: .regularExpression) == nil {
+            if start < index && (lines[start] == "    }" || lines[start] == "}") { return nil }
+            start -= 1
+        }
+        guard start >= 0 else { return nil }
+        if lines[start].hasSuffix("}") { return start == index ? start...start : nil }
+        var end = start + 1
+        while end < lines.count && lines[end] != "    }" && lines[end] != "}" { end += 1 }
+        return end < lines.count && lines[end] == "    }" && end >= index ? start...end : nil
+    }
+
+    /// Longest code excerpt a replace task may carry; prompt, retry and reply must fit a 4096-token context.
+    static let maxReplaceCharacters = 2600
+
+    /// One task per function or excerpt, covering every warning inside it.
+    static func warningTasks(_ warnings: [BuildWarning], repoRoot: URL, retiredIDs: Set<String>) -> [AutoLoopTask] {
+        var groups: [(range: ClosedRange<Int>, file: String, lines: [String], items: [BuildWarning])] = []
+        for warning in warnings {
+            if let i = groups.firstIndex(where: { $0.file == warning.file && $0.range.contains(warning.line - 1) }) {
+                groups[i].items.append(warning)
+                continue
+            }
+            guard let text = try? String(contentsOf: repoRoot.appendingPathComponent(warning.file), encoding: .utf8) else { continue }
+            let lines = text.components(separatedBy: "\n")
+            let index = warning.line - 1
+            guard lines.indices.contains(index) else { continue }
+            var range = max(0, index - 14)...min(lines.count - 1, index + 14)
+            if let whole = enclosingFunction(in: lines, at: index), lines[whole].joined(separator: "\n").count <= maxReplaceCharacters {
+                range = whole
+            }
+            groups.append((range, warning.file, lines, [warning]))
+        }
+        return groups.compactMap { group in
+            guard let first = group.items.first, !retiredIDs.contains(first.id) else { return nil }
+            let original = group.lines[group.range].joined(separator: "\n")
+            var recipe = ""
+            if group.items.contains(where: { $0.message.contains("mutation of captured var") }) {
+                recipe = """
+
+                How to fix "mutation of captured var": the project has `LockedValue`, a thread-safe box.
+                Change `var x = start` to `let x = LockedValue(start)`.
+                If it has a type, change `var x: T = start` to `let x = LockedValue<T>(start)`: the start value goes in the parentheses, never the type. Then use `x.value` everywhere `x` was read or written,
+                for example `x.value = data`, `x.value.status = 200` and `return x.value`. Change nothing else.
+                """
+            }
+            let list = Set(group.items.map(\.message)).sorted().map { "- \($0)" }.joined(separator: "\n")
+            return AutoLoopTask(
+                id: first.id, category: "bugfix", mode: .replaceSnippet,
+                title: "Fix compiler warning in \(first.file):\(first.line) (\(first.message.prefix(70)))",
+                file: first.file, preserveSearch: false, requireXcode: false, skipIfContains: nil,
+                original: original,
+                prompt: """
+                Fix these Swift compiler warnings in `\(first.file)`:
+                \(list)
+                \(recipe)
+
+                Current code:
+                ```swift
+                \(original)
+                ```
+
+                Return the COMPLETE corrected version of exactly this code, first line to last line, in one ```swift code block.
+                Keep the behavior the same. Do not add a type, extension or import around it, and do not leave anything out.
+                """
+            )
+        }
+    }
+
+    /// Swaps `original` for `replacement`, restoring the original indentation.
+    /// Every test group must pass before a change is kept.
+    static let testGroups = ["LinuxCoreTests", "LocalAILoopTests", "RuntimeIntegrationTests", "DesktopFeatureTests"]
+
+    /// Code with whole-line and trailing `//` comments and all spacing removed, to spot changes that do nothing.
+    static func codeOnly(_ text: String) -> String {
+        text.components(separatedBy: "\n")
+            .map { $0.replacingOccurrences(of: #"(^|\s)//.*$"#, with: "", options: .regularExpression) }
+            .joined().filter { !$0.isWhitespace }
+    }
+
+    static func applyReplaceSnippet(fileURL: URL, original: String, replacement: String) -> (ok: Bool, info: String) {
+        guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else { return (false, "Target file not found: \(fileURL.path)") }
+        guard let range = content.range(of: original), content[range.upperBound...].range(of: original) == nil else {
+            return (false, "The original code is no longer in \(fileURL.lastPathComponent) exactly once")
+        }
+        func indent(_ line: String) -> Int { line.prefix(while: { $0 == " " }).count }
+        func body(_ text: String) -> [String] {
+            text.components(separatedBy: "\n").dropFirst().filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        }
+        func braces(_ text: String) -> Int { text.filter { $0 == "{" }.count - text.filter { $0 == "}" }.count }
+
+        var lines = replacement.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let originalLines = original.components(separatedBy: "\n")
+        let shift = (body(original).map(indent).min() ?? 0) - (body(replacement).map(indent).min() ?? 0)
+        for i in lines.indices {
+            let text = lines[i].trimmingCharacters(in: .whitespaces)
+            if text.isEmpty { lines[i] = ""; continue }
+            let width = i == 0 ? indent(originalLines[0]) : max(0, indent(lines[i]) + shift)
+            lines[i] = String(repeating: " ", count: width) + text
+        }
+        let updated = lines.joined(separator: "\n")
+        if updated == original { return (false, "The code is unchanged. Make the requested change") }
+        let normOrig = original.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        let normUpd = updated.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        if normUpd == normOrig {
+            return (false, "Only whitespace changed. Make a real functional improvement")
+        }
+        if codeOnly(updated) == codeOnly(original) {
+            return (false, "Only comments changed. Make a real functional improvement")
+        }
+        if fileURL.lastPathComponent != "AutoLoop.swift", updated.contains("AutoLoop."), !original.contains("AutoLoop.") {
+            return (false, "Do not call `AutoLoop` here: it is the tool making this change, not part of this feature")
+        }
+        if let reason = placeholderOrNoOpReason(in: updated) {
+            return (false, reason)
+        }
+        if let name = firstRegexMatch(#"\bfunc\s+(\w+)"#, in: originalLines[0])?[1],
+           lines[0].range(of: "func \(name)\\b", options: .regularExpression) == nil {
+            return (false, "The reply must start with `func \(name)` and contain only that function")
+        }
+        let origThrows = originalLines[0].range(of: #"\bthrows\b"#, options: .regularExpression) != nil
+        let newThrows = lines[0].range(of: #"\bthrows\b"#, options: .regularExpression) != nil
+        if !origThrows && newThrows {
+            return (false, "Do not add `throws` to a non-throwing function signature; keep existing callers compatible")
+        }
+        if braces(updated) != braces(original) { return (false, "Unbalanced `{` / `}`: return the complete code, first line to last line") }
+        if Double(updated.count) < Double(original.count) * 0.6 { return (false, "Code is missing from the reply: return the complete code") }
+        do {
+            try content.replacingCharacters(in: range, with: updated).write(to: fileURL, atomically: true, encoding: .utf8)
+            return (true, "\(fileURL.lastPathComponent) (changed \(lines.count) lines)")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    // MARK: Real signatures for repairs
+
+    struct ProjectFunction: Equatable {
+        let name: String
+        let owner: String
+        /// `Owner.name(label: Type) -> Result`, or the signature plus what it must be called on.
+        let usage: String
+    }
+
+    /// Every non-private function in the app, with the type that owns it.
+    static func projectFunctions(repoRoot: URL) -> [ProjectFunction] {
+        let folder = repoRoot.appendingPathComponent("zigvee")
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".swift") }.sorted()
+        var out: [ProjectFunction] = []
+        for file in files {
+            guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8) else { continue }
+            var owner = ""
+            for line in memberSignatures(in: text, limit: .max, maxCharacters: .max) {
+                if line.hasPrefix("// Inside ") {
+                    owner = firstRegexMatch(#"(?:enum|struct|class|actor|extension)\s+([\w.]+)"#, in: line)?[1] ?? ""
+                    continue
+                }
+                guard !owner.isEmpty, let m = firstRegexMatch(#"\bfunc\s+((\w+).*)$"#, in: line) else { continue }
+                let isStatic = line.contains("static func")
+                out.append(ProjectFunction(name: m[2], owner: owner, usage: isStatic ? "\(owner).\(m[1])" : "\(m[1]) — call it on a `\(owner)` value"))
+            }
+        }
+        return out
+    }
+
+    private static func captures(_ pattern: String, in text: String) -> [[String]] {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { match in
+            (0..<match.numberOfRanges).map { match.range(at: $0).location == NSNotFound ? "" : ns.substring(with: match.range(at: $0)) }
+        }
+    }
+
+    /// Looks up what a failed build got wrong and returns the real calls, most useful first.
+    static func repairHints(errors: String, candidate: String, functions: [ProjectFunction]) -> [String] {
+        var hints: [String] = []
+        func add(_ hint: String) { if hints.count < 6, !hints.contains(hint) { hints.append(hint) } }
+        for m in captures(#"cannot find '(\w+)' in scope"#, in: errors) {
+            for match in functions.filter({ $0.name == m[1] }).prefix(2) { add("`\(m[1])` exists. Use exactly: `\(match.usage)`") }
+        }
+        let typeErrors = captures(#"(?:value of type|type) '([\w.]+)' has no member"#, in: errors)
+            + captures(#"'(\w+)' cannot be constructed"#, in: errors)
+        for m in typeErrors {
+            let real = functions.filter { $0.owner == m[1] }.prefix(8).map { "`\($0.usage)`" }
+            if !real.isEmpty { add("Real functions of `\(m[1])`: \(real.joined(separator: "; "))") }
+        }
+        if errors.contains("cannot conform to 'Equatable'") {
+            add("Cannot call `XCTAssertEqual` on `Any`, `[String: Any]`, or tuples. Cast values first (`as? String`, `as? Int`) or compare fields separately.")
+        }
+        if errors.contains("is inaccessible due to 'private'") || errors.contains("is inaccessible due to 'fileprivate'") {
+            add("Do not access `private` or `fileprivate` members; call only public/internal methods and properties listed in the API signatures.")
+        }
+        if errors.contains("initializer for conditional binding must have Optional type") {
+            add("Do not wrap a non-Optional value in `if let` or `guard let`; bind it directly with `let`.")
+        }
+        if errors.range(of: #"argument|cannot convert value"#, options: .regularExpression) != nil {
+            // The error does not name the function, so list the real form of each project function the code calls,
+            // starting with those that have the parameter the compiler asked for.
+            let labels = captures(#"missing argument for parameter '(\w+)'"#, in: errors).map { $0[1] }
+                + captures(#"expected '(\w+):"#, in: errors).map { $0[1] }
+            var matches: [ProjectFunction] = []
+            for m in captures(#"(\w+)\.(\w+)\("#, in: candidate) {
+                let named = functions.filter { $0.name == m[2] }
+                let exact = named.filter { $0.owner == m[1] }
+                if let match = (exact.isEmpty ? named : exact).first, !matches.contains(match) { matches.append(match) }
+            }
+            func wanted(_ f: ProjectFunction) -> Bool {
+                labels.contains { f.usage.range(of: "\\b\($0)( \\w+)?:", options: .regularExpression) != nil }
+            }
+            for match in matches.filter(wanted) + matches.filter({ !wanted($0) }) { add("Real signature: `\(match.usage)`") }
+        }
+        return hints
+    }
+
+    /// Existing helpers whose names share words with a request, so new code reuses them.
+    static func reusableFunctions(for text: String, functions: [ProjectFunction], limit: Int = 8) -> [String] {
+        let words = Set(text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 4 })
+        let scored: [(score: Int, usage: String)] = functions.compactMap { item in
+            guard !item.usage.contains(" — ") else { return nil }
+            let name = item.name.lowercased()
+            let score = words.filter { name.contains($0) }.count
+            return score > 0 ? (score, item.usage) : nil
+        }
+        return scored.sorted { $0.score > $1.score }.prefix(limit).map(\.usage)
+    }
+
+    // MARK: Requests, split into small steps
+
+    struct PlanStep: Equatable {
+        /// The existing function to change, or nil to add a new one.
+        let function: String?
+        let work: String
+
+        var stored: String { function.map { "CHANGE \($0): \(work)" } ?? "NEW: \(work)" }
+
+        init(function: String?, work: String) {
+            self.function = function
+            self.work = work
+        }
+
+        init(stored: String) {
+            if let m = AutoLoop.firstRegexMatch(#"^CHANGE (\w+): ([\s\S]+)$"#, in: stored) {
+                self.init(function: m[1], work: m[2])
+            } else {
+                self.init(function: nil, work: stored.hasPrefix("NEW: ") ? String(stored.dropFirst(5)) : stored)
+            }
+        }
+    }
+
+    static func isStepID(_ id: String) -> Bool { id.range(of: #"-s\d+$"#, options: .regularExpression) != nil }
+
+    static func parentID(ofStep id: String) -> String { id.replacingOccurrences(of: #"-s\d+$"#, with: "", options: .regularExpression) }
+
+    /// Functions short enough to be rewritten whole, by name. Overloaded names are left out because they are ambiguous.
+    static func changeableFunctions(in source: String) -> [String: String] {
+        let lines = source.components(separatedBy: "\n")
+        var found: [String: String] = [:]
+        var repeated = Set<String>()
+        for (i, line) in lines.enumerated() {
+            guard let name = firstRegexMatch(#"^    (?:[a-z@]\w*\s+)*func\s+(\w+)"#, in: line)?[1], let range = enclosingFunction(in: lines, at: i) else { continue }
+            if found[name] != nil { repeated.insert(name) }
+            found[name] = lines[range].joined(separator: "\n")
+        }
+        return found.filter { !repeated.contains($0.key) && $0.value.count <= maxReplaceCharacters }
+    }
+
+    static func planPrompt(title: String, description: String, file: String, source: String) -> String {
+        let names = changeableFunctions(in: source).keys.sorted().joined(separator: ", ")
+        return """
+        Split this work on the Swift file `\(file)` into 1 to 4 very small steps for a junior programmer.
+        Request: \(title)
+        Details: \(description.isEmpty ? title : description)
+
+        Existing functions that can be changed: \(names.prefix(3500))
+
+        Each step changes ONE existing function or adds ONE new function. Prefer changing existing functions.
+        If you add a new function, a later step MUST change an existing function so that it is really used.
+        Answer with only these lines, one per step, and nothing else:
+        CHANGE functionName: what to change
+        NEW: what the new function does, with its name, parameters and result
+        """
+    }
+
+    /// Reads a plan reply. Steps naming unknown functions are dropped; nil means the plan is unusable.
+    static func parsePlan(_ reply: String, changeable: Set<String>) -> [PlanStep]? {
+        var steps: [PlanStep] = []
+        for raw in stripANSI(reply).components(separatedBy: .newlines) {
+            let line = raw.replacingOccurrences(of: #"^[\s\-*\d.)`]+"#, with: "", options: .regularExpression).replacingOccurrences(of: "`", with: "")
+            if let m = firstRegexMatch(#"^CHANGE\s+(?:\w+\.)?(\w+)(?:\([^)]*\))?\s*:\s*(.{4,})$"#, in: line) {
+                guard changeable.contains(m[1]) else { return nil }
+                steps.append(PlanStep(function: m[1], work: m[2]))
+            } else if let m = firstRegexMatch(#"^NEW\s*:\s*(.{4,})$"#, in: line) {
+                steps.append(PlanStep(function: nil, work: m[1]))
+            }
+        }
+        // A new function at the end is never used by anything, so leave it out.
+        if steps.contains(where: { $0.function != nil }) {
+            while steps.last?.function == nil { steps.removeLast() }
+        }
+        return (1...4).contains(steps.count) ? steps : nil
+    }
+
+    /// Without a usable plan, change the function the request names, or add one new function.
+    static func fallbackPlan(title: String, description: String, changeable: Set<String>) -> [PlanStep] {
+        let text = "\(title). \(description)"
+        let named = captures(#"\b(\w+)\b"#, in: text).map { $0[1] }.first { changeable.contains($0) && $0.count > 3 }
+        return [PlanStep(function: named, work: description.isEmpty ? title : "\(title). \(description)")]
+    }
+
+    /// Stores the steps as `<request>-s1`, `-s2`, … A retried request keeps its steps and continues where it stopped.
+    static func storePlan(_ steps: [PlanStep], requestID: String, title: String, category: String, file: String, database: ZigveeDatabase) throws {
+        for (i, step) in steps.enumerated() {
+            try database.upsertAutoLoopFeature(
+                id: "\(requestID)-s\(i + 1)", title: "\(title) — step \(i + 1) of \(steps.count)", category: category,
+                status: "requested", targetFile: file, description: step.stored, rationale: title
+            )
+        }
+        try database.updateAutoLoopFeatureStatus(id: requestID, status: "in_progress", rationale: "Split into \(steps.count) step(s)")
+    }
+
+    static func steps(ofRequest id: String, database: ZigveeDatabase) -> [[String: Any]] {
+        database.listAutoLoopFeatures(limit: 1000)
+            .filter { ($0["id"] as? String).map { isStepID($0) && parentID(ofStep: $0) == id } ?? false }
+            .sorted { (($0["id"] as? String) ?? "") < (($1["id"] as? String) ?? "") }
+    }
+
+    /// Updates a request after one of its steps ends. A failed step stops the steps that build on it.
+    static func finishStep(id: String, committed: Bool, commitSHA: String = "", detail: String, database: ZigveeDatabase) {
+        try? database.updateAutoLoopFeatureStatus(id: id, status: committed ? "committed" : "reverted", commitSHA: committed ? commitSHA : nil, rationale: String(detail.prefix(240)))
+        guard isStepID(id) else { return }
+        let parent = parentID(ofStep: id)
+        let all = steps(ofRequest: parent, database: database)
+        if committed {
+            if all.allSatisfy({ ($0["status"] as? String) == "committed" }) {
+                try? database.updateAutoLoopFeatureStatus(id: parent, status: "committed", commitSHA: commitSHA, rationale: "All \(all.count) step(s) committed")
+            }
+            return
+        }
+        for step in all where (step["status"] as? String) == "requested" {
+            guard let other = step["id"] as? String else { continue }
+            try? database.updateAutoLoopFeatureStatus(id: other, status: "reverted", rationale: "Skipped: an earlier step failed")
+        }
+        try? database.updateAutoLoopFeatureStatus(id: parent, status: "reverted", rationale: "A step failed: \(detail.prefix(180)). Retry continues from that step")
+    }
+
+    /// Requeues the unfinished steps of a retried request. Returns false if it was never split.
+    static func resumeRequest(_ id: String, database: ZigveeDatabase) -> Bool {
+        let all = steps(ofRequest: id, database: database)
+        guard !all.isEmpty else { return false }
+        for step in all where (step["status"] as? String) != "committed" {
+            if let stepID = step["id"] as? String { try? database.updateAutoLoopFeatureStatus(id: stepID, status: "requested") }
+        }
+        try? database.updateAutoLoopFeatureStatus(id: id, status: "in_progress")
+        return true
+    }
+
+    /// Turns a stored step into a task against the file as it is now.
+    static func stepTask(id: String, title: String, category: String, file: String, step: PlanStep, repoRoot: URL) -> AutoLoopTask? {
+        guard let source = try? String(contentsOf: repoRoot.appendingPathComponent(file), encoding: .utf8) else { return nil }
+        let reusable = reusableFunctions(for: "\(title) \(step.work)", functions: projectFunctions(repoRoot: repoRoot))
+        let reuse = reusable.isEmpty ? "" : "\nExisting helpers you may call (use exactly these forms):\n" + reusable.map { "- `\($0)`" }.joined(separator: "\n") + "\n"
+        if let name = step.function {
+            guard let original = changeableFunctions(in: source)[name] else { return nil }
+            return AutoLoopTask(
+                id: id, category: category, mode: .replaceSnippet, title: title, file: file,
+                preserveSearch: false, requireXcode: false, skipIfContains: nil, original: original,
+                prompt: """
+                Change the Swift function `\(name)` in `\(file)`.
+                What to do: \(step.work)
+                \(reuse)
+                Current code:
+                ```swift
+                \(original)
+                ```
+
+                Return the COMPLETE new version of `\(name)`, first line to last line, in one ```swift code block.
+                Keep its parameters, and keep all other behavior the same. Do not add a type, extension or import around it.
+                """
+            )
+        }
+        guard let typeName = primaryTypeName(in: source, filename: file) else { return nil }
+        return AutoLoopTask(
+            id: id, category: category, mode: .appendExtension, title: title, file: file,
+            preserveSearch: false, requireXcode: false, skipIfContains: nil, extensionTypeName: typeName,
+            prompt: """
+            Add one new function to `\(typeName)` in `\(file)`.
+            What to do: \(step.work)
+            \(reuse)
+            Real members of this file:
+            \(memberSignatures(in: source, limit: 30, maxCharacters: 1800).joined(separator: "\n"))
+
+            Output ONLY one Swift `extension \(typeName) { ... }` in one ```swift code block. No imports.
+            It must work on macOS, Linux and Windows. Throw `NSError(domain:code:userInfo:)` if you must throw.
+            """
+        )
+    }
+
+    // MARK: The loop's own ideas
+
+    /// Files whose behavior users see. Sign-in, mail, web access and command-running code is left out on purpose:
+    /// an unattended small model should not redesign those.
+    static let ideaFiles = [
+        "zigvee/TerminalUI.swift", "zigvee/LocalRAG.swift", "zigvee/ModelOptimizer.swift", "zigvee/MemoryStore.swift",
+        "zigvee/Zigvee.swift", "zigvee/MusicModels.swift", "zigvee/CLIOptions.swift", "zigvee/ZigveeDatabase.swift"
+    ]
+
+    struct Idea: Equatable {
+        let title: String
+        let function: String
+        let change: String
+        let why: String
+    }
+
+    /// A few whole functions to study, skipping ones already improved and any that handle secrets, deletion or processes.
+    static func ideaFunctions(in source: String, used: Set<String>, rotation: Int, maxCharacters: Int = 4200) -> [(name: String, code: String)] {
+        let risky = #"(?i)password|secret|api_?key|token|authoriz|delete|drop table|removeItem|Process\(\)|exit\("#
+        let all = changeableFunctions(in: source)
+            .filter { !used.contains($0.key) && $0.value.count >= 160 && $0.value.range(of: risky, options: .regularExpression) == nil }
+            .sorted { $0.key < $1.key }
+        guard !all.isEmpty else { return [] }
+        var picked: [(name: String, code: String)] = []
+        var size = 0
+        for k in 0..<all.count {
+            let item = all[(max(0, rotation) * 3 + k) % all.count]
+            if size + item.value.count > maxCharacters { continue }
+            picked.append((item.key, item.value))
+            size += item.value.count
+            if picked.count == 5 { break }
+        }
+        return picked
+    }
+
+    static func ideaPrompt(file: String, functions: [(name: String, code: String)], tried: [String]) -> String {
+        let done = tried.prefix(12).map { "- \($0)" }.joined(separator: "\n")
+        return """
+        Zigvee is a local AI app: chat, document search, memory notes, model tools and music, on macOS, Linux and Windows.
+        Study this code from `\(file)` and think of ONE small improvement that a user would notice, made by changing ONE of these functions.
+        Good: something visible on screen that is missing, wrong or hard to use today.
+        Bad: comments, renaming, refactoring, logging, error handling, default or fallback values, confirmation prompts, or anything needing new files or libraries.
+        Never hide a failure by returning a made-up value. Do not rely on names, codes or facts that are not in the code below.
+        \(done.isEmpty ? "" : "\nAlready tried, choose something else:\n\(done)\n")
+        ```swift
+        \(functions.map(\.code).joined(separator: "\n\n"))
+        ```
+
+        Answer with exactly these six lines:
+        TITLE: short name of the improvement
+        FUNCTION: the one function to change (\(functions.map(\.name).joined(separator: ", ")))
+        CHANGE: exactly what the function should do differently
+        NOW: the exact text or value a user gets today, for one real input
+        AFTER: the exact text or value they get after the change, for the same input
+        WHY: what the user gains
+        """
+    }
+
+    static let maxWaitingIdeas = 10
+
+    static func ideasAwaitingApproval(database: ZigveeDatabase) -> Int {
+        database.listAutoLoopFeatures(limit: 1000, status: "proposed").filter { (($0["title"] as? String) ?? "").hasPrefix("Idea: ") }.count
+    }
+
+    /// Saves an idea without queuing it. Only the user's approval turns "proposed" into "requested".
+    static func proposeIdea(_ idea: Idea, id: String, file: String, database: ZigveeDatabase) throws {
+        try database.upsertAutoLoopFeature(
+            id: id, title: "Idea: \(idea.title)", category: "feature", status: "proposed", targetFile: file,
+            description: PlanStep(function: idea.function, work: "\(idea.change) Why: \(idea.why)").stored, rationale: idea.why
+        )
+    }
+
+    /// nil if the reply is incomplete, names an unknown function, repeats an idea, or changes nothing a user would see.
+    static func parseIdea(_ reply: String, functions: Set<String>, tried: [String]) -> Idea? {
+        func field(_ name: String) -> String? {
+            firstRegexMatch("(?m)^[\\s*#-]*\(name)[*]*:[*\\s]*(.+)$", in: stripANSI(reply))?[1]
+                .replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let title = field("TITLE"), let change = field("CHANGE"), let raw = field("FUNCTION"),
+              let function = firstRegexMatch(#"(?:\w+\.)?(\w+)"#, in: raw)?[1], functions.contains(function),
+              title.count >= 5, change.count >= 20,
+              let now = field("NOW"), let after = field("AFTER"), after.count >= 2,
+              now.lowercased().filter({ !$0.isWhitespace }) != after.lowercased().filter({ !$0.isWhitespace }) else { return nil }
+        let short = String(title.prefix(80))
+        if tried.contains(where: { $0.lowercased() == "idea: \(short)".lowercased() }) { return nil }
+        let pointless = #"(?i)\b(rename|refactor|comments?|documentation|logging|error[- ]handling|handle errors?|gracefully|non-finite|NaN|fallback|default (case|value)|custom error|confirmation|robust(ness)?|readability|clarity|consisten(t|cy))\b"#
+        if "\(title) \(change)".range(of: pointless, options: .regularExpression) != nil { return nil }
+        return Idea(title: short, function: function, change: "\(change.prefix(400)) Now: \(now.prefix(150)) After: \(after.prefix(150))", why: String((field("WHY") ?? "").prefix(200)))
     }
 }

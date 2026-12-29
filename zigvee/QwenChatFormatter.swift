@@ -605,3 +605,29 @@ extension QwenChatFormatter {
         return input.components(separatedBy: allowedCharacters.inverted).joined()
     }
 }
+
+extension QwenChatFormatter {
+    static func summarize(_ messages: [[String: Any]]) -> String {
+        var summary = "Summary:\n"
+        for message in messages {
+            if let role = message["role"] as? String, let content = message["content"] as? String {
+                summary += "Role: \(role)\nContent: \(content)\n"
+            }
+        }
+        return summary
+    }
+}
+
+extension QwenChatFormatter {
+    /// Formats a chat message with a timestamp.
+    /// - Parameters:
+    ///   - message: The chat message to format.
+    ///   - timestamp: The timestamp of the message.
+    /// - Returns: A formatted string with the message and timestamp.
+    static func formatMessageWithTimestamp(_ message: String, timestamp: Date) -> String {
+        let dateFormatter = DateFormatter()
+        dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let formattedTimestamp = dateFormatter.string(from: timestamp)
+        return "[\(formattedTimestamp)] \(message)"
+    }
+}

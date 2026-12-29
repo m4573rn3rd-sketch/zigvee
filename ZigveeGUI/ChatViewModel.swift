@@ -383,6 +383,10 @@ final class ChatViewModel: ObservableObject {
                 }
             }
         }
+        if usesDefaultStorageLocations {
+            let databaseURL = resolvedMem.databaseURL
+            Task.detached(priority: .utility) { ZigveeRuntime.activate(databaseURL: databaseURL) }
+        }
         refreshMemoryFiles()
         refreshHistory()
         applyAppearance()
@@ -645,7 +649,7 @@ final class ChatViewModel: ObservableObject {
         case .local(let url):
             return url.lastPathComponent
         case nil:
-            return selectedModelURL?.lastPathComponent ?? "Local AI"
+            return selectedModelURL?.lastPathComponent ?? "Zigvee"
         }
     }
 
@@ -1547,6 +1551,24 @@ final class ChatViewModel: ObservableObject {
         pending.continuation.resume(returning: .allow)
     }
 
+    private var runtime: ZigveeRuntime? { ZigveeRuntime.existing(databaseURL: memoryStore.databaseURL) }
+
+    /// Appends JEPA experience and hot-module context to the newest user message in the API copy only.
+    private static func addRuntimeContext(to apiMessages: [[String: Any]], prompt: String, isRemote: Bool, runtime: ZigveeRuntime?) async -> [[String: Any]] {
+        guard let runtime, !prompt.isEmpty,
+              let index = apiMessages.lastIndex(where: { ($0["role"] as? String) == "user" }),
+              let content = apiMessages[index]["content"] as? String else { return apiMessages }
+        let prepared = await Task.detached(priority: .userInitiated) { runtime.prepareTurn(prompt: prompt, isRemote: isRemote) }.value
+        guard prepared.hasPrefix(prompt), prepared.count > prompt.count else { return apiMessages }
+        var updated = apiMessages
+        updated[index]["content"] = content + prepared.dropFirst(prompt.count)
+        return updated
+    }
+
+    private func isRemoteTurn(provider: ExternalAPIProvider?, mcpServer: MCPServerConfig?) -> Bool {
+        provider != nil || (mcpServer.map { ZigveeRuntime.isRemoteEndpoint(URL(string: $0.url)) } ?? false)
+    }
+
     func sendMessage() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = pendingAttachments
@@ -1779,6 +1801,8 @@ final class ChatViewModel: ObservableObject {
 
         let localEngine = engine
         activeTask = Task {
+            let remote = isRemoteTurn(provider: chosenProvider, mcpServer: chosenMCP)
+            apiMessages = await Self.addRuntimeContext(to: apiMessages, prompt: trimmed, isRemote: remote, runtime: runtime)
             await runConversationTurn(localEngine: localEngine, externalProvider: chosenProvider, mcpServer: chosenMCP)
             await MainActor.run {
                 self.isGenerating = false
@@ -1789,7 +1813,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     private static func stripANSI(_ text: String) -> String {
-        text.replacingOccurrences(of: #"\u{001B}\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
+        AutoLoop.stripANSI(text)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -1900,7 +1924,7 @@ final class ChatViewModel: ObservableObject {
             let curTopK = topK
             let curMaxTokens = maxOutputTokens
             let thinking = enableThinking
-            let tools = (enableTools && !forcePlainTextRound) ? LocalTools.schema : nil
+            let tools = (enableTools && !forcePlainTextRound) ? LocalTools.activeSchema : nil
 
             let callbacks = StreamCallbacks(
                 onThinking: { [weak self] chunk in
@@ -2006,6 +2030,15 @@ final class ChatViewModel: ObservableObject {
                     voice.flushStreamingSpeech()
                     if !res.content.isEmpty {
                         apiMessages.append(["role": "assistant", "content": res.content])
+                        if let runtime {
+                            let prompt = messages.last(where: { $0.role == .user })?.content ?? ""
+                            let reply = res.content
+                            let score = await Task.detached(priority: .utility) { runtime.finishTurn(prompt: prompt, reply: reply) }.value
+                            if let score, let idx = messages.firstIndex(where: { $0.id == assistantID }) {
+                                let note = String(format: "JEPA alignment %.0f%%", score * 100)
+                                messages[idx].stats = messages[idx].stats.isEmpty ? note : "\(messages[idx].stats)  \(note)"
+                            }
+                        }
                     }
                     return
                 }
@@ -2471,8 +2504,13 @@ final class ChatViewModel: ObservableObject {
             }
         }
         let finalArgs = execArgs
+        let prompt = messages.last(where: { $0.role == .user })?.content ?? ""
+        let runtime = self.runtime
         let (resultStr, summary) = await Task.detached(priority: .userInitiated) {
-            LocalTools.execute(name: toolName, args: finalArgs, memoryStore: store)
+            let outcome = LocalTools.execute(name: toolName, args: finalArgs, memoryStore: store)
+            runtime?.recordTool(prompt: prompt, name: toolName, args: finalArgs, summary: outcome.summary,
+                                isError: LocalTools.isErrorResult(outcome.result, summary: outcome.summary))
+            return outcome
         }.value
         if LocalTools.memoryToolNames.contains(toolName) {
             refreshMemoryFiles()
@@ -2512,7 +2550,7 @@ final class ChatViewModel: ObservableObject {
             let curTopK = topK
             let curMaxTokens = maxOutputTokens
             let thinking = enableThinking
-            let tools = (enableTools && !forcePlainTextRound) ? LocalTools.schema : nil
+            let tools = (enableTools && !forcePlainTextRound) ? LocalTools.activeSchema : nil
 
             let callbacks = StreamCallbacks(
                 onThinking: { [weak self] chunk in

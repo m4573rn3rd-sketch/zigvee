@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /users/
+Disallow: /api/
+Disallow: /api-docs
+Disallow: /portal.html
+Disallow: /share/
+
+Sitemap: https://zigvee.com/sitemap.xml
