@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zigvee.com — Calendar &amp; Contacts</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/x-icon" href="/img/favicon.ico?v=2">
+  <link rel="stylesheet" href="/css/zigvee-suite.css?v=17">
+  <script src="/js/zigvee-suite.js?v=18" defer></script>
+</head>
+<body data-page="calendar">
+  <header class="navbar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/users/home.html"><img src="/logo.svg" alt="Zigvee logo" class="nav-brand-logo"><span>Zigvee</span></a>
+      <button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="nav-menu">
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+      <nav id="nav-menu" class="nav-menu" aria-label="Primary">
+        <a class="nav-link" href="/users/home.html">User Home</a>
+        <a class="nav-link" href="/users/mail.html">Webmail</a>
+        <a class="nav-link is-active" href="/users/calendar.html">Calendar</a>
+        <a class="nav-link" href="/users/chat.html">Chat</a>
+        <a class="nav-link" href="/users/tickets.html">Tickets</a>
+        <a class="nav-link" href="/users/timeclock.html">Time Clock</a>
+        <a class="nav-link" href="/users/files.html">Files</a>
+        <a class="nav-link" href="/users/security.html" data-admin-only hidden>Security</a>
+        <span class="nav-user" id="nav-username"></span>
+        <button class="nav-btn nav-theme-btn" type="button" data-theme-toggle>Light Mode</button>
+        <button class="nav-btn" type="button" data-logout>Log Out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="dashboard-shell cal-shell">
+    <section class="dashboard-hero">
+      <div>
+        <h1 class="auth-title">Calendar, Reminders &amp; Contacts</h1>
+        <p class="auth-subtitle">Synced natively with Apple Calendar, Reminders &amp; Contacts via CalDAV &amp; CardDAV.</p>
+      </div>
+      <div class="dashboard-hero-actions">
+        <a class="btn-primary btn-link" href="/api/apple/mobileconfig">Download Apple Setup Profile (.mobileconfig)</a>
+        <button id="cal-refresh-btn" class="nav-btn" type="button">Refresh</button>
+      </div>
+    </section>
+
+    <div class="cal-tabs" role="tablist">
+      <button class="nav-btn is-active" type="button" data-cal-tab="events">Events &amp; Reminders</button>
+      <button class="nav-btn" type="button" data-cal-tab="contacts">Contacts</button>
+      <button class="nav-btn" type="button" data-cal-tab="setup">Apple / DAV Setup</button>
+    </div>
+
+    <div id="cal-feedback" class="cal-feedback" hidden></div>
+
+    <section id="cal-panel-events" class="cal-grid">
+      <div class="cal-card">
+        <h2 class="pane-title">New Event or Reminder</h2>
+        <form id="cal-event-form" class="cal-form">
+          <div class="form-field">
+            <label for="cal-type">Type</label>
+            <select id="cal-type" class="mail-move-select">
+              <option value="VEVENT">Calendar Event</option>
+              <option value="VTODO">Reminder / Task</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="cal-calendar">Calendar</label>
+            <select id="cal-calendar" class="mail-move-select"></select>
+          </div>
+          <div class="form-field">
+            <label for="cal-summary">Title</label>
+            <input id="cal-summary" type="text" required placeholder="Team sync, Doctor appointment, Call...">
+          </div>
+          <div class="cal-row-2">
+            <div class="form-field">
+              <label for="cal-start">Start / Due</label>
+              <input id="cal-start" type="datetime-local">
+            </div>
+            <div class="form-field">
+              <label for="cal-end">End</label>
+              <input id="cal-end" type="datetime-local">
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="cal-location">Location</label>
+            <input id="cal-location" type="text" placeholder="Office, Zoom, Home...">
+          </div>
+          <div class="form-field">
+            <label for="cal-desc">Notes</label>
+            <textarea id="cal-desc" rows="3" placeholder="Optional details..."></textarea>
+          </div>
+          <button class="btn-primary" type="submit">Save to Calendar</button>
+        </form>
+      </div>
+
+      <div class="cal-card">
+        <div class="pane-header">
+          <h2 class="pane-title">Upcoming Events &amp; Reminders</h2>
+          <button id="cal-new-calendar-btn" class="nav-btn" type="button">+ New Calendar</button>
+        </div>
+        <div id="cal-events-list" class="cal-list">
+          <p class="mail-empty">Loading calendar...</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="cal-panel-contacts" class="cal-grid" hidden>
+      <div class="cal-card">
+        <h2 class="pane-title">Add Contact</h2>
+        <form id="cal-contact-form" class="cal-form">
+          <div class="form-field">
+            <label for="ct-name">Full Name</label>
+            <input id="ct-name" type="text" required placeholder="Jane Doe">
+          </div>
+          <div class="form-field">
+            <label for="ct-email">Email</label>
+            <input id="ct-email" type="email" placeholder="jane@example.com">
+          </div>
+          <div class="form-field">
+            <label for="ct-phone">Phone</label>
+            <input id="ct-phone" type="tel" placeholder="+1 555-0100">
+          </div>
+          <div class="form-field">
+            <label for="ct-org">Company / Organization</label>
+            <input id="ct-org" type="text" placeholder="Optional">
+          </div>
+          <button class="btn-primary" type="submit">Save Contact</button>
+        </form>
+      </div>
+
+      <div class="cal-card">
+        <h2 class="pane-title">Contacts (CardDAV)</h2>
+        <div id="cal-contacts-list" class="cal-list">
+          <p class="mail-empty">Loading contacts...</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="cal-panel-setup" class="cal-card" hidden>
+      <h2 class="pane-title">One-Tap Apple Setup (iPhone, iPad &amp; Mac)</h2>
+      <p class="auth-subtitle">Download the configuration profile below to add <strong>Mail, Apple Notes, Calendar, Reminders, and Contacts</strong> automatically. You will only be prompted for your Zigvee password on your device.</p>
+      <div class="cal-setup-actions">
+        <a class="btn-primary btn-link" href="/api/apple/mobileconfig">Download Zigvee Apple Profile (.mobileconfig)</a>
+      </div>
+      <div class="cal-setup-box">
+        <div><strong>CalDAV URL (Calendar &amp; Reminders):</strong> <code id="dav-caldav-url">https://zigvee.com/caldav/</code></div>
+        <div><strong>CardDAV URL (Contacts):</strong> <code id="dav-carddav-url">https://zigvee.com/carddav/</code></div>
+        <div><strong>IMAP / Notes:</strong> <code>zigvee.com</code> (Port <code>993</code>, SSL/TLS, IDLE Push)</div>
+        <div><strong>SMTP Outgoing:</strong> <code>zigvee.com</code> (Port <code>587</code>, STARTTLS)</div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

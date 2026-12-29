@@ -403,6 +403,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             "CREATE INDEX IF NOT EXISTS idx_f2b_created ON fail2ban_events(created_at DESC);"
         ]
         for idx in indexes { try execLocked(idx) }
+        try initializeDAVSchemaLocked()
     }
 
     private func ensureColumnLocked(table: String, column: String, definition: String) {
@@ -422,7 +423,7 @@ final class WebSuiteAPI: @unchecked Sendable {
         }
     }
 
-    private func execLocked(_ sql: String) throws {
+    func execLocked(_ sql: String) throws {
         guard let db else {
             throw NSError(domain: "WebSuiteAPI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Database closed."])
         }
@@ -451,7 +452,7 @@ final class WebSuiteAPI: @unchecked Sendable {
         }
     }
 
-    private func queryRows(_ sql: String, _ params: [SQLVal] = []) -> [SQLRow] {
+    func queryRows(_ sql: String, _ params: [SQLVal] = []) -> [SQLRow] {
         lock.lock()
         defer { lock.unlock() }
         guard let db else { return [] }
@@ -486,12 +487,12 @@ final class WebSuiteAPI: @unchecked Sendable {
         return rows
     }
 
-    private func queryRow(_ sql: String, _ params: [SQLVal] = []) -> SQLRow? {
+    func queryRow(_ sql: String, _ params: [SQLVal] = []) -> SQLRow? {
         queryRows(sql, params).first
     }
 
     @discardableResult
-    private func runSQL(_ sql: String, _ params: [SQLVal] = []) throws -> (lastRowId: Int64, changes: Int) {
+    func runSQL(_ sql: String, _ params: [SQLVal] = []) throws -> (lastRowId: Int64, changes: Int) {
         lock.lock()
         defer { lock.unlock() }
         guard let db else {
@@ -520,6 +521,11 @@ final class WebSuiteAPI: @unchecked Sendable {
         let pathOnly = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
         let method = req.method
         let headOnly = (method == "HEAD")
+
+        // 0. Native CalDAV / CardDAV / .well-known discovery
+        if handleDAVRequest(req, fd: fd, server: server, pathOnly: pathOnly) {
+            return true
+        }
 
         // 1. Health & portal shortcuts
         if pathOnly == "/health" && (method == "GET" || headOnly) {
@@ -687,6 +693,21 @@ final class WebSuiteAPI: @unchecked Sendable {
         // Cloud Drive
         case "drive":
             return dispatchDrive(fd: fd, req: req, server: server, segs: segs)
+
+        // Calendar & Reminders (CalDAV-backed)
+        case "calendar":
+            return dispatchCalendarAPI(fd: fd, req: req, server: server, segs: segs)
+
+        // Contacts (CardDAV-backed)
+        case "contacts":
+            return dispatchContactsAPI(fd: fd, req: req, server: server, segs: segs)
+
+        // Apple One-Tap Configuration Profile (.mobileconfig)
+        case "apple":
+            if segs.count == 3 && segs[2] == "mobileconfig" && (method == "GET" || method == "HEAD") {
+                apiAppleMobileConfig(fd: fd, req: req, server: server)
+                return true
+            }
 
         default:
             return false
@@ -1636,6 +1657,7 @@ final class WebSuiteAPI: @unchecked Sendable {
                 if method == "GET" { apiListMailFolders(fd: fd, req: req, server: server); return true }
                 if method == "POST" { apiCreateMailFolder(fd: fd, req: req, server: server); return true }
             }
+            if segs[2] == "delivery-logs" && method == "GET" { apiListEmailDeliveryLogs(fd: fd, req: req, server: server); return true }
             if segs[2] == "empty-trash" && method == "POST" { apiEmptyTrash(fd: fd, req: req, server: server); return true }
             if segs[2] == "draft" && method == "POST" { apiSaveDraft(fd: fd, req: req, server: server, draftId: nil); return true }
             if segs[2] == "send" && method == "POST" { apiSendEmail(fd: fd, req: req, server: server); return true }
@@ -1702,9 +1724,35 @@ final class WebSuiteAPI: @unchecked Sendable {
     }
 
     private func isAllowedUserFolder(userId: Int64, folderKey: String) -> Bool {
-        if ["inbox", "sent", "drafts", "trash"].contains(folderKey) { return true }
+        if ["inbox", "sent", "drafts", "trash", "junk", "archive"].contains(folderKey) { return true }
         if isReservedMailFolderKey(folderKey) { return false }
         return queryRow("SELECT id FROM imap_mailboxes WHERE user_id = ? AND lower(name) = ? LIMIT 1", [.int(userId), .text(folderKey)]) != nil
+    }
+
+    private func apiListEmailDeliveryLogs(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer) {
+        guard let sess = currentSession(req) else {
+            sendErr(fd: fd, server: server, status: 401, reason: "Unauthorized", message: "Unauthorized"); return
+        }
+        let rows = queryRows("""
+            SELECT id, email_id, sender, recipient, subject, status, detail, created_at
+            FROM email_delivery_logs
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT 100
+            """, [.int(sess.userId)])
+        let logs: [[String: Any]] = rows.map { r in
+            [
+                "id": r.int64("id"),
+                "email_id": r.optionalInt64("email_id").map { $0 as Any } ?? NSNull(),
+                "sender": r.string("sender"),
+                "recipient": r.string("recipient"),
+                "subject": r.string("subject"),
+                "status": r.string("status"),
+                "detail": r.string("detail"),
+                "created_at": r.string("created_at")
+            ]
+        }
+        sendOK(fd: fd, server: server, status: 200, reason: "OK", payload: ["ok": true, "logs": logs])
     }
 
     private func apiListMailFolders(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer) {
@@ -3602,7 +3650,7 @@ final class WebSuiteAPI: @unchecked Sendable {
         return SessionUser(userId: row.int64("user_id"), username: row.string("username"), role: row.string("role", default: "user"))
     }
 
-    private func currentSession(_ req: BuiltInWebServer.ParsedHTTPRequest) -> SessionUser? {
+    func currentSession(_ req: BuiltInWebServer.ParsedHTTPRequest) -> SessionUser? {
         guard let token = extractSessionToken(req) else { return nil }
         return lookupSession(token: token)
     }
@@ -3636,13 +3684,13 @@ final class WebSuiteAPI: @unchecked Sendable {
 
     // MARK: - HTTP Parsing & Response Helpers
 
-    private func sendOK(fd: Int32, server: BuiltInWebServer, status: Int, reason: String, payload: [String: Any], extraHeaders: [String: String] = [:]) {
+    func sendOK(fd: Int32, server: BuiltInWebServer, status: Int, reason: String, payload: [String: Any], extraHeaders: [String: String] = [:]) {
         var hdrs = extraHeaders
         hdrs["Cache-Control"] = "no-store"
         server.sendJSON(fd: fd, status: status, reason: reason, object: payload, extraHeaders: hdrs)
     }
 
-    private func sendErr(fd: Int32, server: BuiltInWebServer, status: Int, reason: String, message: String) {
+    func sendErr(fd: Int32, server: BuiltInWebServer, status: Int, reason: String, message: String) {
         server.sendJSON(fd: fd, status: status, reason: reason, object: ["ok": false, "error": message], extraHeaders: ["Cache-Control": "no-store"])
     }
 
@@ -3650,7 +3698,7 @@ final class WebSuiteAPI: @unchecked Sendable {
         server.sendResponse(fd: fd, status: 302, reason: "Found", contentType: "text/html; charset=utf-8", extraHeaders: ["Location": location, "Cache-Control": "no-store"], body: Data(), headOnly: false)
     }
 
-    private func parseQueryParams(_ rawTarget: String) -> [String: String] {
+    func parseQueryParams(_ rawTarget: String) -> [String: String] {
         guard let qIdx = rawTarget.firstIndex(of: "?") else { return [:] }
         let query = rawTarget[rawTarget.index(after: qIdx)...]
         var out: [String: String] = [:]
@@ -3665,7 +3713,7 @@ final class WebSuiteAPI: @unchecked Sendable {
         return out
     }
 
-    private func parseJSONOrForm(_ req: BuiltInWebServer.ParsedHTTPRequest) -> [String: Any] {
+    func parseJSONOrForm(_ req: BuiltInWebServer.ParsedHTTPRequest) -> [String: Any] {
         if let json = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] {
             return json
         }

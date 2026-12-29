@@ -2628,4 +2628,263 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertTrue(bodyHTML.contains("data:image/png;base64,\(pngB64)"))
         XCTAssertFalse(bodyHTML.contains("cid:logo12345"))
     }
+
+    func testCalDAVCardDAVMobileConfigAndIMAPIdleSpecialUse() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-dav-idle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbURL = tmp.appendingPathComponent("dav.db")
+        let store = try SQLiteStore(databaseURL: dbURL)
+        try store.upsertUser(username: "zigvee", password: "dav-test-password-1", role: "admin")
+        store.close()
+
+        func freePort() -> UInt16 {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = 0
+            _ = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    #if canImport(Darwin)
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif os(Windows)
+                    zvBind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
+                }
+            }
+            var bound = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &bound) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+            }
+            return UInt16(bigEndian: bound.sin_port)
+        }
+
+        let webPort = freePort()
+        let smtpPort = freePort()
+        let imapPort = freePort()
+
+        let webServer = BuiltInWebServer(config: BuiltInWebServerConfig(
+            host: "127.0.0.1", port: webPort, rootDirectory: tmp,
+            databasePath: dbURL, apiSeedUser: "zigvee", apiSeedPassword: "dav-test-password-1"
+        ))
+        try webServer.start()
+        defer { webServer.stop() }
+
+        let mailServer = BuiltInMailServer(config: BuiltInMailServerConfig(
+            host: "127.0.0.1", mailDomain: "zigvee.com", databaseURL: dbURL,
+            smtpPort: smtpPort, submissionPort: 0, imapsPort: 0, imapPort: imapPort
+        ))
+        try mailServer.start()
+        defer { mailServer.stop() }
+
+        let basicAuth = "Basic " + Data("zigvee@zigvee.com:dav-test-password-1".utf8).base64EncodedString()
+
+        func rawHTTP(_ method: String, _ path: String, headers: [String: String] = [:], body: Data = Data()) throws -> (status: Int, headers: String, body: String) {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = webServer.boundPort.bigEndian
+            let rc = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard rc == 0 else { throw NSError(domain: "DAVTest", code: 1) }
+            var tv = timeval(tv_sec: 10, tv_usec: 0)
+            _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+            var reqLines = ["\(method) \(path) HTTP/1.1", "Host: 127.0.0.1", "Connection: close", "Content-Length: \(body.count)"]
+            for (k, v) in headers { reqLines.append("\(k): \(v)") }
+            var payload = Data((reqLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+            payload.append(body)
+            payload.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var off = 0
+                while off < payload.count {
+                    let n = send(fd, base.advanced(by: off), payload.count - off, 0)
+                    if n <= 0 { break }
+                    off += n
+                }
+            }
+            var resp = Data()
+            var buf = [UInt8](repeating: 0, count: 8192)
+            while true {
+                let n = recv(fd, &buf, buf.count, 0)
+                if n <= 0 { break }
+                resp.append(buf, count: n)
+            }
+            let str = String(decoding: resp, as: UTF8.self)
+            let parts = str.components(separatedBy: "\r\n\r\n")
+            let hdrs = parts.first ?? ""
+            let b = parts.count > 1 ? parts.dropFirst().joined(separator: "\r\n\r\n") : ""
+            let statusLine = hdrs.components(separatedBy: "\r\n").first ?? ""
+            let code = Int(statusLine.split(separator: " ").dropFirst().first ?? "0") ?? 0
+            return (code, hdrs, b)
+        }
+
+        // 1. Well-known CalDAV & CardDAV discovery + Principal
+        let wkCal = try rawHTTP("PROPFIND", "/.well-known/caldav")
+        XCTAssertEqual(wkCal.status, 301)
+        XCTAssertTrue(wkCal.headers.contains("Location: /caldav/"))
+
+        let wkCard = try rawHTTP("PROPFIND", "/.well-known/carddav")
+        XCTAssertEqual(wkCard.status, 301)
+        XCTAssertTrue(wkCard.headers.contains("Location: /carddav/"))
+
+        let unauth = try rawHTTP("PROPFIND", "/caldav/")
+        XCTAssertEqual(unauth.status, 401)
+
+        let rootProp = try rawHTTP("PROPFIND", "/caldav/", headers: ["Authorization": basicAuth, "Depth": "0"])
+        XCTAssertEqual(rootProp.status, 207)
+        XCTAssertTrue(rootProp.body.contains("/dav/principals/zigvee/"))
+
+        let princ = try rawHTTP("PROPFIND", "/dav/principals/zigvee/", headers: ["Authorization": basicAuth, "Depth": "0"])
+        XCTAssertEqual(princ.status, 207)
+        XCTAssertTrue(princ.body.contains("/caldav/zigvee/"))
+        XCTAssertTrue(princ.body.contains("/carddav/zigvee/"))
+
+        // 2. CalDAV PUT VEVENT + VTODO Reminder, REPORT calendar-multiget, GET, DELETE
+        let calHome = try rawHTTP("PROPFIND", "/caldav/zigvee/", headers: ["Authorization": basicAuth, "Depth": "1"])
+        XCTAssertEqual(calHome.status, 207)
+        XCTAssertTrue(calHome.body.contains("/caldav/zigvee/personal/"))
+        XCTAssertTrue(calHome.body.contains("VEVENT") && calHome.body.contains("VTODO"))
+
+        let eventICS = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ev-001\r\nDTSTART:20261230T150000Z\r\nDTEND:20261230T160000Z\r\nSUMMARY:Zigvee Launch Review\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        let putEv = try rawHTTP("PUT", "/caldav/zigvee/personal/ev-001.ics", headers: ["Authorization": basicAuth, "Content-Type": "text/calendar"], body: Data(eventICS.utf8))
+        XCTAssertEqual(putEv.status, 201)
+        XCTAssertTrue(putEv.headers.contains("ETag:"))
+
+        let todoICS = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:todo-001\r\nSUMMARY:Buy Coffee\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        let putTodo = try rawHTTP("PUT", "/caldav/zigvee/personal/todo-001.ics", headers: ["Authorization": basicAuth, "Content-Type": "text/calendar"], body: Data(todoICS.utf8))
+        XCTAssertEqual(putTodo.status, 201)
+
+        let mgetXML = "<C:calendar-multiget xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><D:href>/caldav/zigvee/personal/ev-001.ics</D:href></C:calendar-multiget>"
+        let repCal = try rawHTTP("REPORT", "/caldav/zigvee/personal/", headers: ["Authorization": basicAuth, "Depth": "1"], body: Data(mgetXML.utf8))
+        XCTAssertEqual(repCal.status, 207)
+        XCTAssertTrue(repCal.body.contains("Zigvee Launch Review"))
+        XCTAssertFalse(repCal.body.contains("Buy Coffee"))
+
+        let getEv = try rawHTTP("GET", "/caldav/zigvee/personal/ev-001.ics", headers: ["Authorization": basicAuth])
+        XCTAssertEqual(getEv.status, 200)
+        XCTAssertTrue(getEv.body.contains("Zigvee Launch Review"))
+
+        // 3. CardDAV PUT vCard, REPORT addressbook-multiget, GET
+        let vcf = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ct-001\r\nFN:Ada Lovelace\r\nEMAIL:ada@example.org\r\nEND:VCARD\r\n"
+        let putCt = try rawHTTP("PUT", "/carddav/zigvee/contacts/ct-001.vcf", headers: ["Authorization": basicAuth, "Content-Type": "text/vcard"], body: Data(vcf.utf8))
+        XCTAssertEqual(putCt.status, 201)
+
+        let getCt = try rawHTTP("GET", "/carddav/zigvee/contacts/ct-001.vcf", headers: ["Authorization": basicAuth])
+        XCTAssertEqual(getCt.status, 200)
+        XCTAssertTrue(getCt.body.contains("Ada Lovelace"))
+
+        // 4. Web REST APIs (Calendar, Contacts, Delivery Logs, Apple .mobileconfig)
+        let loginResp = try rawHTTP("POST", "/api/login", headers: ["Content-Type": "application/json"], body: Data("{\"username\":\"zigvee\",\"password\":\"dav-test-password-1\"}".utf8))
+        XCTAssertEqual(loginResp.status, 200)
+        let setCookie = loginResp.headers.components(separatedBy: "\r\n")
+            .first(where: { $0.lowercased().hasPrefix("set-cookie:") })?
+            .components(separatedBy: ":").dropFirst().joined(separator: ":")
+            .split(separator: ";").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        XCTAssertFalse(setCookie.isEmpty)
+
+        let calList = try rawHTTP("GET", "/api/calendar/events", headers: ["Cookie": setCookie])
+        XCTAssertEqual(calList.status, 200)
+        XCTAssertTrue(calList.body.contains("Zigvee Launch Review"))
+        XCTAssertTrue(calList.body.contains("Buy Coffee"))
+
+        let ctList = try rawHTTP("GET", "/api/contacts", headers: ["Cookie": setCookie])
+        XCTAssertEqual(ctList.status, 200)
+        XCTAssertTrue(ctList.body.contains("Ada Lovelace"))
+
+        let prof = try rawHTTP("GET", "/api/apple/mobileconfig", headers: ["Cookie": setCookie])
+        XCTAssertEqual(prof.status, 200)
+        XCTAssertTrue(prof.body.contains("com.apple.mail.managed"))
+        XCTAssertTrue(prof.body.contains("com.apple.caldav.account"))
+        XCTAssertTrue(prof.body.contains("com.apple.carddav.account"))
+
+        let delivLogs = try rawHTTP("GET", "/api/emails/delivery-logs", headers: ["Cookie": setCookie])
+        XCTAssertEqual(delivLogs.status, 200)
+        XCTAssertTrue(delivLogs.body.contains("\"logs\""))
+
+        // 5. IMAP SPECIAL-USE (Junk, Archive) + RFC 2177 IDLE instant push notification
+        func openLocal(port: UInt16) throws -> (Int32, MailSocketStream) {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = port.bigEndian
+            let rc = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard rc == 0 else { close(fd); throw NSError(domain: "IDLETest", code: 1) }
+            var tv = timeval(tv_sec: 10, tv_usec: 0)
+            _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            return (fd, MailSocketStream(fd: fd))
+        }
+
+        let (ifd, isock) = try openLocal(port: imapPort)
+        defer { close(ifd) }
+        let greet = isock.readLine() ?? ""
+        XCTAssertTrue(greet.contains("IDLE"))
+        XCTAssertTrue(greet.contains("SPECIAL-USE"))
+
+        func imapCmd(_ tag: String, _ text: String) -> [String] {
+            isock.write("\(tag) \(text)\r\n")
+            var out: [String] = []
+            while let l = isock.readLine() {
+                out.append(l)
+                if l.hasPrefix("\(tag) ") { break }
+            }
+            return out
+        }
+
+        XCTAssertTrue(imapCmd("I1", "LOGIN \"zigvee@zigvee.com\" \"dav-test-password-1\"").last?.hasPrefix("I1 OK ") == true)
+        let listOut = imapCmd("I2", "LIST \"\" \"*\"").joined(separator: "\n")
+        XCTAssertTrue(listOut.contains("\\Junk") && listOut.contains("\"Junk\""))
+        XCTAssertTrue(listOut.contains("\\Archive") && listOut.contains("\"Archive\""))
+        XCTAssertTrue(imapCmd("I3", "SELECT INBOX").contains(where: { $0.contains("* 0 EXISTS") }))
+
+        // Enter IDLE and deliver an SMTP message concurrently -> expect instant "* 1 EXISTS" push!
+        isock.write("I4 IDLE\r\n")
+        XCTAssertEqual(isock.readLine()?.hasPrefix("+ idling"), true)
+
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
+            if let (sfd, ssock) = try? openLocal(port: smtpPort) {
+                defer { close(sfd) }
+                _ = ssock.readLine()
+                ssock.write("EHLO push.example\r\n")
+                while let l = ssock.readLine() { if l.hasPrefix("250 ") { break } }
+                ssock.write("MAIL FROM:<push@example.org>\r\n"); _ = ssock.readLine()
+                ssock.write("RCPT TO:<zigvee@zigvee.com>\r\n"); _ = ssock.readLine()
+                ssock.write("DATA\r\n"); _ = ssock.readLine()
+                ssock.write("From: push@example.org\r\nTo: zigvee@zigvee.com\r\nSubject: Push Test\r\n\r\nInstant IDLE!\r\n.\r\n")
+                _ = ssock.readLine()
+                ssock.write("QUIT\r\n"); _ = ssock.readLine()
+            }
+        }
+
+        let pushLine = isock.readLine() ?? ""
+        XCTAssertEqual(pushLine, "* 1 EXISTS")
+        isock.write("DONE\r\n")
+        XCTAssertTrue((isock.readLine() ?? "").hasPrefix("I4 OK "))
+        _ = imapCmd("I5", "LOGOUT")
+    }
 }
