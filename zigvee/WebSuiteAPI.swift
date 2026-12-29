@@ -226,12 +226,14 @@ final class WebSuiteAPI: @unchecked Sendable {
             email_id INTEGER NOT NULL,
             filename TEXT NOT NULL,
             content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+            content_id TEXT NOT NULL DEFAULT '',
             size_bytes INTEGER NOT NULL DEFAULT 0,
             stored_name TEXT NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (email_id) REFERENCES emails(id) ON DELETE CASCADE
         );
         """)
+        ensureColumnLocked(table: "attachments", column: "content_id", definition: "TEXT NOT NULL DEFAULT ''")
         try execLocked("""
         CREATE TABLE IF NOT EXISTS fail2ban_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1854,6 +1856,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             isRead = true
         }
         let subj = row.string("subject")
+        let resolvedHTML = resolveInlineCIDImages(emailId: emailId, html: row.string("body_html"))
         sendOK(fd: fd, server: server, status: 200, reason: "OK", payload: [
             "ok": true,
             "email": [
@@ -1865,7 +1868,7 @@ final class WebSuiteAPI: @unchecked Sendable {
                 "cc": row.string("cc"),
                 "subject": subj.isEmpty ? "(no subject)" : subj,
                 "body_text": row.string("body_text"),
-                "body_html": row.string("body_html"),
+                "body_html": resolvedHTML,
                 "created_at": row.string("created_at"),
                 "is_read": isRead,
                 "is_starred": row.bool("is_starred"),
@@ -1873,6 +1876,85 @@ final class WebSuiteAPI: @unchecked Sendable {
             ],
             "counts": getFolderCounts(userId: sess.userId)
         ])
+    }
+
+    /// Rewrites `cid:...` image references in HTML emails to inline `data:<mime>;base64,...` URIs
+    /// so sandboxed Webmail iframes render embedded images natively without relaxing iframe security.
+    private func resolveInlineCIDImages(emailId: Int64, html: String) -> String {
+        guard !html.isEmpty, html.lowercased().contains("cid:") else { return html }
+        let attRows = queryRows(
+            "SELECT id, filename, content_type, content_id, stored_name, size_bytes FROM attachments WHERE email_id = ? ORDER BY id ASC",
+            [.int(emailId)]
+        )
+        guard !attRows.isEmpty else { return html }
+
+        guard let re = try? NSRegularExpression(pattern: #"cid:([^"'\s<>)]+)"#, options: [.caseInsensitive]) else {
+            return html
+        }
+        let ns = html as NSString
+        let matches = re.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return html }
+
+        var uniqueCIDs: [String] = []
+        for m in matches {
+            let ref = ns.substring(with: m.range(at: 1))
+            if !uniqueCIDs.contains(where: { $0.lowercased() == ref.lowercased() }) {
+                uniqueCIDs.append(ref)
+            }
+        }
+
+        var usedAttIds = Set<Int64>()
+        var replacements: [(cidRef: String, dataURI: String)] = []
+
+        func dataURI(for att: SQLRow) -> String? {
+            let stored = att.string("stored_name")
+            guard !stored.isEmpty else { return nil }
+            let sz = att.int64("size_bytes")
+            guard sz <= 4 * 1024 * 1024 else { return nil }
+            guard let data = try? Data(contentsOf: attachmentsDir.appendingPathComponent(stored)), !data.isEmpty else { return nil }
+            let rawCT = att.string("content_type").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let fname = att.string("filename")
+            let mime = (rawCT.isEmpty || rawCT == "application/octet-stream") ? Self.guessMimeType(for: fname) : rawCT
+            guard mime.hasPrefix("image/") else { return nil }
+            return "data:\(mime);base64,\(data.base64EncodedString())"
+        }
+
+        for ref in uniqueCIDs {
+            let refLower = ref.lowercased()
+            let refBase = (refLower.split(separator: "@").first.map(String.init) ?? refLower)
+            var matched: SQLRow? = attRows.first(where: {
+                let cid = $0.string("content_id").trimmingCharacters(in: CharacterSet(charactersIn: "<> \t\r\n")).lowercased()
+                return !cid.isEmpty && cid == refLower
+            })
+            if matched == nil {
+                matched = attRows.first(where: {
+                    let fn = $0.string("filename").lowercased()
+                    return !fn.isEmpty && (fn == refLower || fn == refBase)
+                })
+            }
+            if matched == nil {
+                // Fallback for legacy emails imported before `content_id` was recorded: map in order to unused image attachments.
+                matched = attRows.first(where: {
+                    let aid = $0.int64("id")
+                    guard !usedAttIds.contains(aid) else { return false }
+                    let cid = $0.string("content_id").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard cid.isEmpty else { return false }
+                    let rawCT = $0.string("content_type").lowercased()
+                    let guessed = Self.guessMimeType(for: $0.string("filename")).lowercased()
+                    return rawCT.hasPrefix("image/") || guessed.hasPrefix("image/")
+                })
+            }
+            if let att = matched, let uri = dataURI(for: att) {
+                usedAttIds.insert(att.int64("id"))
+                replacements.append((ref, uri))
+            }
+        }
+
+        var out = html
+        for (ref, uri) in replacements {
+            out = out.replacingOccurrences(of: "cid:\(ref)", with: uri, options: [.caseInsensitive])
+        }
+        return out
     }
 
     private func apiDownloadAttachment(fd: Int32, req: BuiltInWebServer.ParsedHTTPRequest, server: BuiltInWebServer, attId: Int64) {
@@ -1891,12 +1973,16 @@ final class WebSuiteAPI: @unchecked Sendable {
             sendErr(fd: fd, server: server, status: 404, reason: "Not Found", message: "Attachment file missing."); return
         }
         let safeName = row.string("filename", default: "attachment.bin").replacingOccurrences(of: "\"", with: "")
+        let rawCT = row.string("content_type", default: "application/octet-stream")
+        let effCT = (rawCT.isEmpty || rawCT == "application/octet-stream") ? Self.guessMimeType(for: safeName) : rawCT
+        let qp = parseQueryParams(req.target)
+        let disp = qp["inline"] == "1" ? "inline" : "attachment"
         server.sendResponse(
             fd: fd,
             status: 200,
             reason: "OK",
-            contentType: row.string("content_type", default: "application/octet-stream"),
-            extraHeaders: ["Content-Disposition": "attachment; filename=\"\(safeName)\"", "Cache-Control": "no-store"],
+            contentType: effCT,
+            extraHeaders: ["Content-Disposition": "\(disp); filename=\"\(safeName)\"", "Cache-Control": "no-store"],
             body: data,
             headOnly: false
         )

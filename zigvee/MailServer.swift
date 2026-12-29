@@ -311,6 +311,14 @@ struct ParsedEmailAttachment: Sendable {
     let filename: String
     let contentType: String
     let data: Data
+    let contentId: String
+
+    init(filename: String, contentType: String, data: Data, contentId: String = "") {
+        self.filename = filename
+        self.contentType = contentType
+        self.data = data
+        self.contentId = contentId
+    }
 }
 
 struct ParsedMIMEEmail: Sendable {
@@ -450,10 +458,20 @@ enum ZigveeMIME {
         let dispRaw = headerValue("content-disposition", in: headers) ?? ""
         let dispMain = (dispRaw.split(separator: ";").first.map(String.init) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
         let filenameRaw = extractParam(dispRaw, key: "filename") ?? extractParam(ctRaw, key: "name")
+        let cidRaw = (headerValue("content-id", in: headers) ?? "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "<> \t\r\n"))
 
-        if dispMain == "attachment" || (filenameRaw != nil && !filenameRaw!.isEmpty) {
-            let fname = WebSuiteAPI.sanitizeFilename(decodeRFC2047(filenameRaw ?? "attachment.bin"))
-            attachments.append(ParsedEmailAttachment(filename: fname, contentType: ctMain.isEmpty ? "application/octet-stream" : ctMain, data: decodedData))
+        let isTextBody = (ctMain == "text/html" || ctMain == "text/plain" || ctMain.isEmpty) && dispMain != "attachment" && cidRaw.isEmpty && (filenameRaw == nil || filenameRaw!.isEmpty)
+        if !isTextBody && (dispMain == "attachment" || dispMain == "inline" || !cidRaw.isEmpty || (filenameRaw != nil && !filenameRaw!.isEmpty) || ctMain.hasPrefix("image/")) {
+            let fallbackName = !cidRaw.isEmpty ? cidRaw : "attachment.bin"
+            let fname = WebSuiteAPI.sanitizeFilename(decodeRFC2047(filenameRaw ?? fallbackName))
+            let effectiveCT: String
+            if ctMain.isEmpty || ctMain == "application/octet-stream" {
+                effectiveCT = WebSuiteAPI.guessMimeType(for: fname)
+            } else {
+                effectiveCT = ctMain
+            }
+            attachments.append(ParsedEmailAttachment(filename: fname, contentType: effectiveCT, data: decodedData, contentId: cidRaw))
             return
         }
 
@@ -625,6 +643,46 @@ enum ZigveeMIME {
             return Data((headers.joined(separator: "\r\n") + "\r\n\r\n" + body).utf8)
         }
 
+        let inlineAtts = attachments.filter { !$0.contentId.isEmpty }
+        let regularAtts = attachments.filter { $0.contentId.isEmpty }
+
+        if !cleanHTML.isEmpty && !inlineAtts.isEmpty && regularAtts.isEmpty {
+            let bRel = "zigvee-rel-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))"
+            let bAlt = "zigvee-alt-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))"
+            headers.append("Content-Type: multipart/related; boundary=\"\(bRel)\"")
+            var relParts: [String] = [[
+                "--\(bRel)",
+                "Content-Type: multipart/alternative; boundary=\"\(bAlt)\"",
+                "",
+                "--\(bAlt)",
+                "Content-Type: text/plain; charset=utf-8",
+                "Content-Transfer-Encoding: 8bit",
+                "",
+                cleanText,
+                "--\(bAlt)",
+                "Content-Type: text/html; charset=utf-8",
+                "Content-Transfer-Encoding: 8bit",
+                "",
+                cleanHTML,
+                "--\(bAlt)--"
+            ].joined(separator: "\r\n")]
+            for att in inlineAtts {
+                let safeName = att.filename.replacingOccurrences(of: "\"", with: "")
+                let b64 = att.data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
+                relParts.append([
+                    "--\(bRel)",
+                    "Content-Type: \(att.contentType); name=\"\(safeName)\"",
+                    "Content-ID: <\(att.contentId)>",
+                    "Content-Disposition: inline; filename=\"\(safeName)\"",
+                    "Content-Transfer-Encoding: base64",
+                    "",
+                    b64
+                ].joined(separator: "\r\n"))
+            }
+            relParts.append("--\(bRel)--\r\n")
+            return Data((headers.joined(separator: "\r\n") + "\r\n\r\n" + relParts.joined(separator: "\r\n")).utf8)
+        }
+
         let bMix = "zigvee-mix-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))"
         headers.append("Content-Type: multipart/mixed; boundary=\"\(bMix)\"")
         var parts: [String] = []
@@ -659,14 +717,20 @@ enum ZigveeMIME {
         for att in attachments {
             let safeName = att.filename.replacingOccurrences(of: "\"", with: "")
             let b64 = att.data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
-            parts.append([
+            var attLines = [
                 "--\(bMix)",
-                "Content-Type: \(att.contentType); name=\"\(safeName)\"",
-                "Content-Disposition: attachment; filename=\"\(safeName)\"",
-                "Content-Transfer-Encoding: base64",
-                "",
-                b64
-            ].joined(separator: "\r\n"))
+                "Content-Type: \(att.contentType); name=\"\(safeName)\""
+            ]
+            if !att.contentId.isEmpty {
+                attLines.append("Content-ID: <\(att.contentId)>")
+                attLines.append("Content-Disposition: inline; filename=\"\(safeName)\"")
+            } else {
+                attLines.append("Content-Disposition: attachment; filename=\"\(safeName)\"")
+            }
+            attLines.append("Content-Transfer-Encoding: base64")
+            attLines.append("")
+            attLines.append(b64)
+            parts.append(attLines.joined(separator: "\r\n"))
         }
         parts.append("--\(bMix)--\r\n")
         return Data((headers.joined(separator: "\r\n") + "\r\n\r\n" + parts.joined(separator: "\r\n")).utf8)
@@ -1425,7 +1489,8 @@ final class BuiltInMailServer: @unchecked Sendable {
             else { externalRecipients.append(r) }
         }
 
-        // 1. Local SQLite delivery into recipients' inboxes
+        // 1. Local SQLite delivery into recipients' inboxes (preserving verbatim RFC 5322 for IMAP inline images & multipart/related!)
+        let verbatimRaw = String(decoding: ZigveeMIME.normalizeLineEndings(rawData), as: UTF8.self)
         var deliveredUsers: Set<Int64> = []
         for rcpt in localRecipients {
             guard let uid = findApprovedUser(forEmail: rcpt), !deliveredUsers.contains(uid) else { continue }
@@ -1434,13 +1499,14 @@ final class BuiltInMailServer: @unchecked Sendable {
                 userId: uid,
                 folder: "inbox",
                 parsed: parsed,
-                isRead: false
+                isRead: false,
+                rawRFC822: verbatimRaw
             )
         }
 
         // 2. If submitted by an authenticated user, store Sent copy & relay external recipients
         if let auth = authedUser {
-            _ = storeEmailInSQLite(userId: auth.id, folder: "sent", parsed: parsed, isRead: true)
+            _ = storeEmailInSQLite(userId: auth.id, folder: "sent", parsed: parsed, isRead: true, rawRFC822: verbatimRaw)
             if !externalRecipients.isEmpty {
                 let fromAddr = "\(auth.username)@\(config.mailDomain)"
                 let results = ZigveeSMTPClient.deliverExternal(
@@ -2096,12 +2162,13 @@ final class BuiltInMailServer: @unchecked Sendable {
                     dbLock.lock()
                     if let handle = self.db {
                         var aStmt: OpaquePointer?
-                        if sqlite3_prepare_v2(handle, "INSERT INTO attachments (email_id, filename, content_type, size_bytes, stored_name) VALUES (?, ?, ?, ?, ?)", -1, &aStmt, nil) == SQLITE_OK, let aStmt {
+                        if sqlite3_prepare_v2(handle, "INSERT INTO attachments (email_id, filename, content_type, content_id, size_bytes, stored_name) VALUES (?, ?, ?, ?, ?, ?)", -1, &aStmt, nil) == SQLITE_OK, let aStmt {
                             sqlite3_bind_int64(aStmt, 1, eid)
                             sqlite3_bind_text(aStmt, 2, att.filename, -1, Self.transient)
                             sqlite3_bind_text(aStmt, 3, att.contentType, -1, Self.transient)
-                            sqlite3_bind_int64(aStmt, 4, Int64(att.data.count))
-                            sqlite3_bind_text(aStmt, 5, stored, -1, Self.transient)
+                            sqlite3_bind_text(aStmt, 4, att.contentId, -1, Self.transient)
+                            sqlite3_bind_int64(aStmt, 5, Int64(att.data.count))
+                            sqlite3_bind_text(aStmt, 6, stored, -1, Self.transient)
                             _ = sqlite3_step(aStmt)
                             sqlite3_finalize(aStmt)
                         }
@@ -2144,25 +2211,27 @@ final class BuiltInMailServer: @unchecked Sendable {
 
     private func fetchAttachments(emailId: Int64) -> [ParsedEmailAttachment] {
         dbLock.lock()
-        var meta: [(String, String, String)] = []
+        var meta: [(String, String, String, String)] = []
         if let db {
             var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "SELECT filename, content_type, stored_name FROM attachments WHERE email_id = ? ORDER BY id ASC", -1, &stmt, nil) == SQLITE_OK, let stmt {
+            if sqlite3_prepare_v2(db, "SELECT filename, content_type, stored_name, content_id FROM attachments WHERE email_id = ? ORDER BY id ASC", -1, &stmt, nil) == SQLITE_OK, let stmt {
                 sqlite3_bind_int64(stmt, 1, emailId)
                 while sqlite3_step(stmt) == SQLITE_ROW {
                     let fn = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? "attachment.bin"
                     let ct = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? "application/octet-stream"
                     let sn = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
-                    meta.append((fn, ct, sn))
+                    let cid = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
+                    meta.append((fn, ct, sn, cid))
                 }
                 sqlite3_finalize(stmt)
             }
         }
         dbLock.unlock()
 
-        return meta.compactMap { (fn, ct, sn) in
+        return meta.compactMap { (fn, ct, sn, cid) in
             guard !sn.isEmpty, let d = try? Data(contentsOf: attachmentsDir.appendingPathComponent(sn)) else { return nil }
-            return ParsedEmailAttachment(filename: fn, contentType: ct, data: d)
+            let effCT = (ct.isEmpty || ct == "application/octet-stream") ? WebSuiteAPI.guessMimeType(for: fn) : ct
+            return ParsedEmailAttachment(filename: fn, contentType: effCT, data: d, contentId: cid)
         }
     }
 
