@@ -455,7 +455,7 @@ struct SavedChatSession: Codable, Identifiable, Equatable {
         title = try c.decode(String.self, forKey: .title)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
-        modelName = try c.decodeIfPresent(String.self, forKey: .modelName) ?? "Local AI"
+        modelName = try c.decodeIfPresent(String.self, forKey: .modelName) ?? "Zigvee"
         messages = try c.decodeIfPresent([PersistedChatMessage].self, forKey: .messages) ?? []
         folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false

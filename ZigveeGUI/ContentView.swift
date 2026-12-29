@@ -617,7 +617,7 @@ struct ContentView: View {
                         ? "Listening… speak now"
                         : (viewModel.isMediaMode
                             ? "Describe an image to generate with \(viewModel.activeMediaModelDisplayName)…"
-                            : "Message Local AI…"),
+                            : "Message Zigvee…"),
                     text: $viewModel.inputText,
                     axis: .vertical
                 )
@@ -774,6 +774,90 @@ private struct InlineGeneratedImagesView: View {
     }
 }
 
+/// A reply with its Markdown formatting. Everything between code blocks is one `Text`, so it can be selected in one go.
+/// Equatable so that streaming one reply does not lay out all the others again.
+private struct MarkdownReply: View, Equatable {
+    let content: String
+    var size: CGFloat = NSFont.preferredFont(forTextStyle: .body).pointSize
+
+    private enum Part {
+        case text(AttributedString)
+        case code(language: String, text: String)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                switch part {
+                case .text(let text):
+                    Text(text)
+                        .font(.system(size: size))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case .code(let language, let text):
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !language.isEmpty {
+                            Text(language)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(text)
+                                .font(.system(size: size - 1, design: .monospaced))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: true, vertical: true)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.secondary.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
+    }
+
+    private var parts: [Part] {
+        var out: [Part] = []
+        var text = AttributedString()
+        var previousWasItem = false
+        func flush() {
+            if !text.characters.isEmpty { out.append(.text(text)) }
+            text = AttributedString()
+        }
+        for block in ChatMarkdown.blocks(content) {
+            var piece: AttributedString
+            var isItem = false
+            switch block {
+            case .code(let language, let code):
+                flush()
+                out.append(.code(language: language, text: code))
+                previousWasItem = false
+                continue
+            case .paragraph(let words):
+                piece = ChatMarkdown.inline(words)
+            case .heading(let level, let words):
+                piece = ChatMarkdown.inline(words)
+                piece.font = .system(size: size + CGFloat(max(0, 4 - level) * 2), weight: .bold)
+            case .item(let indent, let marker, let words):
+                piece = AttributedString(String(repeating: "    ", count: indent) + marker + " ") + ChatMarkdown.inline(words)
+                isItem = true
+            case .quote(let words):
+                piece = ChatMarkdown.inline(words)
+                piece.foregroundColor = .secondary
+            case .rule:
+                piece = AttributedString("────────")
+                piece.foregroundColor = .secondary
+            }
+            if !text.characters.isEmpty { text += AttributedString(isItem && previousWasItem ? "\n" : "\n\n") }
+            text += piece
+            previousWasItem = isItem
+        }
+        flush()
+        return out
+    }
+}
+
 private struct MessageBubble: View {
     let item: ChatMessageItem
     var isStreaming: Bool = false
@@ -858,9 +942,8 @@ private struct MessageBubble: View {
                                 InlineGeneratedImagesView(paths: item.generatedImagePaths)
                             }
                             if !item.content.isEmpty {
-                                Text(item.content)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                MarkdownReply(content: item.content)
+                                    .equatable()
                             }
                         }
 
@@ -4953,11 +5036,9 @@ struct SubConversationWindowView: View {
                     }
 
                     ScrollView {
-                        Text(parent.content)
-                            .font(.caption)
+                        MarkdownReply(content: parent.content, size: NSFont.preferredFont(forTextStyle: .caption1).pointSize)
+                            .equatable()
                             .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxHeight: showParentFull ? 200 : 68)
                 }
