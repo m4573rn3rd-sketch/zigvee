@@ -2334,4 +2334,195 @@ final class LinuxCoreTests: XCTestCase {
 
         XCTAssertTrue(imapCmd("N31", "LOGOUT").last?.hasPrefix("N31 OK ") == true)
     }
+
+    func testInlineCIDHTMLImagesPreservedOverSMTPIMAPAndResolvedInWebmail() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zigvee-cid-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // 1. Parse multipart/related with Content-ID and application/octet-stream PNG
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02])
+        let pngB64 = pngBytes.base64EncodedString()
+        let rawEmail = [
+            "From: sender@example.org",
+            "To: zigvee@zigvee.com",
+            "Subject: Inline Logo Verification",
+            "MIME-Version: 1.0",
+            "Content-Type: multipart/related; boundary=\"REL_BOUNDARY\"",
+            "",
+            "--REL_BOUNDARY",
+            "Content-Type: text/html; charset=utf-8",
+            "",
+            "<html><body><img src=\"cid:logo12345\" alt=\"Logo\"><p>Hello HTML</p></body></html>",
+            "--REL_BOUNDARY",
+            "Content-Type: application/octet-stream; name=\"header.png\"",
+            "Content-ID: <logo12345>",
+            "Content-Disposition: inline; filename=\"header.png\"",
+            "Content-Transfer-Encoding: base64",
+            "",
+            pngB64,
+            "--REL_BOUNDARY--",
+            ""
+        ].joined(separator: "\r\n")
+
+        let parsed = ZigveeMIME.parse(rawData: Data(rawEmail.utf8))
+        XCTAssertEqual(parsed.attachments.count, 1)
+        XCTAssertEqual(parsed.attachments.first?.contentId, "logo12345")
+        XCTAssertEqual(parsed.attachments.first?.contentType, "image/png")
+
+        // 2. Built RFC 5322 fallback keeps multipart/related + Content-ID
+        let rebuilt = String(decoding: ZigveeMIME.buildRFC5322(
+            from: parsed.from, to: parsed.to, subject: parsed.subject,
+            messageId: "<cid-1@zigvee.com>", bodyText: parsed.bodyText,
+            bodyHTML: parsed.bodyHTML, attachments: parsed.attachments
+        ), as: UTF8.self)
+        XCTAssertTrue(rebuilt.contains("multipart/related"))
+        XCTAssertTrue(rebuilt.contains("Content-ID: <logo12345>"))
+
+        // 3. Deliver via SMTP -> verify IMAP preserves raw Content-ID AND Webmail resolves cid: to data:image/png;base64,...
+        let dbURL = tmp.appendingPathComponent("cid.db")
+        let store = try SQLiteStore(databaseURL: dbURL)
+        try store.upsertUser(username: "zigvee", password: "cid-test-password-1", role: "admin")
+        store.close()
+
+        func freePort() -> UInt16 {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = 0
+            _ = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    #if canImport(Darwin)
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif os(Windows)
+                    zvBind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
+                }
+            }
+            var bound = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &bound) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+            }
+            return UInt16(bigEndian: bound.sin_port)
+        }
+
+        let smtpPort = freePort()
+        let imapPort = freePort()
+        let webPort = freePort()
+
+        let mailServer = BuiltInMailServer(config: BuiltInMailServerConfig(
+            host: "127.0.0.1", mailDomain: "zigvee.com", databaseURL: dbURL,
+            smtpPort: smtpPort, submissionPort: 0, imapsPort: 0, imapPort: imapPort
+        ))
+        try mailServer.start()
+        defer { mailServer.stop() }
+
+        let webServer = BuiltInWebServer(config: BuiltInWebServerConfig(
+            host: "127.0.0.1", port: webPort, rootDirectory: tmp,
+            databasePath: dbURL, apiSeedUser: "zigvee", apiSeedPassword: "cid-test-password-1"
+        ))
+        try webServer.start()
+        defer { webServer.stop() }
+
+        func connectLocal(port: UInt16) throws -> (Int32, MailSocketStream) {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = port.bigEndian
+            let rc = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard rc == 0 else { close(fd); throw NSError(domain: "CIDTest", code: 1) }
+            var tv = timeval(tv_sec: 10, tv_usec: 0)
+            _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            return (fd, MailSocketStream(fd: fd))
+        }
+
+        // SMTP inbound delivery
+        do {
+            let (fd, s) = try connectLocal(port: smtpPort)
+            defer { close(fd) }
+            _ = s.readLine()
+            s.write("EHLO remote.example\r\n")
+            while let l = s.readLine() { if l.hasPrefix("250 ") { break } }
+            s.write("MAIL FROM:<sender@example.org>\r\n"); _ = s.readLine()
+            s.write("RCPT TO:<zigvee@zigvee.com>\r\n"); _ = s.readLine()
+            s.write("DATA\r\n"); _ = s.readLine()
+            s.writeData(Data(rawEmail.utf8))
+            s.write("\r\n.\r\n")
+            XCTAssertTrue(s.readLine()?.hasPrefix("250 ") == true)
+            s.write("QUIT\r\n"); _ = s.readLine()
+        }
+
+        // IMAP FETCH BODY[] returns verbatim multipart/related + Content-ID
+        do {
+            let (fd, s) = try connectLocal(port: imapPort)
+            defer { close(fd) }
+            _ = s.readLine()
+            func cmd(_ tag: String, _ text: String) -> [String] {
+                s.write("\(tag) \(text)\r\n")
+                var lines: [String] = []
+                while let l = s.readLine() {
+                    lines.append(l)
+                    if l.hasPrefix("\(tag) ") { break }
+                }
+                return lines
+            }
+            XCTAssertTrue(cmd("C1", "LOGIN \"zigvee@zigvee.com\" \"cid-test-password-1\"").last?.hasPrefix("C1 OK ") == true)
+            XCTAssertTrue(cmd("C2", "SELECT INBOX").contains(where: { $0.contains("* 1 EXISTS") }))
+            let bodyResp = cmd("C3", "FETCH 1 (BODY.PEEK[])").joined(separator: "\n")
+            XCTAssertTrue(bodyResp.contains("multipart/related"))
+            XCTAssertTrue(bodyResp.contains("Content-ID: <logo12345>"))
+            _ = cmd("C4", "LOGOUT")
+        }
+
+        // Webmail GET /api/emails/1 resolves cid:logo12345 to data:image/png;base64,...
+        let loginURL = URL(string: "http://127.0.0.1:\(webServer.boundPort)/api/login")!
+        var loginReq = URLRequest(url: loginURL)
+        loginReq.httpMethod = "POST"
+        loginReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        loginReq.httpBody = Data("{\"username\":\"zigvee\",\"password\":\"cid-test-password-1\"}".utf8)
+        let sem1 = DispatchSemaphore(value: 0)
+        var cookieHeader = ""
+        URLSession.shared.dataTask(with: loginReq) { _, resp, _ in
+            if let http = resp as? HTTPURLResponse,
+               let sc = http.allHeaderFields["Set-Cookie"] as? String {
+                cookieHeader = sc.split(separator: ";").first.map(String.init) ?? ""
+            }
+            sem1.signal()
+        }.resume()
+        sem1.wait()
+        XCTAssertFalse(cookieHeader.isEmpty)
+
+        var getReq = URLRequest(url: URL(string: "http://127.0.0.1:\(webServer.boundPort)/api/emails/1")!)
+        getReq.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        let sem2 = DispatchSemaphore(value: 0)
+        var bodyHTML = ""
+        URLSession.shared.dataTask(with: getReq) { data, _, _ in
+            if let data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let email = obj["email"] as? [String: Any] {
+                bodyHTML = (email["body_html"] as? String) ?? ""
+            }
+            sem2.signal()
+        }.resume()
+        sem2.wait()
+        XCTAssertTrue(bodyHTML.contains("data:image/png;base64,\(pngB64)"))
+        XCTAssertFalse(bodyHTML.contains("cid:logo12345"))
+    }
 }
