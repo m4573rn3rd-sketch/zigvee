@@ -548,25 +548,25 @@ final class DesktopApp: @unchecked Sendable {
         }
         request.timeoutInterval = 6
         let done = DispatchSemaphore(value: 0)
-        var result: (models: [String], error: String?) = ([], nil)
+        let result = LockedValue<(models: [String], error: String?)>(([], nil))
         let task = URLSession.shared.dataTask(with: request) { data, response, error in
             defer { done.signal() }
             if let error {
-                result.error = "Could not reach the model server: \(error.localizedDescription)"
+                result.value.error = "Could not reach the model server: \(error.localizedDescription)"
                 return
             }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200, let data,
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let list = object["data"] as? [[String: Any]] else {
-                result.error = "The model server answered HTTP \(status) for /v1/models."
+                result.value.error = "The model server answered HTTP \(status) for /v1/models."
                 return
             }
-            result.models = list.compactMap { $0["id"] as? String }.sorted { $0.lowercased() < $1.lowercased() }
+            result.value.models = list.compactMap { $0["id"] as? String }.sorted { $0.lowercased() < $1.lowercased() }
         }
         task.resume()
         done.wait()
-        return result
+        return result.value
     }
 
     // MARK: - HTTP routing

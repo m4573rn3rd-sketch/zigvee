@@ -613,7 +613,11 @@ enum ConversationStore {
     static func save(_ messages: [[String: Any]], filename: String?, cwd: URL? = nil) throws -> URL {
         let outURL: URL
         if let filename, !filename.isEmpty {
-            outURL = expandPath(filename)
+            if let cwd, !filename.hasPrefix("/"), !filename.hasPrefix("~") {
+                outURL = cwd.appendingPathComponent(filename)
+            } else {
+                outURL = expandPath(filename)
+            }
         } else {
             let fmt = DateFormatter()
             fmt.dateFormat = "yyyyMMdd-HHmmss"

@@ -505,5 +505,38 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual((optimizerResp as? HTTPURLResponse)?.statusCode ?? 0, 200)
     }
 
+    func testLocalAI_Auto_CLIOptions_C21() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let modelsDir = tmp.appendingPathComponent("models")
+        try FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+
+        let modelFile = modelsDir.appendingPathComponent("model.gguf")
+        try "content".write(to: modelFile, atomically: true, encoding: .utf8)
+
+        let messages: [[String: Any]] = [
+            ["role": "user", "content": "Hello"],
+            ["role": "assistant", "content": "Hi"]
+        ]
+
+        // Test listGGUFModels
+        let modelURLs = ModelStore.listGGUFModels(in: modelsDir)
+        XCTAssertEqual(modelURLs.count, 1)
+        XCTAssertEqual(modelURLs[0].resolvingSymlinksInPath(), modelFile.resolvingSymlinksInPath())
+
+        // Test buildSystemMessage
+        let systemMessage = ConversationStore.buildSystemMessage(base: "base", toolsEnabled: true)
+        XCTAssertEqual(systemMessage["role"] as? String, "system")
+        XCTAssertEqual(systemMessage["content"] as? String, "base" + LocalTools.systemAddendum)
+
+        // Test save
+        let saveURL = try ConversationStore.save(messages, filename: "test.md", cwd: tmp)
+        let savedContent = try String(contentsOf: saveURL, encoding: .utf8)
+        XCTAssertTrue(savedContent.contains("## User\n\nHello\n"))
+        XCTAssertTrue(savedContent.contains("## Assistant\n\nHi\n"))
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 }

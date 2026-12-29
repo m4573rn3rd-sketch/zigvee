@@ -2529,3 +2529,17 @@ extension ZigveeDatabase {
         return input.components(separatedBy: allowedCharacterSet.inverted).joined()
     }
 }
+
+extension ZigveeDatabase {
+    func topTablesByRowCount(limit: Int = 5) -> [(table: String, count: Int)] {
+        let tableCounts = self.tableCounts()
+        let sortedTables = tableCounts.sorted { (a, b) in
+            if a.value == b.value {
+                return a.key < b.key
+            }
+            return a.value > b.value
+        }
+        let limitedTables = sortedTables.prefix(max(1, limit))
+        return limitedTables.map { (table: $0.key, count: $0.value) }
+    }
+}
