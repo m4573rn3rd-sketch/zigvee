@@ -20,6 +20,7 @@
 		A10000110000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
 		A100F0990000000000000001 /* WebSuiteAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F0990000000000000001 /* WebSuiteAPI.swift */; };
 		A100F09A0000000000000001 /* MailServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F09A0000000000000001 /* MailServer.swift */; };
+		A100F09B0000000000000001 /* DAVServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F09B0000000000000001 /* DAVServer.swift */; };
 		A100D0010000000000000001 /* DesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0010000000000000001 /* DesktopApp.swift */; };
 		A100D0030000000000000001 /* DesktopStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0030000000000000001 /* DesktopStudio.swift */; };
 		A100D0020000000000000001 /* DesktopProviders.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D0020000000000000001 /* DesktopProviders.swift */; };
@@ -65,6 +66,7 @@
 		B10000240000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
 		B100F0990000000000000001 /* WebSuiteAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F0990000000000000001 /* WebSuiteAPI.swift */; };
 		B100F09A0000000000000001 /* MailServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F09A0000000000000001 /* MailServer.swift */; };
+		B100F09B0000000000000001 /* DAVServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F09B0000000000000001 /* DAVServer.swift */; };
 		B10000310000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
 		B10000320000000000000001 /* ZigveeDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000140000000000000001 /* ZigveeDatabase.swift */; };
 		B10000330000000000000001 /* MusicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* MusicModels.swift */; };
@@ -119,6 +121,7 @@
 		C10000240000000000000001 /* WebServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* WebServer.swift */; };
 		C100F0990000000000000001 /* WebSuiteAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F0990000000000000001 /* WebSuiteAPI.swift */; };
 		C100F09A0000000000000001 /* MailServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F09A0000000000000001 /* MailServer.swift */; };
+		C100F09B0000000000000001 /* DAVServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F09B0000000000000001 /* DAVServer.swift */; };
 		C10000300000000000000001 /* SQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* SQLiteStore.swift */; };
 		C10000310000000000000001 /* ZigveeDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000140000000000000001 /* ZigveeDatabase.swift */; };
 		C10000320000000000000001 /* MusicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* MusicModels.swift */; };
@@ -180,6 +183,7 @@
 		A20000120000000000000001 /* WebServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebServer.swift; sourceTree = "<group>"; };
 		A200F0990000000000000001 /* WebSuiteAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSuiteAPI.swift; sourceTree = "<group>"; };
 		A200F09A0000000000000001 /* MailServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailServer.swift; sourceTree = "<group>"; };
+		A200F09B0000000000000001 /* DAVServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DAVServer.swift; sourceTree = "<group>"; };
 		A200D0010000000000000001 /* DesktopApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopApp.swift; sourceTree = "<group>"; };
 		A200D0030000000000000001 /* DesktopStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopStudio.swift; sourceTree = "<group>"; };
 		A200D0020000000000000001 /* DesktopProviders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopProviders.swift; sourceTree = "<group>"; };
@@ -297,6 +301,7 @@
 				A20000120000000000000001 /* WebServer.swift */,
 				A200F0990000000000000001 /* WebSuiteAPI.swift */,
 				A200F09A0000000000000001 /* MailServer.swift */,
+				A200F09B0000000000000001 /* DAVServer.swift */,
 				A200D0010000000000000001 /* DesktopApp.swift */,
 				A200D0030000000000000001 /* DesktopStudio.swift */,
 				A200D0020000000000000001 /* DesktopProviders.swift */,
@@ -522,6 +527,7 @@
 				A10000110000000000000001 /* WebServer.swift in Sources */,
 				A100F0990000000000000001 /* WebSuiteAPI.swift in Sources */,
 				A100F09A0000000000000001 /* MailServer.swift in Sources */,
+				A100F09B0000000000000001 /* DAVServer.swift in Sources */,
 				A100D0010000000000000001 /* DesktopApp.swift in Sources */,
 				A100D0030000000000000001 /* DesktopStudio.swift in Sources */,
 				A100D0020000000000000001 /* DesktopProviders.swift in Sources */,
@@ -574,6 +580,7 @@
 				B10000240000000000000001 /* WebServer.swift in Sources */,
 				B100F0990000000000000001 /* WebSuiteAPI.swift in Sources */,
 				B100F09A0000000000000001 /* MailServer.swift in Sources */,
+				B100F09B0000000000000001 /* DAVServer.swift in Sources */,
 				B10000310000000000000001 /* SQLiteStore.swift in Sources */,
 				B10000320000000000000001 /* ZigveeDatabase.swift in Sources */,
 				B10000330000000000000001 /* MusicModels.swift in Sources */,
@@ -628,6 +635,7 @@
 				C10000240000000000000001 /* WebServer.swift in Sources */,
 				C100F0990000000000000001 /* WebSuiteAPI.swift in Sources */,
 				C100F09A0000000000000001 /* MailServer.swift in Sources */,
+				C100F09B0000000000000001 /* DAVServer.swift in Sources */,
 				C10000300000000000000001 /* SQLiteStore.swift in Sources */,
 				C10000310000000000000001 /* ZigveeDatabase.swift in Sources */,
 				C10000320000000000000001 /* MusicModels.swift in Sources */,

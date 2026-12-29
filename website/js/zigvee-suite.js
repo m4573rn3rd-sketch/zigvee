@@ -55,6 +55,9 @@ document.addEventListener("DOMContentLoaded", () => {
   } else if (page === "files") {
     startPresenceHeartbeat();
     initFilesPage();
+  } else if (page === "calendar") {
+    startPresenceHeartbeat();
+    initCalendarPage();
   } else if (page === "security") {
     startPresenceHeartbeat();
     initSecurityPage();
@@ -2218,6 +2221,8 @@ async function initWebmail() {
     starred: "Starred",
     sent: "Sent",
     drafts: "Drafts",
+    archive: "Archive",
+    junk: "Junk",
     trash: "Trash",
   };
 
@@ -2847,6 +2852,8 @@ async function initWebmail() {
         { key: "inbox", name: "Inbox" },
         { key: "sent", name: "Sent" },
         { key: "drafts", name: "Drafts" },
+        { key: "archive", name: "Archive" },
+        { key: "junk", name: "Junk" },
         { key: "trash", name: "Trash" },
         ...customFolders.map((f) => ({ key: f.key, name: f.name })),
       ];
@@ -2983,6 +2990,30 @@ async function initWebmail() {
 
           a.append(nameSpan, sizeSpan);
           chips.appendChild(a);
+          if (String(att.filename || "").toLowerCase().endsWith(".ics") || String(att.content_type || "").toLowerCase().includes("text/calendar")) {
+            const calBtn = document.createElement("button");
+            calBtn.type = "button";
+            calBtn.className = "nav-btn";
+            calBtn.textContent = "+ Add to Calendar";
+            calBtn.addEventListener("click", async () => {
+              calBtn.disabled = true;
+              calBtn.textContent = "Adding...";
+              try {
+                const rawRes = await fetch(att.url, { credentials: "same-origin" });
+                const icsText = await rawRes.text();
+                const impRes = await fetch("/api/calendar/import-ics", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  credentials: "same-origin",
+                  body: JSON.stringify({ ics: icsText }),
+                });
+                calBtn.textContent = impRes.ok ? "Added to Calendar" : "Import failed";
+              } catch {
+                calBtn.textContent = "Import failed";
+              }
+            });
+            chips.appendChild(calBtn);
+          }
         });
 
         attBox.appendChild(chips);
@@ -3172,6 +3203,52 @@ async function initWebmail() {
   }
 
   refreshBtn.addEventListener("click", () => loadFolder(currentFolder));
+
+  const deliveryLogsBtn = document.getElementById("delivery-logs-btn");
+  if (deliveryLogsBtn) {
+    deliveryLogsBtn.addEventListener("click", async () => {
+      showViewer();
+      viewerEl.replaceChildren();
+      const hdr = document.createElement("div");
+      hdr.className = "pane-header";
+      const h2 = document.createElement("h2");
+      h2.className = "pane-title";
+      h2.textContent = "Outbound Delivery Logs";
+      hdr.appendChild(h2);
+      viewerEl.appendChild(hdr);
+      try {
+        const res = await fetch("/api/emails/delivery-logs", { credentials: "same-origin" });
+        const d = await res.json();
+        const logs = d.logs || [];
+        if (logs.length === 0) {
+          const p = document.createElement("p");
+          p.className = "mail-empty";
+          p.textContent = "No outbound delivery logs recorded yet.";
+          viewerEl.appendChild(p);
+          return;
+        }
+        const wrap = document.createElement("div");
+        wrap.className = "cal-list";
+        logs.forEach((lg) => {
+          const row = document.createElement("div");
+          row.className = "cal-item";
+          const info = document.createElement("div");
+          const t = document.createElement("div");
+          t.className = "cal-item-title";
+          t.textContent = `[${String(lg.status || "").toUpperCase()}] ${lg.recipient} — ${lg.subject || "(no subject)"}`;
+          const m = document.createElement("div");
+          m.className = "cal-item-meta";
+          m.textContent = `${lg.created_at || ""} · ${lg.detail || ""}`;
+          info.append(t, m);
+          row.appendChild(info);
+          wrap.appendChild(row);
+        });
+        viewerEl.appendChild(wrap);
+      } catch {
+        renderViewerEmpty("Failed to load delivery logs.");
+      }
+    });
+  }
 
   emptyTrashBtn.addEventListener("click", async () => {
     const res = await fetch("/api/emails/empty-trash", {
@@ -5149,4 +5226,244 @@ async function initFilesPage() {
 
   syncTabUI();
   await loadDrive();
+}
+
+async function initCalendarPage() {
+  const navUserEl = document.getElementById("nav-username");
+  const feedbackEl = document.getElementById("cal-feedback");
+  const eventsListEl = document.getElementById("cal-events-list");
+  const contactsListEl = document.getElementById("cal-contacts-list");
+  const calSelectEl = document.getElementById("cal-calendar");
+  const eventForm = document.getElementById("cal-event-form");
+  const contactForm = document.getElementById("cal-contact-form");
+  const newCalBtn = document.getElementById("cal-new-calendar-btn");
+  const refreshBtn = document.getElementById("cal-refresh-btn");
+  const caldavUrlEl = document.getElementById("dav-caldav-url");
+  const carddavUrlEl = document.getElementById("dav-carddav-url");
+
+  const setFeedback = (msg) => {
+    if (!feedbackEl) return;
+    feedbackEl.textContent = msg;
+    feedbackEl.hidden = !msg;
+  };
+
+  try {
+    const meRes = await fetch("/api/me", { credentials: "same-origin" });
+    if (!meRes.ok) {
+      window.location.href = "/portal.html";
+      return;
+    }
+    const me = await meRes.json();
+    if (navUserEl) navUserEl.textContent = me.email || me.username;
+    if (me.is_admin) {
+      document.querySelectorAll("[data-admin-only]").forEach((el) => { el.hidden = false; });
+    }
+  } catch {
+    window.location.href = "/portal.html";
+    return;
+  }
+
+  const panels = {
+    events: document.getElementById("cal-panel-events"),
+    contacts: document.getElementById("cal-panel-contacts"),
+    setup: document.getElementById("cal-panel-setup"),
+  };
+  document.querySelectorAll("[data-cal-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.calTab;
+      document.querySelectorAll("[data-cal-tab]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      Object.entries(panels).forEach(([k, p]) => { if (p) p.hidden = k !== target; });
+    });
+  });
+
+  const loadCalendar = async () => {
+    const res = await fetch("/api/calendar/events", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (caldavUrlEl && data.caldav_url) caldavUrlEl.textContent = data.caldav_url;
+    if (carddavUrlEl && data.carddav_url) carddavUrlEl.textContent = data.carddav_url;
+
+    if (calSelectEl && Array.isArray(data.calendars)) {
+      const prev = calSelectEl.value;
+      calSelectEl.replaceChildren();
+      data.calendars.forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = String(c.id);
+        opt.textContent = c.name;
+        calSelectEl.appendChild(opt);
+      });
+      if (prev) calSelectEl.value = prev;
+    }
+
+    if (eventsListEl) {
+      eventsListEl.replaceChildren();
+      const events = data.events || [];
+      if (events.length === 0) {
+        const p = document.createElement("p");
+        p.className = "mail-empty";
+        p.textContent = "No events or reminders yet. Add one here or from Apple Calendar / Reminders.";
+        eventsListEl.appendChild(p);
+      } else {
+        events.forEach((ev) => {
+          const row = document.createElement("div");
+          row.className = "cal-item";
+          if (ev.calendar_color) row.style.borderLeftColor = ev.calendar_color;
+
+          const info = document.createElement("div");
+          const title = document.createElement("div");
+          title.className = "cal-item-title";
+          const prefix = ev.component_type === "VTODO" ? "[Reminder] " : "";
+          title.textContent = `${prefix}${ev.summary || "(Untitled)"}`;
+
+          const meta = document.createElement("div");
+          meta.className = "cal-item-meta";
+          const pieces = [ev.calendar_name, ev.dtstart, ev.location].filter(Boolean);
+          meta.textContent = pieces.join(" · ");
+
+          info.append(title, meta);
+          if (ev.description) {
+            const desc = document.createElement("div");
+            desc.className = "cal-item-meta";
+            desc.textContent = ev.description;
+            info.appendChild(desc);
+          }
+
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "nav-btn nav-btn-danger";
+          del.textContent = "Delete";
+          del.addEventListener("click", async () => {
+            await fetch(`/api/calendar/events/${ev.id}`, { method: "DELETE", credentials: "same-origin" });
+            setFeedback("Deleted calendar item.");
+            await loadCalendar();
+          });
+
+          row.append(info, del);
+          eventsListEl.appendChild(row);
+        });
+      }
+    }
+  };
+
+  const loadContacts = async () => {
+    const res = await fetch("/api/contacts", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!contactsListEl) return;
+    contactsListEl.replaceChildren();
+    const list = data.contacts || [];
+    if (list.length === 0) {
+      const p = document.createElement("p");
+      p.className = "mail-empty";
+      p.textContent = "No contacts yet. Add one here or sync from Apple Contacts.";
+      contactsListEl.appendChild(p);
+      return;
+    }
+    list.forEach((ct) => {
+      const row = document.createElement("div");
+      row.className = "cal-item";
+      const info = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "cal-item-title";
+      name.textContent = ct.full_name || ct.email || "(Unnamed)";
+      const meta = document.createElement("div");
+      meta.className = "cal-item-meta";
+      meta.textContent = [ct.email, ct.phone, ct.org].filter(Boolean).join(" · ");
+      info.append(name, meta);
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "nav-btn nav-btn-danger";
+      del.textContent = "Delete";
+      del.addEventListener("click", async () => {
+        await fetch(`/api/contacts/${ct.id}`, { method: "DELETE", credentials: "same-origin" });
+        setFeedback("Deleted contact.");
+        await loadContacts();
+      });
+
+      row.append(info, del);
+      contactsListEl.appendChild(row);
+    });
+  };
+
+  if (eventForm) {
+    eventForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const payload = {
+        component_type: document.getElementById("cal-type").value,
+        calendar_id: Number(calSelectEl.value || 0) || undefined,
+        summary: document.getElementById("cal-summary").value.trim(),
+        dtstart: document.getElementById("cal-start").value,
+        dtend: document.getElementById("cal-end").value,
+        location: document.getElementById("cal-location").value.trim(),
+        description: document.getElementById("cal-desc").value.trim(),
+      };
+      const res = await fetch("/api/calendar/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        eventForm.reset();
+        setFeedback("Saved! It will sync automatically to Apple Calendar / Reminders.");
+        await loadCalendar();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setFeedback(err.error || "Could not save event.");
+      }
+    });
+  }
+
+  if (contactForm) {
+    contactForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const payload = {
+        full_name: document.getElementById("ct-name").value.trim(),
+        email: document.getElementById("ct-email").value.trim(),
+        phone: document.getElementById("ct-phone").value.trim(),
+        org: document.getElementById("ct-org").value.trim(),
+      };
+      const res = await fetch("/api/contacts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        contactForm.reset();
+        setFeedback("Contact saved! It will sync automatically to Apple Contacts.");
+        await loadContacts();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setFeedback(err.error || "Could not save contact.");
+      }
+    });
+  }
+
+  if (newCalBtn) {
+    newCalBtn.addEventListener("click", async () => {
+      const name = window.prompt("New calendar name (e.g. Work, Family):");
+      if (!name || !name.trim()) return;
+      const res = await fetch("/api/calendar/calendars", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      if (res.ok) {
+        setFeedback(`Created calendar "${name.trim()}".`);
+        await loadCalendar();
+      }
+    });
+  }
+
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", () => {
+      loadCalendar();
+      loadContacts();
+    });
+  }
+
+  await Promise.all([loadCalendar(), loadContacts()]);
 }

@@ -271,6 +271,19 @@ final class MailSocketStream {
         return Data(out)
     }
 
+    /// Waits up to `timeoutMs` milliseconds for incoming bytes on the socket (used by RFC 2177 IMAP IDLE).
+    func waitForReadable(timeoutMs: Int32) -> Bool {
+        if !buffer.isEmpty { return true }
+        #if os(Windows)
+        usleep(useconds_t(max(1, timeoutMs) * 1000))
+        return true
+        #else
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let rc = poll(&pfd, 1, timeoutMs)
+        return rc > 0
+        #endif
+    }
+
     @discardableResult
     func write(_ text: String) -> Bool {
         writeData(Data(text.utf8))
@@ -1581,7 +1594,7 @@ final class BuiltInMailServer: @unchecked Sendable {
     }
 
     private func imapCapabilityString(stream: MailSocketStream) -> String {
-        "IMAP4rev1 LITERAL+ UIDPLUS MOVE ID NAMESPACE AUTH=PLAIN" + ((!stream.isTLS && currentTLSContext() != nil) ? " STARTTLS" : "")
+        "IMAP4rev1 LITERAL+ UIDPLUS MOVE IDLE SPECIAL-USE ID NAMESPACE AUTH=PLAIN" + ((!stream.isTLS && currentTLSContext() != nil) ? " STARTTLS" : "")
     }
 
     private func handleIMAPSession(stream: MailSocketStream) {
@@ -1613,6 +1626,36 @@ final class BuiltInMailServer: @unchecked Sendable {
                     stream.write("* \(count) EXISTS\r\n")
                 }
                 stream.write("\(tag) OK \(cmd) completed\r\n")
+
+            case "IDLE":
+                guard let user = authedUser else { stream.write("\(tag) NO Not authenticated\r\n"); continue }
+                guard stream.write("+ idling\r\n") else { return }
+                let idleFolder = selectedFolder ?? "inbox"
+                var lastStats = fetchMailboxStats(userId: user.id, folder: idleFolder)
+                let idleDeadline = Date().addingTimeInterval(29 * 60)
+                var clientClosed = false
+                while isRunning && Date() < idleDeadline {
+                    if stream.waitForReadable(timeoutMs: 500) {
+                        guard let line = stream.readLine() else {
+                            clientClosed = true
+                            break
+                        }
+                        if line.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "DONE" {
+                            break
+                        }
+                    } else if selectedFolder != nil {
+                        let cur = fetchMailboxStats(userId: user.id, folder: idleFolder)
+                        if cur.count != lastStats.count || cur.maxId != lastStats.maxId {
+                            lastStats = cur
+                            if !stream.write("* \(cur.count) EXISTS\r\n") {
+                                clientClosed = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if clientClosed { return }
+                stream.write("\(tag) OK IDLE terminated\r\n")
 
             case "LOGOUT":
                 stream.write("* BYE Zigvee IMAP logging out\r\n\(tag) OK LOGOUT completed\r\n")
@@ -2216,6 +2259,23 @@ final class BuiltInMailServer: @unchecked Sendable {
         return emailId
     }
 
+    private func fetchMailboxStats(userId: Int64, folder: String) -> (count: Int, maxId: Int64) {
+        dbLock.lock()
+        defer { dbLock.unlock() }
+        guard let db else { return (0, 0) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM emails WHERE user_id = ? AND folder = ?", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return (0, 0)
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, userId)
+        sqlite3_bind_text(stmt, 2, folder, -1, Self.transient)
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            return (Int(sqlite3_column_int(stmt, 0)), sqlite3_column_int64(stmt, 1))
+        }
+        return (0, 0)
+    }
+
     private func fetchEmails(userId: Int64, folder: String) -> [IMAPEmailRow] {
         dbLock.lock()
         defer { dbLock.unlock() }
@@ -2469,6 +2529,8 @@ final class BuiltInMailServer: @unchecked Sendable {
             ("Sent", "\\Sent"),
             ("Drafts", "\\Drafts"),
             ("Trash", "\\Trash"),
+            ("Junk", "\\Junk"),
+            ("Archive", "\\Archive"),
             ("Notes", nil)
         ]
         var seen = Set(entries.map { $0.name.lowercased() })
@@ -2780,6 +2842,8 @@ final class BuiltInMailServer: @unchecked Sendable {
         case "sent", "sent messages", "sent items": return "sent"
         case "drafts", "draft": return "drafts"
         case "trash", "deleted", "deleted messages", "deleted items": return "trash"
+        case "junk", "spam", "junk email", "junk e-mail": return "junk"
+        case "archive", "archived", "all mail": return "archive"
         default: return cleaned
         }
     }
