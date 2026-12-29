@@ -875,7 +875,7 @@ private enum ScreenshotExporter {
         )
         window.appearance = nsApp
         window.backgroundColor = .windowBackgroundColor
-        window.title = "Local AI"
+        window.title = "Zigvee"
         window.contentView = hosting
         window.orderFront(nil)
 

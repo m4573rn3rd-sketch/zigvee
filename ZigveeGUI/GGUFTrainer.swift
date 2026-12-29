@@ -928,7 +928,7 @@ final class SwiftLlamaModel {
 final class GGUFTrainerViewModel: ObservableObject {
     @Published var config = GGUFTrainingConfig()
     @Published var datasetText: String = """
-    User: Hello! Who built Local AI?
+    User: Hello! Who built Zigvee?
     Assistant: Zigvee is a native macOS Swift app built by Brandon McClain that runs GGUF models on Apple Silicon Metal.
 
     User: What can Zigvee do?
