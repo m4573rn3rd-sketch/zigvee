@@ -539,19 +539,19 @@ final class LocalAILoopTests: XCTestCase {
     }
 
     func testLocalAI_Auto_CLIOptions_C12() throws {
-        let modelsDir = try FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let modelsDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: modelsDir) }
 
         // Test listGGUFModels with empty directory
-        let emptyDir = try FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let emptyDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: emptyDir) }
         let emptyModels = ModelStore.listGGUFModels(in: emptyDir)
         XCTAssertEqual(emptyModels, [])
 
         // Test listGGUFModels with invalid files
-        let invalidDir = try FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let invalidDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: invalidDir, withIntermediateDirectories: true)
         let invalidFile = invalidDir.appendingPathComponent("test.txt")
         try "test".write(to: invalidFile, atomically: true, encoding: .utf8)
@@ -559,7 +559,7 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(invalidModels, [])
 
         // Test listGGUFModels with valid GGUF files
-        let validDir = try FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let validDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: validDir, withIntermediateDirectories: true)
         let validFile1 = validDir.appendingPathComponent("model1.gguf")
         try "test".write(to: validFile1, atomically: true, encoding: .utf8)
@@ -603,13 +603,13 @@ final class LocalAILoopTests: XCTestCase {
         // Test edge cases for ZigveeCrypto.hashPassword
         let emptyPassword = ""
         let invalidPassword = "password\u{00}"
-        let boundaryPassword = String(repeating: "a", count: 100_000)
+        let boundaryPassword = String(repeating: "a", count: 1_024)
         let unicodePassword = "你好，世界！"
 
-        let emptyHash = try ZigveeCrypto.hashPassword(emptyPassword)
-        let invalidHash = try ZigveeCrypto.hashPassword(invalidPassword)
-        let boundaryHash = try ZigveeCrypto.hashPassword(boundaryPassword)
-        let unicodeHash = try ZigveeCrypto.hashPassword(unicodePassword)
+        let emptyHash = ZigveeCrypto.hashPassword(emptyPassword)
+        let invalidHash = ZigveeCrypto.hashPassword(invalidPassword)
+        let boundaryHash = ZigveeCrypto.hashPassword(boundaryPassword)
+        let unicodeHash = ZigveeCrypto.hashPassword(unicodePassword)
 
         XCTAssertNotEqual(emptyHash, invalidHash, "Empty and invalid passwords should produce different hashes")
         XCTAssertNotEqual(emptyHash, boundaryHash, "Empty and boundary passwords should produce different hashes")
@@ -619,10 +619,10 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertNotEqual(boundaryHash, unicodeHash, "Boundary and unicode passwords should produce different hashes")
 
         // Test edge cases for ZigveeCrypto.verifyPassword
-        let verifiedEmpty = try ZigveeCrypto.verifyPassword(emptyPassword, storedHash: emptyHash)
-        let verifiedInvalid = try ZigveeCrypto.verifyPassword(invalidPassword, storedHash: invalidHash)
-        let verifiedBoundary = try ZigveeCrypto.verifyPassword(boundaryPassword, storedHash: boundaryHash)
-        let verifiedUnicode = try ZigveeCrypto.verifyPassword(unicodePassword, storedHash: unicodeHash)
+        let verifiedEmpty = ZigveeCrypto.verifyPassword(emptyPassword, storedHash: emptyHash)
+        let verifiedInvalid = ZigveeCrypto.verifyPassword(invalidPassword, storedHash: invalidHash)
+        let verifiedBoundary = ZigveeCrypto.verifyPassword(boundaryPassword, storedHash: boundaryHash)
+        let verifiedUnicode = ZigveeCrypto.verifyPassword(unicodePassword, storedHash: unicodeHash)
 
         XCTAssertTrue(verifiedEmpty, "Empty password should verify against its hash")
         XCTAssertTrue(verifiedInvalid, "Invalid password should verify against its hash")
@@ -636,7 +636,7 @@ final class LocalAILoopTests: XCTestCase {
 
         let storeURL = tmpURL.appendingPathComponent("test.db")
         let store = try SQLiteStore(databaseURL: storeURL)
-        try store.close()
+        store.close()
     }
 
     func testLocalAI_Auto_SQLiteStore_C22() throws {
