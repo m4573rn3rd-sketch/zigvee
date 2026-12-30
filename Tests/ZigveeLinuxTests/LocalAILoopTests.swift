@@ -639,6 +639,40 @@ final class LocalAILoopTests: XCTestCase {
         try store.close()
     }
 
+    func testLocalAI_Auto_SQLiteStore_C22() throws {
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dbURL) }
+        let store = try SQLiteStore(databaseURL: dbURL)
+
+        // Test upsertUser with empty inputs
+        do {
+            try store.upsertUser(username: "", password: "")
+            XCTFail("Expected error for empty inputs")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "SQLiteStore")
+            XCTAssertEqual(error.code, 400)
+            XCTAssertEqual(error.userInfo[NSLocalizedDescriptionKey] as? String, "Username and password cannot be empty.")
+        }
+
+        // Test upsertUser with boundary values
+        try store.upsertUser(username: "a", password: "a", role: "admin")
+
+        // Test upsertUser with Unicode
+        try store.upsertUser(username: "user\u{2603}", password: "pass\u{2603}", role: "admin")
+
+        // Test authenticate with boundary values
+        let user = "user"
+        let password = "pass"
+        try store.upsertUser(username: user, password: password)
+        XCTAssertEqual(store.authenticate(username: user, password: password), user)
+
+        // Test authenticate with Unicode
+        let unicodeUser = "user\u{2603}"
+        let unicodePassword = "pass\u{2603}"
+        try store.upsertUser(username: unicodeUser, password: unicodePassword)
+        XCTAssertEqual(store.authenticate(username: unicodeUser, password: unicodePassword), unicodeUser)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 
     func testChatMarkdownBlocks() {
