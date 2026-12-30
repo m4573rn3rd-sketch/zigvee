@@ -538,6 +538,67 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertTrue(savedContent.contains("## Assistant\n\nHi\n"))
     }
 
+    func testLocalAI_Auto_CLIOptions_C12() throws {
+        let modelsDir = try FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: modelsDir) }
+
+        // Test listGGUFModels with empty directory
+        let emptyDir = try FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: emptyDir) }
+        let emptyModels = ModelStore.listGGUFModels(in: emptyDir)
+        XCTAssertEqual(emptyModels, [])
+
+        // Test listGGUFModels with invalid files
+        let invalidDir = try FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: invalidDir, withIntermediateDirectories: true)
+        let invalidFile = invalidDir.appendingPathComponent("test.txt")
+        try "test".write(to: invalidFile, atomically: true, encoding: .utf8)
+        let invalidModels = ModelStore.listGGUFModels(in: invalidDir)
+        XCTAssertEqual(invalidModels, [])
+
+        // Test listGGUFModels with valid GGUF files
+        let validDir = try FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: validDir, withIntermediateDirectories: true)
+        let validFile1 = validDir.appendingPathComponent("model1.gguf")
+        try "test".write(to: validFile1, atomically: true, encoding: .utf8)
+        let validFile2 = validDir.appendingPathComponent("model2.gguf")
+        try "test".write(to: validFile2, atomically: true, encoding: .utf8)
+        let validModels = ModelStore.listGGUFModels(in: validDir)
+        XCTAssertEqual(validModels.count, 2)
+        XCTAssertEqual(validModels[0].lastPathComponent, "model1.gguf")
+        XCTAssertEqual(validModels[1].lastPathComponent, "model2.gguf")
+
+        // Test buildSystemMessage with default values
+        let systemMessage = ConversationStore.buildSystemMessage(base: "base", toolsEnabled: false)
+        XCTAssertEqual(systemMessage["role"] as? String, "system")
+        XCTAssertEqual(systemMessage["content"] as? String, "base")
+
+        // Test buildSystemMessage with tools enabled
+        let systemMessageWithTools = ConversationStore.buildSystemMessage(base: "base", toolsEnabled: true)
+        XCTAssertEqual(systemMessageWithTools["role"] as? String, "system")
+        XCTAssertEqual(systemMessageWithTools["content"] as? String, "base" + LocalTools.systemAddendum)
+
+        // Test save with filename
+        let messages: [[String: Any]] = [
+            ["role": "user", "content": "Hello"],
+            ["role": "assistant", "content": "Hi"]
+        ]
+        let saveURL = try ConversationStore.save(messages, filename: "test.md", cwd: modelsDir)
+        let savedContent = try String(contentsOf: saveURL, encoding: .utf8)
+        XCTAssertEqual(savedContent, "## User\n\nHello\n\n## Assistant\n\nHi\n")
+
+        // Test save with no filename
+        let saveURLNoFilename = try ConversationStore.save(messages, filename: nil, cwd: modelsDir)
+        let savedContentNoFilename = try String(contentsOf: saveURLNoFilename, encoding: .utf8)
+        let dateFormatter = DateFormatter()
+        dateFormatter.dateFormat = "yyyyMMdd-HHmmss"
+        let expectedFilename = "chat-\(dateFormatter.string(from: Date())).md"
+        XCTAssertEqual(saveURLNoFilename.lastPathComponent, expectedFilename)
+        XCTAssertEqual(savedContentNoFilename, "## User\n\nHello\n\n## Assistant\n\nHi\n")
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 
     func testChatMarkdownBlocks() {
