@@ -599,6 +599,46 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(savedContentNoFilename, "## User\n\nHello\n\n## Assistant\n\nHi\n")
     }
 
+    func testLocalAI_Auto_SQLiteStore_C13() throws {
+        // Test edge cases for ZigveeCrypto.hashPassword
+        let emptyPassword = ""
+        let invalidPassword = "password\u{00}"
+        let boundaryPassword = String(repeating: "a", count: 100_000)
+        let unicodePassword = "你好，世界！"
+
+        let emptyHash = try ZigveeCrypto.hashPassword(emptyPassword)
+        let invalidHash = try ZigveeCrypto.hashPassword(invalidPassword)
+        let boundaryHash = try ZigveeCrypto.hashPassword(boundaryPassword)
+        let unicodeHash = try ZigveeCrypto.hashPassword(unicodePassword)
+
+        XCTAssertNotEqual(emptyHash, invalidHash, "Empty and invalid passwords should produce different hashes")
+        XCTAssertNotEqual(emptyHash, boundaryHash, "Empty and boundary passwords should produce different hashes")
+        XCTAssertNotEqual(emptyHash, unicodeHash, "Empty and unicode passwords should produce different hashes")
+        XCTAssertNotEqual(invalidHash, boundaryHash, "Invalid and boundary passwords should produce different hashes")
+        XCTAssertNotEqual(invalidHash, unicodeHash, "Invalid and unicode passwords should produce different hashes")
+        XCTAssertNotEqual(boundaryHash, unicodeHash, "Boundary and unicode passwords should produce different hashes")
+
+        // Test edge cases for ZigveeCrypto.verifyPassword
+        let verifiedEmpty = try ZigveeCrypto.verifyPassword(emptyPassword, storedHash: emptyHash)
+        let verifiedInvalid = try ZigveeCrypto.verifyPassword(invalidPassword, storedHash: invalidHash)
+        let verifiedBoundary = try ZigveeCrypto.verifyPassword(boundaryPassword, storedHash: boundaryHash)
+        let verifiedUnicode = try ZigveeCrypto.verifyPassword(unicodePassword, storedHash: unicodeHash)
+
+        XCTAssertTrue(verifiedEmpty, "Empty password should verify against its hash")
+        XCTAssertTrue(verifiedInvalid, "Invalid password should verify against its hash")
+        XCTAssertTrue(verifiedBoundary, "Boundary password should verify against its hash")
+        XCTAssertTrue(verifiedUnicode, "Unicode password should verify against its hash")
+
+        // Test edge cases for SQLiteStore.init
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmpURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+        let storeURL = tmpURL.appendingPathComponent("test.db")
+        let store = try SQLiteStore(databaseURL: storeURL)
+        try store.close()
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 
     func testChatMarkdownBlocks() {
