@@ -130,7 +130,7 @@ struct LocalAI {
           \(ANSI.style(ANSI.cyan, "/think [on|off|hide]"))  Toggle reasoning/thinking mode
           \(ANSI.style(ANSI.cyan, "/temp <0.0-2.0>"))       Set sampling temperature
           \(ANSI.style(ANSI.cyan, "/models"))               List .gguf models in the models directory
-          \(ANSI.style(ANSI.cyan, "/memory [topic|open]"))  View .md memory files or open memory folder in Finder
+          \(ANSI.style(ANSI.cyan, "/memory [topic|open]"))  View .md memory files or open the memory folder
           \(ANSI.style(ANSI.cyan, "/remember <note>"))      Save a note to MEMORY.md (or '/remember topic: note')
           \(ANSI.style(ANSI.cyan, "/forget <text>"))        Remove matching lines from MEMORY.md
           \(ANSI.style(ANSI.cyan, "/jepa [on|off|learn]"))  Show the JEPA world model, toggle it, or train it on recorded episodes
