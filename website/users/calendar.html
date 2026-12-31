@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="alternate icon" type="image/x-icon" href="/img/favicon.ico?v=2">
   <link rel="stylesheet" href="/css/zigvee-suite.css?v=17">
-  <script src="/js/zigvee-suite.js?v=18" defer></script>
+  <script src="/js/zigvee-suite.js?v=19" defer></script>
 </head>
 <body data-page="calendar">
   <header class="navbar">
@@ -41,7 +41,8 @@
         <p class="auth-subtitle">Synced natively with Apple Calendar, Reminders &amp; Contacts via CalDAV &amp; CardDAV.</p>
       </div>
       <div class="dashboard-hero-actions">
-        <a class="btn-primary btn-link" href="/api/apple/mobileconfig">Download Apple Setup Profile (.mobileconfig)</a>
+        <a class="btn-primary btn-link" href="/api/apple/mobileconfig?scope=dav">Add Calendar, Reminders &amp; Contacts (Apple)</a>
+        <a class="nav-btn btn-link" href="/api/apple/mobileconfig">Full Apple Suite Profile</a>
         <button id="cal-refresh-btn" class="nav-btn" type="button">Refresh</button>
       </div>
     </section>
@@ -140,13 +141,16 @@
 
     <section id="cal-panel-setup" class="cal-card" hidden>
       <h2 class="pane-title">One-Tap Apple Setup (iPhone, iPad &amp; Mac)</h2>
-      <p class="auth-subtitle">Download the configuration profile below to add <strong>Mail, Apple Notes, Calendar, Reminders, and Contacts</strong> automatically. You will only be prompted for your Zigvee password on your device.</p>
+      <p class="auth-subtitle">macOS and iOS only show <strong>Mail &amp; Notes</strong> on an IMAP account — Calendar, Reminders, and Contacts use CalDAV &amp; CardDAV. Download the first profile if Mail is already added on your device, or the full profile for a new device.</p>
       <div class="cal-setup-actions">
-        <a class="btn-primary btn-link" href="/api/apple/mobileconfig">Download Zigvee Apple Profile (.mobileconfig)</a>
+        <a class="btn-primary btn-link" href="/api/apple/mobileconfig?scope=dav">Calendar, Reminders &amp; Contacts Profile (.mobileconfig)</a>
+        <a class="nav-btn btn-link" href="/api/apple/mobileconfig">Full Suite Profile: Mail + Notes + Calendar + Reminders + Contacts</a>
       </div>
       <div class="cal-setup-box">
-        <div><strong>CalDAV URL (Calendar &amp; Reminders):</strong> <code id="dav-caldav-url">https://zigvee.com/caldav/</code></div>
-        <div><strong>CardDAV URL (Contacts):</strong> <code id="dav-carddav-url">https://zigvee.com/carddav/</code></div>
+        <div><strong>Principal URL (CalDAV &amp; CardDAV):</strong> <code id="dav-principal-url">https://zigvee.com/dav/principals/</code></div>
+        <div><strong>CalDAV Home (Calendar &amp; Reminders):</strong> <code id="dav-caldav-url">https://zigvee.com/caldav/</code></div>
+        <div><strong>CardDAV Home (Contacts):</strong> <code id="dav-carddav-url">https://zigvee.com/carddav/</code></div>
+        <div><strong>iCal (.ics) Feed:</strong> <code id="dav-ics-url">https://zigvee.com/caldav/</code></div>
         <div><strong>IMAP / Notes:</strong> <code>zigvee.com</code> (Port <code>993</code>, SSL/TLS, IDLE Push)</div>
         <div><strong>SMTP Outgoing:</strong> <code>zigvee.com</code> (Port <code>587</code>, STARTTLS)</div>
       </div>

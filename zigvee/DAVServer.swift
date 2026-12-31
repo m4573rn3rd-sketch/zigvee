@@ -84,14 +84,18 @@ extension WebSuiteAPI {
     // MARK: - Default Collections Seeding
 
     func ensureDefaultCalendar(userId: Int64) -> SQLRow? {
-        if let existing = queryRow("SELECT * FROM dav_calendars WHERE user_id = ? ORDER BY id ASC LIMIT 1", [.int(userId)]) {
-            return existing
+        if queryRow("SELECT id FROM dav_calendars WHERE user_id = ? AND slug = 'personal' COLLATE NOCASE LIMIT 1", [.int(userId)]) == nil {
+            _ = try? runSQL("""
+                INSERT OR IGNORE INTO dav_calendars (user_id, slug, display_name, description, color, components, ctag)
+                VALUES (?, 'personal', 'Personal', 'Zigvee Calendar', '#3b82f6', 'VEVENT', ?)
+                """, [.int(userId), .text(newDAVToken())])
         }
-        let ctag = newDAVToken()
-        _ = try? runSQL("""
-            INSERT OR IGNORE INTO dav_calendars (user_id, slug, display_name, description, color, components, ctag)
-            VALUES (?, 'personal', 'Personal', 'Zigvee Calendar & Reminders', '#3b82f6', 'VEVENT,VTODO', ?)
-            """, [.int(userId), .text(ctag)])
+        if queryRow("SELECT id FROM dav_calendars WHERE user_id = ? AND slug = 'reminders' COLLATE NOCASE LIMIT 1", [.int(userId)]) == nil {
+            _ = try? runSQL("""
+                INSERT OR IGNORE INTO dav_calendars (user_id, slug, display_name, description, color, components, ctag)
+                VALUES (?, 'reminders', 'Reminders', 'Zigvee Reminders', '#f59e0b', 'VTODO', ?)
+                """, [.int(userId), .text(newDAVToken())])
+        }
         return queryRow("SELECT * FROM dav_calendars WHERE user_id = ? ORDER BY id ASC LIMIT 1", [.int(userId)])
     }
 
@@ -342,6 +346,7 @@ extension WebSuiteAPI {
         // Calendar home: /caldav/<user>/
         if segs.count == 2 {
             let homeHref = "/caldav/\(user.username)/"
+            let emailAddr = "\(user.username)@\(mailDomain)"
             var responses: [String] = ["""
               <D:response>
                 <D:href>\(xmlEscape(homeHref))</D:href>
@@ -350,6 +355,9 @@ extension WebSuiteAPI {
                     <D:resourcetype><D:collection/></D:resourcetype>
                     <D:displayname>\(xmlEscape(user.username)) Calendars</D:displayname>
                     <D:current-user-principal><D:href>\(xmlEscape(principalHref(for: user)))</D:href></D:current-user-principal>
+                    <D:principal-URL><D:href>\(xmlEscape(principalHref(for: user)))</D:href></D:principal-URL>
+                    <C:calendar-home-set><D:href>\(xmlEscape(homeHref))</D:href></C:calendar-home-set>
+                    <C:calendar-user-address-set><D:href>mailto:\(xmlEscape(emailAddr))</D:href></C:calendar-user-address-set>
                     <D:current-user-privilege-set>
                       <D:privilege><D:read/></D:privilege>
                       <D:privilege><D:write/></D:privilege>
@@ -372,7 +380,8 @@ extension WebSuiteAPI {
             return
         }
 
-        let slug = sanitizeDAVSlug(segs[2])
+        let rawSlugSegment = segs[2]
+        let slug = sanitizeDAVSlug(stripICSExtension(rawSlugSegment))
 
         // Calendar collection: /caldav/<user>/<slug>/
         if segs.count == 3 {
@@ -496,6 +505,27 @@ extension WebSuiteAPI {
                 }
                 let extra = lowerBody.contains("sync-collection") ? "\n  <D:sync-token>https://\(xmlEscape(mailDomain))/ns/sync/\(xmlEscape(ctag))</D:sync-token>" : ""
                 sendDAVXML(fd: fd, server: server, xml: wrapMultistatus(responses, trailing: extra))
+                return
+
+            case "GET", "HEAD":
+                guard let cal = queryRow("SELECT * FROM dav_calendars WHERE user_id = ? AND slug = ? COLLATE NOCASE", [.int(user.userId), .text(slug)]) else {
+                    sendDAVError(fd: fd, server: server, status: 404, reason: "Not Found", message: "Calendar not found."); return
+                }
+                let items = queryRows("SELECT ics_data FROM dav_calendar_items WHERE calendar_id = ? ORDER BY dtstart ASC, id ASC", [.int(cal.int64("id"))])
+                let combined = buildCombinedICS(calendarName: cal.string("display_name", default: "Zigvee Calendar"), items: items.map { $0.string("ics_data") })
+                let etag = cal.string("ctag", default: computeETag(combined))
+                server.sendResponse(
+                    fd: fd, status: 200, reason: "OK",
+                    contentType: "text/calendar; charset=utf-8",
+                    extraHeaders: [
+                        "ETag": "\"\(etag)\"",
+                        "DAV": davHeaderValue,
+                        "Content-Disposition": "inline; filename=\"\(cal.string("slug", default: "calendar")).ics\"",
+                        "Cache-Control": "no-store"
+                    ],
+                    body: Data(combined.utf8),
+                    headOnly: req.method == "HEAD"
+                )
                 return
 
             default:
@@ -627,6 +657,8 @@ extension WebSuiteAPI {
                     <D:resourcetype><D:collection/></D:resourcetype>
                     <D:displayname>\(xmlEscape(user.username)) Contacts</D:displayname>
                     <D:current-user-principal><D:href>\(xmlEscape(principalHref(for: user)))</D:href></D:current-user-principal>
+                    <D:principal-URL><D:href>\(xmlEscape(principalHref(for: user)))</D:href></D:principal-URL>
+                    <CR:addressbook-home-set><D:href>\(xmlEscape(homeHref))</D:href></CR:addressbook-home-set>
                   </D:prop>
                   <D:status>HTTP/1.1 200 OK</D:status>
                 </D:propstat>
@@ -717,6 +749,27 @@ extension WebSuiteAPI {
                 }
                 let extra = lowerBody.contains("sync-collection") ? "\n  <D:sync-token>https://\(xmlEscape(mailDomain))/ns/sync/\(xmlEscape(ctag))</D:sync-token>" : ""
                 sendDAVXML(fd: fd, server: server, xml: wrapMultistatus(responses, trailing: extra))
+                return
+
+            case "GET", "HEAD":
+                guard let cal = queryRow("SELECT * FROM dav_calendars WHERE user_id = ? AND slug = ? COLLATE NOCASE", [.int(user.userId), .text(slug)]) else {
+                    sendDAVError(fd: fd, server: server, status: 404, reason: "Not Found", message: "Calendar not found."); return
+                }
+                let items = queryRows("SELECT ics_data FROM dav_calendar_items WHERE calendar_id = ? ORDER BY dtstart ASC, id ASC", [.int(cal.int64("id"))])
+                let combined = buildCombinedICS(calendarName: cal.string("display_name", default: "Zigvee Calendar"), items: items.map { $0.string("ics_data") })
+                let etag = cal.string("ctag", default: computeETag(combined))
+                server.sendResponse(
+                    fd: fd, status: 200, reason: "OK",
+                    contentType: "text/calendar; charset=utf-8",
+                    extraHeaders: [
+                        "ETag": "\"\(etag)\"",
+                        "DAV": davHeaderValue,
+                        "Content-Disposition": "inline; filename=\"\(cal.string("slug", default: "calendar")).ics\"",
+                        "Cache-Control": "no-store"
+                    ],
+                    body: Data(combined.utf8),
+                    headOnly: req.method == "HEAD"
+                )
                 return
 
             default:
@@ -844,8 +897,10 @@ extension WebSuiteAPI {
                 let rows = queryRows("SELECT * FROM dav_calendars WHERE user_id = ? ORDER BY id ASC", [.int(sess.userId)])
                 sendOK(fd: fd, server: server, status: 200, reason: "OK", payload: [
                     "ok": true,
+                    "principal_url": "https://\(mailDomain)/dav/principals/\(sess.username)/",
                     "caldav_url": "https://\(mailDomain)/caldav/\(sess.username)/",
                     "carddav_url": "https://\(mailDomain)/carddav/\(sess.username)/",
+                    "ics_url": "https://\(mailDomain)/caldav/\(sess.username)/personal.ics",
                     "calendars": rows.map { serializeCalendar($0) }
                 ])
                 return true
@@ -898,8 +953,10 @@ extension WebSuiteAPI {
                 let cals = queryRows("SELECT * FROM dav_calendars WHERE user_id = ? ORDER BY id ASC", [.int(sess.userId)])
                 sendOK(fd: fd, server: server, status: 200, reason: "OK", payload: [
                     "ok": true,
+                    "principal_url": "https://\(mailDomain)/dav/principals/\(sess.username)/",
                     "caldav_url": "https://\(mailDomain)/caldav/\(sess.username)/",
                     "carddav_url": "https://\(mailDomain)/carddav/\(sess.username)/",
+                    "ics_url": "https://\(mailDomain)/caldav/\(sess.username)/personal.ics",
                     "calendars": cals.map { serializeCalendar($0) },
                     "events": rows.map { serializeCalendarItem($0) }
                 ])
@@ -923,6 +980,9 @@ extension WebSuiteAPI {
                 let calRow: SQLRow?
                 if let rcid = requestedCalId {
                     calRow = queryRow("SELECT * FROM dav_calendars WHERE id = ? AND user_id = ?", [.int(rcid), .int(sess.userId)])
+                } else if compType == "VTODO" {
+                    calRow = queryRow("SELECT * FROM dav_calendars WHERE user_id = ? AND slug = 'reminders' COLLATE NOCASE LIMIT 1", [.int(sess.userId)])
+                        ?? ensureDefaultCalendar(userId: sess.userId)
                 } else {
                     calRow = ensureDefaultCalendar(userId: sess.userId)
                 }
@@ -1111,26 +1171,25 @@ extension WebSuiteAPI {
         guard let sess = currentSession(req) else {
             sendErr(fd: fd, server: server, status: 401, reason: "Unauthorized", message: "Unauthorized"); return
         }
+        _ = ensureDefaultCalendar(userId: sess.userId)
+        _ = ensureDefaultAddressBook(userId: sess.userId)
+        let qp = parseQueryParams(req.target)
+        let davOnly = (qp["scope"] ?? "").lowercased() == "dav"
         let email = "\(sess.username)@\(mailDomain)"
         let domain = mailDomain
+        let principalURL = "https://\(domain)/dav/principals/\(sess.username)/"
         func stableUUID(_ seed: String) -> String {
             let h = ZigveeCrypto.toHex(ZigveeCrypto.sha256(Array(seed.utf8))).uppercased()
             let chars = Array(h)
             guard chars.count >= 32 else { return UUID().uuidString }
             return "\(String(chars[0..<8]))-\(String(chars[8..<12]))-4\(String(chars[13..<16]))-A\(String(chars[17..<20]))-\(String(chars[20..<32]))"
         }
-        let rootUUID = stableUUID("zigvee-profile-\(email)")
+        let rootUUID = stableUUID(davOnly ? "zigvee-dav-profile-\(email)" : "zigvee-profile-\(email)")
         let mailUUID = stableUUID("zigvee-mail-\(email)")
-        let calUUID = stableUUID("zigvee-caldav-\(email)")
-        let cardUUID = stableUUID("zigvee-carddav-\(email)")
+        let calUUID = stableUUID(davOnly ? "zigvee-dav-caldav-\(email)" : "zigvee-caldav-\(email)")
+        let cardUUID = stableUUID(davOnly ? "zigvee-dav-carddav-\(email)" : "zigvee-carddav-\(email)")
 
-        let plist = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>PayloadContent</key>
-            <array>
+        let mailPayload = """
                 <dict>
                     <key>EmailAccountDescription</key>
                     <string>Zigvee Mail (\(xmlEscape(email)))</string>
@@ -1175,6 +1234,8 @@ extension WebSuiteAPI {
                     <key>PayloadVersion</key>
                     <integer>1</integer>
                 </dict>
+        """
+        let davPayloads = """
                 <dict>
                     <key>CalDAVAccountDescription</key>
                     <string>Zigvee Calendar &amp; Reminders</string>
@@ -1183,7 +1244,7 @@ extension WebSuiteAPI {
                     <key>CalDAVPort</key>
                     <integer>443</integer>
                     <key>CalDAVPrincipalURL</key>
-                    <string>https://\(xmlEscape(domain))/caldav/\(xmlEscape(sess.username))/</string>
+                    <string>\(xmlEscape(principalURL))</string>
                     <key>CalDAVUseSSL</key>
                     <true/>
                     <key>CalDAVUsername</key>
@@ -1193,7 +1254,7 @@ extension WebSuiteAPI {
                     <key>PayloadDisplayName</key>
                     <string>Zigvee Calendar &amp; Reminders</string>
                     <key>PayloadIdentifier</key>
-                    <string>com.zigvee.profile.\(xmlEscape(sess.username)).caldav</string>
+                    <string>com.zigvee.profile.\(xmlEscape(sess.username)).\(davOnly ? "dav." : "")caldav</string>
                     <key>PayloadType</key>
                     <string>com.apple.caldav.account</string>
                     <key>PayloadUUID</key>
@@ -1209,7 +1270,7 @@ extension WebSuiteAPI {
                     <key>CardDAVPort</key>
                     <integer>443</integer>
                     <key>CardDAVPrincipalURL</key>
-                    <string>https://\(xmlEscape(domain))/carddav/\(xmlEscape(sess.username))/</string>
+                    <string>\(xmlEscape(principalURL))</string>
                     <key>CardDAVUseSSL</key>
                     <true/>
                     <key>CardDAVUsername</key>
@@ -1219,7 +1280,7 @@ extension WebSuiteAPI {
                     <key>PayloadDisplayName</key>
                     <string>Zigvee Contacts</string>
                     <key>PayloadIdentifier</key>
-                    <string>com.zigvee.profile.\(xmlEscape(sess.username)).carddav</string>
+                    <string>com.zigvee.profile.\(xmlEscape(sess.username)).\(davOnly ? "dav." : "")carddav</string>
                     <key>PayloadType</key>
                     <string>com.apple.carddav.account</string>
                     <key>PayloadUUID</key>
@@ -1227,13 +1288,33 @@ extension WebSuiteAPI {
                     <key>PayloadVersion</key>
                     <integer>1</integer>
                 </dict>
+        """
+        let payloadEntries = davOnly ? davPayloads : (mailPayload + "\n" + davPayloads)
+        let profileDesc = davOnly
+            ? "Adds Zigvee Calendar, Reminders, and Contacts (\(xmlEscape(email))) without duplicating Mail"
+            : "One-tap setup for Zigvee Mail, Notes, Calendar, Reminders, and Contacts (\(xmlEscape(email)))"
+        let profileName = davOnly
+            ? "Zigvee Calendar, Reminders &amp; Contacts (\(xmlEscape(email)))"
+            : "Zigvee Suite (\(xmlEscape(email)))"
+        let profileID = davOnly
+            ? "com.zigvee.profile.\(xmlEscape(sess.username)).dav"
+            : "com.zigvee.profile.\(xmlEscape(sess.username))"
+
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>PayloadContent</key>
+            <array>
+        \(payloadEntries)
             </array>
             <key>PayloadDescription</key>
-            <string>One-tap setup for Zigvee Mail, Notes, Calendar, Reminders, and Contacts (\(xmlEscape(email)))</string>
+            <string>\(profileDesc)</string>
             <key>PayloadDisplayName</key>
-            <string>Zigvee Suite (\(xmlEscape(email)))</string>
+            <string>\(profileName)</string>
             <key>PayloadIdentifier</key>
-            <string>com.zigvee.profile.\(xmlEscape(sess.username))</string>
+            <string>\(profileID)</string>
             <key>PayloadOrganization</key>
             <string>Zigvee</string>
             <key>PayloadRemovalDisallowed</key>
@@ -1248,16 +1329,45 @@ extension WebSuiteAPI {
         </plist>
         """
         let safeUser = sess.username.replacingOccurrences(of: "\"", with: "")
+        let fileSuffix = davOnly ? "-calendar-contacts" : ""
         server.sendResponse(
             fd: fd, status: 200, reason: "OK",
             contentType: "application/x-apple-aspen-config",
             extraHeaders: [
-                "Content-Disposition": "attachment; filename=\"zigvee-\(safeUser).mobileconfig\"",
+                "Content-Disposition": "attachment; filename=\"zigvee-\(safeUser)\(fileSuffix).mobileconfig\"",
                 "Cache-Control": "no-store"
             ],
             body: Data(plist.utf8),
             headOnly: req.method == "HEAD"
         )
+    }
+
+    private func buildCombinedICS(calendarName: String, items: [String]) -> String {
+        var lines: [String] = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Zigvee//Zigvee CalDAV//EN",
+            "CALSCALE:GREGORIAN",
+            "X-WR-CALNAME:\(escapeICSText(calendarName))"
+        ]
+        for raw in items {
+            let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            var insideComponent = false
+            for line in normalized.components(separatedBy: "\n") {
+                let upper = line.uppercased()
+                if upper == "BEGIN:VEVENT" || upper == "BEGIN:VTODO" || upper == "BEGIN:VTIMEZONE" {
+                    insideComponent = true
+                }
+                if insideComponent && !line.isEmpty {
+                    lines.append(line)
+                }
+                if upper == "END:VEVENT" || upper == "END:VTODO" || upper == "END:VTIMEZONE" {
+                    insideComponent = false
+                }
+            }
+        }
+        lines.append("END:VCALENDAR")
+        return lines.joined(separator: "\r\n") + "\r\n"
     }
 
     // MARK: - iCalendar (.ics), vCard (.vcf) & XML Parsers/Builders
