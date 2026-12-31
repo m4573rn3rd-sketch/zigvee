@@ -582,9 +582,11 @@ enum LocalTools {
             }
             let payload: [String: Any] = [
                 "path": url.path,
-                "entries": entries
+                "entries": entries,
+                "total_entries": sorted.count
             ]
-            return (jsonString(payload), "\(entries.count) entries in \(url.path)")
+            let summary = entries.count < sorted.count ? "first \(entries.count) of \(sorted.count) entries in \(url.path)" : "\(sorted.count) entries in \(url.path)"
+            return (jsonString(payload), summary)
         } catch {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
         }
