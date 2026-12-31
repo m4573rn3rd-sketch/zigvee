@@ -525,6 +525,15 @@ final class DesktopApp: @unchecked Sendable {
         var trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         guard !trimmed.isEmpty else { return nil }
+
+        if !trimmed.contains("://") {
+            if trimmed.lowercased().hasPrefix("localhost") || trimmed.lowercased().hasPrefix("127.") || trimmed.lowercased().hasPrefix("192.168.") || trimmed.lowercased().hasPrefix("10.") {
+                trimmed = "http://" + trimmed
+            } else {
+                trimmed = "https://" + trimmed
+            }
+        }
+
         let root = trimmed.lowercased().hasSuffix("/v1") ? trimmed : trimmed + "/v1"
         guard let url = URL(string: root + "/" + path), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https", url.host != nil else { return nil }
