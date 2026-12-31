@@ -140,7 +140,9 @@ enum HotSwapRuntimeInfo {
             "/opt/swift/usr/bin/swiftc",
             "\(home)/swift/usr/bin/swiftc",
             "/usr/local/swift/usr/bin/swiftc",
-            "/usr/local/bin/swiftc"
+            "/usr/local/bin/swiftc",
+            "\(home)/.swiftly/bin/swiftc",
+            "\(home)/.local/share/swiftly/bin/swiftc"
         ]
         for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
             return c
