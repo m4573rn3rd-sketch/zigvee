@@ -666,7 +666,7 @@ enum LocalTools {
             "directory": store.directory.path,
             "files": entries
         ]
-        return (jsonString(payload), "\(entries.count) memory file(s)")
+        return (jsonString(payload), "\(entries.count) memory file\(entries.count == 1 ? "" : "s")")
     }
 
     private static func forgetMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
