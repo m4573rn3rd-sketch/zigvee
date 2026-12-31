@@ -281,7 +281,7 @@ final class MemoryStore {
 
         for line in lines {
             // Never strip the top-level Markdown heading
-            if line.hasPrefix("# ") {
+            if line.range(of: "^#{1,6} ", options: .regularExpression) != nil {
                 kept.append(line)
             } else if line.localizedCaseInsensitiveContains(q) {
                 removed += 1
