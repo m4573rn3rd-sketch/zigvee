@@ -456,7 +456,7 @@ final class RuntimeIntegrationTests: XCTestCase {
         }
         let none = AutoLoop.testHistory([], now: now)
         XCTAssertEqual(none.nextNumber, 1)
-        XCTAssertTrue(none.isDue && none.resting.isEmpty)
+        XCTAssertTrue(none.resting.isEmpty)
 
         let rows = [row("autotest_tools_c4", "reverted", hoursAgo: 2), row("idea_x", "reverted", hoursAgo: 2),
                     row("autotest_tools_c33", "reverted", hoursAgo: 5), row("autotest_webserver_c9", "reverted", hoursAgo: 6),
@@ -465,8 +465,25 @@ final class RuntimeIntegrationTests: XCTestCase {
         let history = AutoLoop.testHistory(rows, now: now)
         XCTAssertEqual(history.nextNumber, 34, "numbers continue after a restart")
         XCTAssertEqual(history.resting, ["tools"], "two failures in a row rest a file for a day")
-        XCTAssertFalse(history.isDue)
-        XCTAssertTrue(AutoLoop.testHistory(rows, now: now.addingTimeInterval(5 * 3600)).isDue)
+        XCTAssertTrue(AutoLoop.testHistory(rows, now: now.addingTimeInterval(23 * 3600)).resting.isEmpty)
+    }
+
+    func testAutoLoopTestsWhatItBuilt() throws {
+        let repo = try makeRepo(["Clock.swift": clockSource])
+        func row(_ id: String, _ status: String, _ function: String) -> [String: Any] {
+            ["id": id, "title": "Idea: \(id)", "status": status, "targetFile": "zigvee/Clock.swift", "description": "CHANGE \(function): Pad hours. Now: 7 After: 07"]
+        }
+        XCTAssertNil(AutoLoop.discoverBuiltTestTask(repoRoot: repo, rows: [row("idea_a", "reverted", "formatHour"), row("idea_b", "committed", "secret")]), "undone or private")
+        let built = row("idea_pad_hours", "committed", "formatHour")
+        let task = try XCTUnwrap(AutoLoop.discoverBuiltTestTask(repoRoot: repo, rows: [built]))
+        XCTAssertEqual(task.id, "autotest_built_pad_hours")
+        XCTAssertTrue(task.prompt.contains("testLocalAI_Built_PadHours") && task.prompt.contains("After: 07") && task.prompt.contains("Clock.formatHour("))
+        XCTAssertNil(AutoLoop.discoverBuiltTestTask(repoRoot: repo, rows: [["id": task.id, "status": "reverted"], built]), "one try per change")
+
+        XCTAssertTrue(AutoLoop.sameIdea("Idea: Improve Memory Note Migration", "Improved Memory Notes Migration"))
+        XCTAssertFalse(AutoLoop.sameIdea("Idea: Show checkboxes in chat replies", "Sort songs by length"))
+        let prompts = Set((0..<5).map { AutoLoop.ideaPrompt(file: "a", functions: [("f", "code")], round: $0) })
+        XCTAssertEqual(prompts.count, 5, "each round asks something else")
     }
 
     func testAutoLoopRefusesPrivateCodeInTests() throws {
