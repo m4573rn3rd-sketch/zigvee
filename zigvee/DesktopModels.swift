@@ -251,8 +251,13 @@ enum HuggingFace {
     }
 
     static func search(_ text: String) throws -> [[String: Any]] {
-        let words = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        var words = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
         guard !words.isEmpty else { throw StudioError(message: "Type a model name to search for.") }
+
+        if let linkRange = words.range(of: #"^(https?://)?(www\.)?(huggingface\.co|hf\.co)/"#, options: [.regularExpression, .caseInsensitive]) {
+            words = words[linkRange.upperBound...].split(separator: "/").prefix(2).joined(separator: "/")
+        }
+
         let list = try get("", [("search", words), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"), ("limit", "25"),
                                 ("expand[]", "downloads"), ("expand[]", "likes"), ("expand[]", "gated")]) as? [[String: Any]] ?? []
         return list.compactMap { item in
@@ -329,7 +334,7 @@ extension DesktopApp {
     func modelFiles(in directory: URL, extensions: Set<String>) -> [[String: Any]] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return urls.filter { extensions.contains($0.pathExtension.lowercased()) }
-            .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+            .sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: [.numeric, .caseInsensitive]) == .orderedAscending }
             .map { ["file": $0.lastPathComponent, "size": Self.fileSize($0)] }
     }
 

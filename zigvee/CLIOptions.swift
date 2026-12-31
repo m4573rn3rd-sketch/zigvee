@@ -596,7 +596,8 @@ enum ModelStore {
                 let names = matches.map(\.lastPathComponent).joined(separator: ", ")
                 throw NSError(domain: "CLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Ambiguous model '\(arg)'. Matches: \(names)"])
             }
-            throw NSError(domain: "CLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Model not found: \(arg)"])
+            let names = listGGUFModels(in: modelsDir).prefix(10).map(\.lastPathComponent).joined(separator: ", ")
+            throw NSError(domain: "CLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Model not found: \(arg)" + (names.isEmpty ? "" : ". Available: \(names)")])
         }
 
         let defaultURL = modelsDir.appendingPathComponent(CLIOptions.defaultModelName)
@@ -631,7 +632,7 @@ enum ConversationStore {
     }
 
     static func save(_ messages: [[String: Any]], filename: String?, cwd: URL? = nil) throws -> URL {
-        let outURL: URL
+        var outURL: URL
         if let filename, !filename.isEmpty {
             if let cwd, !filename.hasPrefix("/"), !filename.hasPrefix("~") {
                 outURL = cwd.appendingPathComponent(filename)
@@ -643,6 +644,10 @@ enum ConversationStore {
             fmt.dateFormat = "yyyyMMdd-HHmmss"
             let baseDir = cwd ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             outURL = baseDir.appendingPathComponent("chat-\(fmt.string(from: Date())).md")
+        }
+
+        if outURL.pathExtension.isEmpty {
+            outURL.appendPathExtension("md")
         }
 
         var sections: [String] = []

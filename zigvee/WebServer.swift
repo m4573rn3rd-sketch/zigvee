@@ -286,7 +286,7 @@ final class BuiltInWebServer: @unchecked Sendable {
 
     static func shouldForceDownload(for fileURL: URL) -> Bool {
         switch fileURL.pathExtension.lowercased() {
-        case "dmg", "zip", "pkg", "tar", "gz", "exe", "msi":
+        case "dmg", "zip", "pkg", "tar", "gz", "exe", "msi", "deb", "rpm", "appimage", "7z", "xz", "tgz", "msix":
             return true
         default:
             return false

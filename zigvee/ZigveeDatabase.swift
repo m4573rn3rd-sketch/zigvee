@@ -893,12 +893,19 @@ final class ZigveeDatabase: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let handle = db else { return [] }
-        let q = "%\(query.trimmingCharacters(in: .whitespacesAndNewlines))%"
+
+        // Replace special characters in the query
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "!", with: "!!")
+            .replacingOccurrences(of: "%", with: "!%")
+            .replacingOccurrences(of: "_", with: "!_")
+
+        let q = "%\(words)%"
         let sql = """
         SELECT payload_json FROM conversations
-        WHERE title LIKE ? COLLATE NOCASE
-           OR tags_json LIKE ? COLLATE NOCASE
-           OR payload_json LIKE ? COLLATE NOCASE
+        WHERE title LIKE ? ESCAPE '!'
+           OR tags_json LIKE ? ESCAPE '!'
+           OR payload_json LIKE ? ESCAPE '!'
         ORDER BY updated_at DESC
         LIMIT ?
         """
