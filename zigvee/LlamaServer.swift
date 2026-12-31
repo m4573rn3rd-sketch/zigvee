@@ -207,7 +207,12 @@ final class ManagedLlamaServer {
               let text = try? String(contentsOf: url, encoding: .utf8) else {
             return ""
         }
-        return String(text.suffix(1200)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let recent = text.suffix(1200)
+        if recent.count < text.count {
+            return String(recent.drop(while: { $0 != "\n" })).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            return String(recent).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     private func isHealthy() async -> Bool {

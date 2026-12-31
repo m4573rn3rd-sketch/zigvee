@@ -221,6 +221,20 @@ final class BuiltInWebServer: @unchecked Sendable {
 
     static func mimeType(for fileURL: URL) -> String {
         switch fileURL.pathExtension.lowercased() {
+        case "mp4", "m4v":
+            return "video/mp4"
+        case "webm":
+            return "video/webm"
+        case "mp3":
+            return "audio/mpeg"
+        case "wav":
+            return "audio/wav"
+        case "m4a":
+            return "audio/mp4"
+        case "ogg":
+            return "audio/ogg"
+        case "csv":
+            return "text/csv; charset=utf-8"
         case "html", "htm":
             return "text/html; charset=utf-8"
         case "css":

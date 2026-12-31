@@ -116,7 +116,8 @@ enum LocalRAG {
     static func extractTerms(_ raw: String) -> [String] {
         let stopWords: Set<String> = [
             "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
-            "have", "has", "had", "not", "but", "what", "how", "why", "who", "when", "where"
+            "have", "has", "had", "not", "but", "what", "how", "why", "who", "when", "where",
+            "is", "it", "in", "on", "of", "to", "an", "do", "does", "can", "you", "your", "my", "me", "about", "which"
         ]
         var tokens: [String] = []
         var current = ""

@@ -2354,7 +2354,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
     }
 
     private static func parseSizeString(_ size: String?) -> (width: Int, height: Int)? {
-        guard let raw = size?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        guard let raw = size?.lowercased().replacingOccurrences(of: "×", with: "x").replacingOccurrences(of: "*", with: "x").filter({ !$0.isWhitespace }),
               raw.contains("x") else { return nil }
         let parts = raw.split(separator: "x")
         guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else { return nil }

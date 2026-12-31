@@ -918,7 +918,16 @@ final class DesktopApp: @unchecked Sendable {
         if let data = text.data(using: .utf8),
            let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
            let message = (list.first?["error"] as? [String: Any])?["message"] as? String { return message }
-        return String(text.prefix(400))
+
+        var errorMessage = String(text.prefix(400))
+
+        if errorMessage.contains("<html") || errorMessage.contains("<!DOCTYPE") {
+            errorMessage = errorMessage.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+            errorMessage = errorMessage.split(separator: " ").joined(separator: " ")
+            errorMessage = String(errorMessage.prefix(400))
+        }
+
+        return errorMessage
     }
 }
 
