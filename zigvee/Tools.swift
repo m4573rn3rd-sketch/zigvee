@@ -680,7 +680,7 @@ enum LocalTools {
                 "file": url.lastPathComponent,
                 "removed_lines": removed
             ]
-            let message = removed == 0 ? "nothing matched \"\(query)\" in \(url.lastPathComponent)" : "removed \(removed) line(s) from \(url.lastPathComponent)"
+            let message = removed == 0 ? "nothing matched \"\(query)\" in \(url.lastPathComponent)" : "removed \(removed) line\(removed == 1 ? "" : "s") from \(url.lastPathComponent)"
             return (jsonString(payload), message)
         } catch {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
