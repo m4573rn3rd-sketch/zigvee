@@ -705,7 +705,7 @@ enum LocalTools {
             "count": hits.count,
             "hits": hits.map { $0.toJSON() }
         ]
-        return (jsonString(payload), "found \(hits.count) knowledge hit(s) in zigvee.db")
+        return (jsonString(payload), hits.isEmpty ? "nothing found for \"\(query)\"" : "found \(hits.count) knowledge hit(s) in zigvee.db")
     }
 }
 
