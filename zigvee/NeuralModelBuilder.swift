@@ -24,15 +24,28 @@ struct ZigveeModelConfig: Equatable, Sendable {
     var embdVGqa: Int { headsKv * headDim }
 
     func validate() throws {
-        guard embeddingLength > 0, heads > 0, headsKv > 0, layers > 0, feedForward > 0, contextLength > 0 else {
-            throw NSError(domain: "ZigveeModelBuilder", code: 1, userInfo: [NSLocalizedDescriptionKey: "Model dimensions must be positive."])
+        var invalidDimensions: [(String, Int)] = []
+
+        if embeddingLength <= 0 { invalidDimensions.append(("embedding length", embeddingLength)) }
+        if heads <= 0 { invalidDimensions.append(("heads", heads)) }
+        if headsKv <= 0 { invalidDimensions.append(("kv-heads", headsKv)) }
+        if layers <= 0 { invalidDimensions.append(("layers", layers)) }
+        if feedForward <= 0 { invalidDimensions.append(("feed-forward", feedForward)) }
+        if contextLength <= 0 { invalidDimensions.append(("context length", contextLength)) }
+
+        if !invalidDimensions.isEmpty {
+            let message = "Model dimensions must be positive: \(invalidDimensions.map { "\($0.0) is \($0.1)" }.joined(separator: ", "))."
+            throw NSError(domain: "ZigveeModelBuilder", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         }
+
         guard embeddingLength % heads == 0 else {
             throw NSError(domain: "ZigveeModelBuilder", code: 1, userInfo: [NSLocalizedDescriptionKey: "embedding length \(embeddingLength) is not divisible by heads \(heads)."])
         }
+
         guard heads % headsKv == 0 else {
             throw NSError(domain: "ZigveeModelBuilder", code: 1, userInfo: [NSLocalizedDescriptionKey: "heads \(heads) is not divisible by kv-heads \(headsKv)."])
         }
+
         guard headDim % 2 == 0 else {
             throw NSError(domain: "ZigveeModelBuilder", code: 1, userInfo: [NSLocalizedDescriptionKey: "head dimension \(headDim) must be even for RoPE."])
         }
