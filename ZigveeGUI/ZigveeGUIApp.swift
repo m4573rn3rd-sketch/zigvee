@@ -593,7 +593,7 @@ struct LocalAIGUIApp: App {
             AutoLoopWindowView(registry: registry)
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
-        .defaultSize(width: 560, height: 620)
+        .defaultSize(width: 900, height: 760)
 
         Window("Picture Studio", id: "media-manager") {
             MediaManagerWindowView(media: registry.sharedMediaManager)
