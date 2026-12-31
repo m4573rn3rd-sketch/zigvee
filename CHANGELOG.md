@@ -11,6 +11,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** AutoLoop spends its time on requests and approved ideas. It writes at most one test every six hours, leaves a file alone for a day after two failed tests in a row, does not repeat failed work after a restart, and refuses tests that use private code before building them.
+- **[All]** Model sizes above 1024 GB are shown in TB and PB.
+- **[Web/API]** Fixed the last compiler warning, an unsafe read of a command's error output in `zigvee/DesktopProviders.swift`.
 - **[macOS]** Tools → AutoLoop… (⇧⌘A) opens a control window with an on/off switch for the MCP server (off each time Zigvee opens), a link to its console, and the status of a loop running on this Mac with Pause and Resume.
 - **[All]** Added **100% Swift Interactive AIML Chat, GGUF Knowledge Packs, and Pure-Swift Neural Model Builder & Trainer** (`zigvee/AIMLEngine.swift`, `zigvee/NeuralModelBuilder.swift`, `aiml/` 34 sanitized Zigvee AIML files, `config/` 7 XML settings/substitution files):
   - `zigvee -chat [--gguf FILE]` (offline AIML pattern-matching chat with personality dials, `[humor]` cues, and `osdrop`/`osexit` built-in OS shell) and `zigvee -chat -llm [--model FILE] [--gpu N] [--ctx N]` (embedded `llama.cpp` chat).

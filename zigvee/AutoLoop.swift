@@ -2002,34 +2002,35 @@ enum AutoLoop {
         return index
     }
 
-    private static func discoverAutonomousTestTask(
-        repoRoot: URL,
-        cycle: Int,
-        retiredIDs: Set<String>
-    ) -> AutoLoopTask? {
+    static func discoverAutonomousTestTask(repoRoot: URL, number: Int, resting: Set<String>) -> AutoLoopTask? {
         let testsURL = repoRoot.appendingPathComponent("Tests/ZigveeLinuxTests/LocalAILoopTests.swift")
         let existingTests = (try? String(contentsOf: testsURL, encoding: .utf8)) ?? ""
         let count = autonomousTargetFiles.count
         for offset in 0..<count {
-            let relPath = autonomousTargetFiles[(cycle + offset + 3) % count]
+            let relPath = autonomousTargetFiles[(number + offset + 3) % count]
+            let baseName = URL(fileURLWithPath: relPath).deletingPathExtension().lastPathComponent
+            if resting.contains(baseName.lowercased()) { continue }
             let fullURL = repoRoot.appendingPathComponent(relPath)
             guard let text = try? String(contentsOf: fullURL, encoding: .utf8) else { continue }
             // Bodies matter more than a long signature list: a test can only assert what the code really does.
-            let excerpts = functionExcerpts(in: text, rotation: cycle)
+            let excerpts = functionExcerpts(in: text, rotation: number)
             let scopedSigs = memberSignatures(in: text, limit: 40, maxCharacters: 1800)
             guard !scopedSigs.isEmpty, !excerpts.isEmpty else { continue }
             let extraHint = relPath.hasSuffix("CLIOptions.swift")
                 ? "\nValid CLI flags in CLIOptions.parse (ALWAYS pass \"zigvee\" as argv[0], NEVER invent flags):\n--model, --models-dir, --ctx-size, --temp, --max-tokens, --no-tools, --yes, --no-think, --list-models, --serve-mcp, --mcp-port, --serve-web, --web-port, --inspect-model, --optimize-model, --quantize, --prune, --benchmark-model, --benchmark-history, --rag-index, --rag-search, --db-stats, --json, --autoloop, --overnight, --forever, --hours, --max-iterations, --autoloop-branch, --autoloop-report\n"
                 : ""
-            let baseName = URL(fileURLWithPath: relPath).deletingPathExtension().lastPathComponent
-            let fnName = "testLocalAI_Auto_\(baseName)_C\(cycle)"
-            let tid = "autotest_\(baseName.lowercased())_c\(cycle)"
-            if retiredIDs.contains(tid) || existingTests.contains("func \(fnName)(") { continue }
+            let fnName = "testLocalAI_Auto_\(baseName)_C\(number)"
+            let tid = "autotest_\(baseName.lowercased())_c\(number)"
+            if existingTests.contains("func \(fnName)(") { continue }
+            // The bodies above mention private members, so name the ones the test must not touch.
+            let hidden = Set(privateMembers(in: text).values.flatMap { $0 })
+                .filter { excerpts.range(of: "\\b\($0)\\b", options: .regularExpression) != nil }.sorted().prefix(14)
+            let offLimits = hidden.isEmpty ? "" : "\n- These are private, so the test must not use them: \(hidden.joined(separator: ", "))."
             return AutoLoopTask(
                 id: tid,
                 category: "test",
                 mode: .appendTest,
-                title: "Autonomous edge-case regression test for \(baseName) (cycle \(cycle))",
+                title: "Autonomous edge-case regression test for \(baseName) (test \(number))",
                 file: "Tests/ZigveeLinuxTests/LocalAILoopTests.swift",
                 preserveSearch: false,
                 requireXcode: false,
@@ -2046,7 +2047,7 @@ enum AutoLoop {
                 \(scopedSigs.joined(separator: "\n"))
                 \(extraHint)
                 Rules:
-                - Use ONLY public/internal types, parameter labels, and CLI flags shown above. Never access `private` or `fileprivate` properties seen inside function bodies.
+                - Use ONLY public/internal types, parameter labels, and CLI flags shown above. Never access `private` or `fileprivate` properties seen inside function bodies.\(offLimits)
                 - Work out every expected value by reading the source code above. Never guess what a function returns.
                 - Never pass `Any`, `[String: Any]`, or tuples directly to `XCTAssertEqual`; cast values first (e.g. `as? String`) or compare individual fields separately.
                 - If you need temporary files or SQLite DBs, ALWAYS use `FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)` + `createDirectory` + `defer { try? FileManager.default.removeItem(at: tmp) }`, and compare file URLs with `.resolvingSymlinksInPath()`.
@@ -2594,6 +2595,12 @@ enum AutoLoop {
             }
         }
 
+        // A warning fix that already failed stays retired after a restart. Its id changes if the code does.
+        for row in db.listAutoLoopFeatures(limit: 100_000, status: "reverted") {
+            if let id = row["id"] as? String, id.hasPrefix("autofix_") { retiredIDs.insert(id) }
+        }
+        var nextIdeaAt = Date.distantPast
+
         func isPausedInDB() -> Bool {
             let raw = (db.getKV(namespace: "autoloop", key: "paused") ?? "false").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return raw == "true" || raw == "\"true\"" || raw == "1"
@@ -2750,9 +2757,9 @@ enum AutoLoop {
                 let head = runProcess("git", args: ["rev-parse", "HEAD"], cwd: repoRoot).output
                 if head != scannedCommit {
                     publishLiveState(running: true, mode: "Bug & Warning Fixer", taskTitle: "Looking for compiler warnings", targetFile: "", attempt: 1, stage: "Building from scratch")
+                    scannedCommit = head // even if the build fails, or an idle loop would rebuild nonstop
                     if let found = scanCompilerWarnings(repoRoot: repoRoot) {
                         knownWarnings = found
-                        scannedCommit = head
                         TerminalIO.writeOut("[\(timestamp())] Compiler warnings in the app: \(found.count)\n")
                     }
                 }
@@ -2764,18 +2771,15 @@ enum AutoLoop {
                     if best == nil || score > best!.score { best = (fix, score) }
                 }
                 if let best { cycleQueue.insert(("Bug & Warning Fixer", best.task), at: 0) }
-                if let testTask = discoverAutonomousTestTask(repoRoot: repoRoot, cycle: cycle, retiredIDs: retiredIDs) {
+                let history = testHistory(db.listAutoLoopFeatures(limit: 100_000))
+                if history.isDue, let testTask = discoverAutonomousTestTask(repoRoot: repoRoot, number: history.nextNumber, resting: history.resting) {
                     cycleQueue.append(("Autonomous Regression Test", testTask))
                 }
             }
 
-            if cycleQueue.isEmpty {
-                if !isForever { break }
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
-                continue
+            if !cycleQueue.isEmpty {
+                TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold + ANSI.cyan, "=== Cycle \(cycle): \(cycleQueue.count) smart task(s) queued (never repeating completed/retired work) ==="))\n\n")
             }
-
-            TerminalIO.writeOut("\n\(ANSI.style(ANSI.bold + ANSI.cyan, "=== Cycle \(cycle): \(cycleQueue.count) smart task(s) queued (never repeating completed/retired work) ==="))\n\n")
 
             for (modeLabel, task) in cycleQueue {
                 if iteration >= maxIterations || Date() >= deadline { break }
@@ -2876,7 +2880,10 @@ enum AutoLoop {
                             continue
                         }
                         lastCandidate = code
-                        applyResult = applyAppendTest(testsURL: repoRoot.appendingPathComponent(task.file), swiftCode: code)
+                        let hidden = privateUses(in: code, repoRoot: repoRoot)
+                        applyResult = hidden.isEmpty
+                            ? applyAppendTest(testsURL: repoRoot.appendingPathComponent(task.file), swiftCode: code)
+                            : (false, "The test uses private code it cannot reach: \(hidden.joined(separator: ", "))")
                     } else if task.mode == .appendExtension {
                         guard let code = extractSwiftBlock(rawOut) else {
                             detailMsg = "Could not extract ```swift extension block"
@@ -3149,16 +3156,17 @@ enum AutoLoop {
             if hasRequests { continue }
 
             // Ideas wait for the user's approval; stop thinking of more while enough are waiting.
-            if options.autoloopOvernight && ideasAwaitingApproval(database: db) < maxWaitingIdeas && Date() < deadline && (isForever || brainstormRound < 4) {
+            if options.autoloopOvernight && ideasAwaitingApproval(database: db) < maxWaitingIdeas && Date() >= nextIdeaAt && Date() < deadline && (isForever || brainstormRound < 4) {
                 brainstormRound += 1
                 await waitWhilePaused(mode: "Brainstorm", taskTitle: "Brainstorm Round #\(brainstormRound)", targetFile: "zigvee.db", taskID: nil, startedAt: isoFmt.string(from: Date()))
                 await runBrainstormRound(brainstormRound)
+                if isForever { nextIdeaAt = Date().addingTimeInterval(ideaInterval) }
                 writeBrief()
             }
 
             if !isForever && cycle >= 3 { break }
             if isForever {
-                publishLiveState(running: true, mode: "Cooldown", taskTitle: "Preparing Cycle \(cycle + 1)", targetFile: "", attempt: 0, stage: "Short 10s breather before next autonomous cycle…")
+                publishLiveState(running: true, mode: "Cooldown", taskTitle: "Waiting for work", targetFile: "", attempt: 0, stage: "Ready for requests and approved ideas (checks every 10 seconds)")
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
         }
@@ -4130,6 +4138,85 @@ extension AutoLoop {
         let pointless = #"(?i)\b(rename|refactor|comments?|documentation|logging|error[- ]handling|handle errors?|gracefully|non-finite|NaN|fallback|default (case|value)|custom error|confirmation|robust(ness)?|readability|clarity|consisten(t|cy))\b"#
         if "\(title) \(change)".range(of: pointless, options: .regularExpression) != nil { return nil }
         return Idea(title: short, function: function, change: "\(change.prefix(400)) Now: \(now.prefix(150)) After: \(after.prefix(150))", why: String((field("WHY") ?? "").prefix(200)))
+    }
+}
+
+// MARK: - Spending less time on tests that fail
+
+extension AutoLoop {
+    /// Tests are the least useful work here, so they run rarely.
+    static let testInterval: TimeInterval = 6 * 3600
+    /// How long a file is left alone after two failed tests in a row.
+    static let testRest: TimeInterval = 24 * 3600
+    static let ideaInterval: TimeInterval = 15 * 60
+
+    /// What past runs say about generated tests. `rows` must be newest first. Reading it from the database
+    /// means a restart neither repeats a test number nor forgets which files keep failing.
+    static func testHistory(_ rows: [[String: Any]], now: Date = Date()) -> (nextNumber: Int, resting: Set<String>, isDue: Bool) {
+        let dates = ISO8601DateFormatter()
+        var highest = 0
+        var newest: Date?
+        var results: [String: [(failed: Bool, date: Date)]] = [:]
+        for row in rows {
+            guard let id = row["id"] as? String, let m = firstRegexMatch(#"^autotest_(.+)_c(\d+)$"#, in: id), let number = Int(m[2]) else { continue }
+            highest = max(highest, number)
+            let date = (row["updatedAt"] as? String).flatMap { dates.date(from: $0) } ?? .distantPast
+            newest = max(newest ?? date, date)
+            results[m[1], default: []].append(((row["status"] as? String) == "reverted", date))
+        }
+        let resting = results.filter { _, tries in
+            tries.count >= 2 && tries[0].failed && tries[1].failed && now.timeIntervalSince(tries[0].date) < testRest
+        }
+        return (highest + 1, Set(resting.keys), newest.map { now.timeIntervalSince($0) >= testInterval } ?? true)
+    }
+
+    /// Private functions and properties of each type in a source file.
+    static func privateMembers(in source: String) -> [String: Set<String>] {
+        let typePattern = #"^ *(?:(?:public|internal|final|private|fileprivate|indirect|@\w+)\s+)*(?:enum|struct|class|actor|extension)\s+([A-Z]\w*)"#
+        let memberPattern = #"^ *(?:(?:@\w+|public|internal|static|class|mutating|nonisolated|override|lazy|weak|final|private|fileprivate|private\(set\))\s+)*(?:func|var|let)\s+(\w+)"#
+        var stack: [(indent: Int, name: String)] = []
+        var hidden: [String: Set<String>] = [:]
+        var open: [String: Set<String>] = [:]
+        for line in source.components(separatedBy: .newlines) where !line.allSatisfy(\.isWhitespace) {
+            let indent = line.prefix(while: { $0 == " " }).count
+            while let top = stack.last, indent <= top.indent { stack.removeLast() }
+            if let m = firstRegexMatch(typePattern, in: line) {
+                if !line.hasSuffix("}") { stack.append((indent, m[1])) }
+                continue
+            }
+            guard let owner = stack.last, indent == owner.indent + 4, let m = firstRegexMatch(memberPattern, in: line) else { continue }
+            let head = line.components(separatedBy: m[1])[0]
+            if head.range(of: #"\b(file)?private\s"#, options: .regularExpression) != nil {
+                hidden[owner.name, default: []].insert(m[1])
+            } else {
+                open[owner.name, default: []].insert(m[1])
+            }
+        }
+        for (type, names) in open { hidden[type]?.subtract(names) }
+        return hidden
+    }
+
+    /// Private members a generated test touches, such as `server.listenFD`, found before a build is spent on it.
+    /// Only values whose type is plain from the test itself are checked, so good code is not refused.
+    static func privateUses(in code: String, repoRoot: URL) -> [String] {
+        let text = code.replacingOccurrences(of: #"(?m)(^|\s)//.*$"#, with: "", options: .regularExpression)
+        var types: [String: String] = [:]
+        for pattern in [#"\b(?:let|var)\s+(\w+)\s*=\s*(?:try[?!]?\s+)?([A-Z]\w*)\("#, #"\b(?:let|var)\s+(\w+)\s*:\s*([A-Z]\w*)"#] {
+            for m in captures(pattern, in: text) { types[m[1]] = m[2] }
+        }
+        let folder = repoRoot.appendingPathComponent("zigvee")
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".swift") }
+        var hidden: [String: Set<String>] = [:]
+        for file in files {
+            guard let source = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8), source.contains("private ") else { continue }
+            for (type, names) in privateMembers(in: source) { hidden[type, default: []].formUnion(names) }
+        }
+        var found: [String] = []
+        for m in captures(#"\b(\w+)\.(\w+)\b"#, in: text) {
+            let use = "`\(m[1]).\(m[2])`"
+            if hidden[types[m[1]] ?? m[1]]?.contains(m[2]) == true, !found.contains(use) { found.append(use) }
+        }
+        return found
     }
 }
 

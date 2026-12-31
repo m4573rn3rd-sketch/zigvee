@@ -372,6 +372,65 @@ final class RuntimeIntegrationTests: XCTestCase {
     }
     """
 
+    func testAutoLoopRemembersFailedTests() throws {
+        let now = Date()
+        func row(_ id: String, _ status: String, hoursAgo: Double) -> [String: Any] {
+            ["id": id, "status": status, "updatedAt": ISO8601DateFormatter().string(from: now.addingTimeInterval(-hoursAgo * 3600))]
+        }
+        let none = AutoLoop.testHistory([], now: now)
+        XCTAssertEqual(none.nextNumber, 1)
+        XCTAssertTrue(none.isDue && none.resting.isEmpty)
+
+        let rows = [row("autotest_tools_c4", "reverted", hoursAgo: 2), row("idea_x", "reverted", hoursAgo: 2),
+                    row("autotest_tools_c33", "reverted", hoursAgo: 5), row("autotest_webserver_c9", "reverted", hoursAgo: 6),
+                    row("autotest_webserver_c8", "committed", hoursAgo: 7), row("autotest_localrag_c6", "reverted", hoursAgo: 30),
+                    row("autotest_localrag_c5", "reverted", hoursAgo: 31)]
+        let history = AutoLoop.testHistory(rows, now: now)
+        XCTAssertEqual(history.nextNumber, 34, "numbers continue after a restart")
+        XCTAssertEqual(history.resting, ["tools"], "two failures in a row rest a file for a day")
+        XCTAssertFalse(history.isDue)
+        XCTAssertTrue(AutoLoop.testHistory(rows, now: now.addingTimeInterval(5 * 3600)).isDue)
+    }
+
+    func testAutoLoopRefusesPrivateCodeInTests() throws {
+        let source = """
+        final class Server {
+            private var listenFD = -1
+            private(set) var port = 0
+            private static func helper() {}
+            private func send(_ a: Int) {}
+            func send(_ a: String) {}
+            func stop() { let running = 1; _ = running }
+        }
+        """
+        XCTAssertEqual(AutoLoop.privateMembers(in: source), ["Server": ["listenFD", "helper"]])
+        let repo = try makeRepo(["Server.swift": source])
+        let test = """
+        func testX() throws {
+            let server = try Server()
+            XCTAssertEqual(server.listenFD, -1) // server.helper
+            XCTAssertEqual(server.port, 0)
+            server.send("a")
+            Server.helper()
+            other.listenFD = 2
+        }
+        """
+        XCTAssertEqual(AutoLoop.privateUses(in: test, repoRoot: repo), ["`server.listenFD`", "`Server.helper`"])
+
+        // The real project: a file at rest is skipped, and the prompt names what is off limits.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let first = try XCTUnwrap(AutoLoop.discoverAutonomousTestTask(repoRoot: root, number: 9000, resting: []))
+        XCTAssertTrue(first.id.hasPrefix("autotest_webserver_") && first.prompt.contains("must not use them:"), first.id)
+        let second = try XCTUnwrap(AutoLoop.discoverAutonomousTestTask(repoRoot: root, number: 9000, resting: ["webserver"]))
+        XCTAssertFalse(second.id.hasPrefix("autotest_webserver_"))
+    }
+
+    func testByteCountsUseLargeUnits() {
+        XCTAssertEqual(GGUFInspector.formatByteCount(1 << 30), "1.00 GB")
+        XCTAssertEqual(GGUFInspector.formatByteCount(3 << 39), "1.50 TB")
+        XCTAssertEqual(GGUFInspector.formatByteCount(1 << 51), "2.00 PB")
+    }
+
     func testAutoLoopFindsAndReplacesWarnedCode() throws {
         let repo = try makeRepo(["Clock.swift": clockSource])
         let file = repo.appendingPathComponent("zigvee/Clock.swift")

@@ -1169,9 +1169,9 @@ extension DesktopApp {
         }
 
         let stderrDone = DispatchSemaphore(value: 0)
-        var stderrData = Data()
+        let stderrData = LockedValue(Data())
         DispatchQueue.global().async {
-            stderrData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            stderrData.value = errPipe.fileHandleForReading.readDataToEndOfFile()
             stderrDone.signal()
         }
 
@@ -1229,7 +1229,7 @@ extension DesktopApp {
             if streamError == nil, let fallback, !fallback.isEmpty {
                 emit(SSETranslator.delta(content: fallback))
             } else {
-                let stderrText = (String(data: stderrData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let stderrText = (String(data: stderrData.value, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let message = streamError ?? (stderrText.isEmpty ? "exited with status \(process.terminationStatus)." : String(stderrText.suffix(600)))
                 emit(SSETranslator.event(["error": ["message": "\(name) error: \(message)"]]))
             }
