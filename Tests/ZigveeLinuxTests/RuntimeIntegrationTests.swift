@@ -432,9 +432,9 @@ final class RuntimeIntegrationTests: XCTestCase {
         for _ in 0..<5 { try fail("h", "swift_test", "X.swift:1: error: T.t : XCTAssertEqual failed: (1)") }
 
         let found = AutoLoop.selfFindings(db.listAutoLoopErrors(limit: 100), checked: [:])
-        XCTAssertEqual(found.map(\.kind), ["idea", "private"], "one task failing five times is not a pattern")
-        XCTAssertEqual(found.map(\.count), [4, 3])
-        XCTAssertTrue(found[1].example.contains("inaccessible") && !found[1].example.contains("note"))
+        XCTAssertEqual(found.map(\.kind), ["private"], "one task failing five times, or dropped ideas, are not a pattern")
+        XCTAssertEqual(found.map(\.count), [3])
+        XCTAssertTrue(found[0].example.contains("inaccessible") && !found[0].example.contains("note"))
         let checked = Dictionary(uniqueKeysWithValues: found.map { ($0.kind, $0.newestID) })
         XCTAssertTrue(AutoLoop.selfFindings(db.listAutoLoopErrors(limit: 100), checked: checked).isEmpty, "only new failures count again")
 
@@ -444,7 +444,7 @@ final class RuntimeIntegrationTests: XCTestCase {
         for name in AutoLoop.selfCheckKinds.flatMap(\.functions) {
             let code = try XCTUnwrap(own[name], name)
             let prompt = AutoLoop.selfCheckPrompt(found[0], functions: [(name, code)])
-            XCTAssertTrue(prompt.contains(name) && prompt.contains("Error Handling"))
+            XCTAssertTrue(prompt.contains(name) && prompt.contains("inaccessible"))
             XCTAssertFalse(["parseIdea", "ideaFunctions", "privateUses", "applyReplaceSnippet", "placeholderOrNoOpReason", "proposeIdea"].contains(name))
         }
     }
@@ -680,22 +680,29 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertEqual(AutoLoop.ideaFunctions(in: source, used: [], rotation: 0).map(\.name), ["show"], "risky and trivial functions are skipped")
         XCTAssertTrue(AutoLoop.ideaFunctions(in: source, used: ["show"], rotation: 0).isEmpty)
 
-        let reply = "**TITLE:** Show row numbers\nFUNCTION: `List.show()`\nCHANGE: Print the number before each row, for example \"1. row\".\nNOW: row\nAFTER: 1. row\nWHY: Easier to read."
-        let idea = try XCTUnwrap(AutoLoop.parseIdea(reply, functions: ["show"], tried: []))
+        let show = [(name: "show", code: "static func show() {\n    print(\"head\")\n    print(\"row\")\n    print(\"row\")\n}")]
+        let reply = "**TITLE:** Show row numbers\nFUNCTION: `List.show()`\nFIND: `print(\"head\")`\nREPLACE: `print(\"1. head\")`\nCHANGE: Print the number before each row, for example \"1. row\".\nNOW: row\nAFTER: 1. row\nWHY: Easier to read."
+        let idea = try XCTUnwrap(AutoLoop.parseIdea(reply, functions: show, tried: []))
         XCTAssertEqual(idea.title, "Show row numbers")
         XCTAssertEqual(idea.function, "show")
         XCTAssertEqual(idea.why, "Easier to read.")
-        XCTAssertNil(AutoLoop.parseIdea(reply, functions: ["other"], tried: []))
-        XCTAssertNil(AutoLoop.parseIdea(reply, functions: ["show"], tried: ["Idea: show row numbers"]))
-        XCTAssertNil(AutoLoop.parseIdea("TITLE: Tidy up\nFUNCTION: show\nCHANGE: Refactor the loop into a helper function", functions: ["show"], tried: []))
-        XCTAssertNil(AutoLoop.parseIdea("TITLE: Real-time Collaboration", functions: ["show"], tried: []))
+        XCTAssertNil(AutoLoop.parseIdea(reply, functions: [("other", show[0].code)], tried: []))
+        XCTAssertNil(AutoLoop.parseIdea(reply, functions: show, tried: ["Idea: show row numbers"]))
+        XCTAssertNil(AutoLoop.parseIdea("TITLE: Tidy up\nFUNCTION: show\nCHANGE: Refactor the loop into a helper function", functions: show, tried: []))
+        XCTAssertNil(AutoLoop.parseIdea("TITLE: Real-time Collaboration", functions: show, tried: []))
 
         XCTAssertTrue(idea.change.hasSuffix("Now: row After: 1. row"), "the user sees the difference before approving")
-        XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "AFTER: 1. row", with: "AFTER: Row"), functions: ["show"], tried: []), "nothing visible changes")
-        XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "NOW: row\n", with: ""), functions: ["show"], tried: []))
+        XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "AFTER: 1. row", with: "AFTER: Row"), functions: show, tried: []), "nothing visible changes")
+        XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "NOW: row\n", with: ""), functions: show, tried: []))
         for vague in ["Improved Error Handling for Non-Finite Values", "Handle Empty Results Gracefully", "Add a default case for lines", "Improve Readability of Context"] {
-            XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "Show row numbers", with: vague), functions: ["show"], tried: []), vague)
+            XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "Show row numbers", with: vague), functions: show, tried: []), vague)
         }
+
+        for (line, new) in [("print(\"tail\")", "x"), ("print(\"row\")", "x"), ("print(\"head\")", "// gone"), ("print(\"head\")", "print( \"head\" )"), ("print(\"head\")", "if a { print(\"head\")")] {
+            XCTAssertFalse(AutoLoop.isExactChange(find: line, replacement: new, code: show[0].code), "\(line) -> \(new)")
+        }
+        XCTAssertTrue(idea.change.hasPrefix("Replace the line `print(\"head\")` with `print(\"1. head\")`."))
+        XCTAssertNil(AutoLoop.parseIdea(reply.replacingOccurrences(of: "FIND:", with: "LINE:"), functions: show, tried: []), "an idea must name the line it changes")
 
         // Nothing runs before approval.
         let repo = try makeRepo(["List.swift": source])

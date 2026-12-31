@@ -2568,11 +2568,11 @@ enum AutoLoop {
                 let titles = past.compactMap { $0["title"] as? String }.filter { $0.hasPrefix("Idea: ") && !$0.contains(" — step ") }
                 publishLiveState(running: true, mode: "Brainstorm", taskTitle: "Thinking of an improvement", targetFile: file, attempt: 1, stage: "Studying \(choices.count) function(s)")
                 asked += 1
-                guard let raw = try? await generateSwift(prompt: ideaPrompt(file: file, functions: choices, round: roundNum), maxTokens: 300, temperature: 0.6, logHandle: logHandle) else {
+                guard let raw = try? await generateSwift(prompt: ideaPrompt(file: file, functions: choices, round: roundNum), maxTokens: 450, temperature: 0.6, logHandle: logHandle) else {
                     TerminalIO.writeOut("[\(timestamp())] The AI did not answer; trying again later\n")
                     return
                 }
-                guard let idea = parseIdea(raw, functions: Set(choices.map(\.name)), tried: titles) else {
+                guard let idea = parseIdea(raw, functions: choices, tried: titles) else {
                     TerminalIO.writeOut("[\(timestamp())] No usable idea for \(file)\n")
                     let title = firstRegexMatch(#"TITLE[*:\s]+(.+)"#, in: raw)?[1] ?? "reply in the wrong format"
                     try? db.insertAutoLoopError(taskID: "idea-\(UUID().uuidString.prefix(8))", taskTitle: "Thinking of an improvement", targetFile: file, stage: "idea", model: activeModelLabel, errorSummary: "Idea dropped as vague, repeated or incomplete: \(title.prefix(120))")
@@ -2621,13 +2621,13 @@ enum AutoLoop {
                 TerminalIO.writeOut("[\(timestamp())] Self-check: this needs a person to look at it. Example: \(finding.example.prefix(200))\n")
                 return finish()
             }
-            guard let raw = try? await generateSwift(prompt: selfCheckPrompt(finding, functions: code), maxTokens: 350, temperature: 0.4, logHandle: logHandle) else {
+            guard let raw = try? await generateSwift(prompt: selfCheckPrompt(finding, functions: code), maxTokens: 450, temperature: 0.4, logHandle: logHandle) else {
                 TerminalIO.writeOut("[\(timestamp())] The AI did not answer; trying again later\n")
                 return
             }
             finish()
             let titles = db.listAutoLoopFeatures(limit: 1000).compactMap { $0["title"] as? String }
-            guard let idea = parseIdea(raw, functions: Set(code.map(\.name)), tried: []), !titles.contains("Idea: AutoLoop: \(idea.title)") else {
+            guard let idea = parseIdea(raw, functions: code, tried: titles) else {
                 TerminalIO.writeOut("[\(timestamp())] Self-check: found the problem but no usable fix. Example: \(finding.example.prefix(200))\n")
                 return
             }
@@ -2850,6 +2850,7 @@ enum AutoLoop {
                     case 3:
                         if options.autoloopOvernight, isForever, nextSelfFinding() != nil { idleJob = "self-check" }
                     default:
+                        guard writesGeneralTests else { continue }
                         let history = testHistory(past)
                         if let test = discoverAutonomousTestTask(repoRoot: repoRoot, number: history.nextNumber, resting: history.resting) {
                             cycleQueue.append(("Autonomous Regression Test", test))
@@ -4208,10 +4209,12 @@ extension AutoLoop {
         \(functions.map(\.code).joined(separator: "\n\n"))
         ```
 
-        Answer with exactly these six lines:
+        Answer with exactly these eight lines:
         TITLE: short name of the improvement
         FUNCTION: the one function to change (\(functions.map(\.name).joined(separator: ", ")))
-        CHANGE: exactly what the function should do differently
+        FIND: the ONE line of that function to change, copied exactly from the code above
+        REPLACE: the new line of Swift that takes its place
+        CHANGE: what the function does differently after this
         NOW: the exact text or value a user gets today, for one real input
         AFTER: the exact text or value they get after the change, for the same input
         WHY: what the user gains
@@ -4242,14 +4245,24 @@ extension AutoLoop {
         return Double(x.intersection(y).count) >= 0.6 * Double(min(x.count, y.count))
     }
 
+    /// True if `find` is one real line of `code` and `replacement` is a different line that can take its place.
+    static func isExactChange(find: String, replacement: String, code: String) -> Bool {
+        let lines = code.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "`", with: "") }
+        func depth(_ text: String, _ open: Character, _ close: Character) -> Int { text.filter { $0 == open }.count - text.filter { $0 == close }.count }
+        return find.count >= 6 && !find.contains("func ") && lines.filter { $0 == find }.count == 1
+            && !replacement.hasPrefix("//") && find.filter { !$0.isWhitespace } != replacement.filter { !$0.isWhitespace }
+            && depth(find, "{", "}") == depth(replacement, "{", "}") && depth(find, "(", ")") == depth(replacement, "(", ")")
+    }
+
     /// nil if the reply is incomplete, names an unknown function, repeats an idea, or changes nothing a user would see.
-    static func parseIdea(_ reply: String, functions: Set<String>, tried: [String]) -> Idea? {
+    static func parseIdea(_ reply: String, functions: [(name: String, code: String)], tried: [String]) -> Idea? {
         func field(_ name: String) -> String? {
             firstRegexMatch("(?m)^[\\s*#-]*\(name)[*]*:[*\\s]*(.+)$", in: stripANSI(reply))?[1]
                 .replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard let title = field("TITLE"), let change = field("CHANGE"), let raw = field("FUNCTION"),
-              let function = firstRegexMatch(#"(?:\w+\.)?(\w+)"#, in: raw)?[1], functions.contains(function),
+              let function = firstRegexMatch(#"(?:\w+\.)?(\w+)"#, in: raw)?[1], let code = functions.first(where: { $0.name == function })?.code,
+              let find = field("FIND"), let replacement = field("REPLACE"), isExactChange(find: find, replacement: replacement, code: code),
               title.count >= 5, change.count >= 20,
               let now = field("NOW"), let after = field("AFTER"), after.count >= 2,
               now.lowercased().filter({ !$0.isWhitespace }) != after.lowercased().filter({ !$0.isWhitespace }) else { return nil }
@@ -4257,7 +4270,7 @@ extension AutoLoop {
         if tried.contains(where: { sameIdea($0, short) }) { return nil }
         let pointless = #"(?i)\b(rename|refactor|comments?|documentation|logging|error[- ]handling|handle errors?|gracefully|non-finite|NaN|fallback|default (case|value)|custom error|confirmation|robust(ness)?|readability|clarity|consisten(t|cy))\b"#
         if "\(title) \(change)".range(of: pointless, options: .regularExpression) != nil { return nil }
-        return Idea(title: short, function: function, change: "\(change.prefix(400)) Now: \(now.prefix(150)) After: \(after.prefix(150))", why: String((field("WHY") ?? "").prefix(200)))
+        return Idea(title: short, function: function, change: "Replace the line `\(find)` with `\(replacement)`. Change nothing else. \(change.prefix(300)) Now: \(now.prefix(150)) After: \(after.prefix(150))", why: String((field("WHY") ?? "").prefix(200)))
     }
 }
 
@@ -4322,6 +4335,9 @@ extension AutoLoop {
         let signature = usage.components(separatedBy: " — ")[0]
         return "Start with exactly these lines:\n```swift\n\(testSetup(for: parameters + " " + object.type))\n```\nCall it exactly like this: `\(object.name).\(signature)`" + attempt
     }
+
+    /// Tests of code nobody changed almost always failed with small models, so only finished changes get tests.
+    static let writesGeneralTests = false
 
     /// A test for something this loop built that no test mentions yet. The approved text says what to expect,
     /// so the model does not have to guess. Each change gets one such task. `rows` must be newest first.
@@ -4442,7 +4458,6 @@ extension AutoLoop {
     static let selfCheckKinds: [(kind: String, pattern: String, label: String, functions: [String])] = [
         ("recheck", #"^recheck\b"#, "A test only fails sometimes", []),
         ("generate", #"^generate\b"#, "The AI does not answer", []),
-        ("idea", #"^idea\b"#, "Its ideas are vague or repeated", ["ideaPrompt"]),
         ("parse", #"^parse\b|No complete .*code block"#, "It cannot read the AI's answer", ["extractSwiftBlock", "extractSearchReplace"]),
         ("unchanged", #"^apply\b.*(unchanged|Only whitespace|Only comments)"#, "The AI returns the same code", ["planPrompt", "fallbackPlan"]),
         ("private", #"is inaccessible due to|private code it cannot reach"#, "It uses private code", ["deriveLessonFromError"]),
@@ -4484,10 +4499,12 @@ extension AutoLoop {
         ```
         Find ONE small change to ONE of these functions that makes this problem happen less often. Do not hide the problem and do not remove a check.
 
-        Answer with exactly these six lines:
+        Answer with exactly these eight lines:
         TITLE: short name of the fix
         FUNCTION: the one function to change (\(functions.map(\.name).joined(separator: ", ")))
-        CHANGE: exactly what the function should do differently
+        FIND: the ONE line of that function to change, copied exactly from the code above
+        REPLACE: the new line of Swift that takes its place
+        CHANGE: what the function does differently after this
         NOW: what it returns today for the example above
         AFTER: what it returns after the change, for the same example
         WHY: why the problem will happen less often

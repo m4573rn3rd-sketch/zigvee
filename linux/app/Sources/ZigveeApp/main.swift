@@ -108,12 +108,16 @@ final class ZigveeAppHost {
         }
     }
 
-    func createWindow() -> UnsafeMutablePointer<GtkWidget> {
+    /// The console of the MCP server on this computer: live AutoLoop output, approvals and pause.
+    static let autoLoopURL = "http://127.0.0.1:8090/"
+
+    /// Opens the workspace, or `url` if one is given.
+    func createWindow(url: String? = nil) -> UnsafeMutablePointer<GtkWidget> {
         windowCount += 1
 
         let window = gtk_window_new(GTK_WINDOW_TOPLEVEL)!
         let gtkWin = zv_as_window(window)
-        gtk_window_set_title(gtkWin, "Zigvee")
+        gtk_window_set_title(gtkWin, url == nil ? "Zigvee" : "Zigvee AutoLoop")
         gtk_window_set_default_size(gtkWin, 1360, 860)
         gtk_window_set_position(gtkWin, GTK_WIN_POS_CENTER)
         if !iconPath.isEmpty && FileManager.default.fileExists(atPath: iconPath) {
@@ -173,6 +177,15 @@ final class ZigveeAppHost {
         gtk_menu_shell_append(zv_as_menu_shell(viewMenu), fsItem)
         gtk_menu_item_set_submenu(zv_as_menu_item(viewItem), viewMenu)
 
+        let toolsItem = gtk_menu_item_new_with_mnemonic("_Tools")!
+        let toolsMenu = gtk_menu_new()!
+        let autoLoopItem = gtk_menu_item_new_with_label("AutoLoop")!
+        _ = zv_connect(autoLoopItem, "activate", { _, _ in
+            gtk_widget_show_all(ZigveeAppHost.shared.createWindow(url: ZigveeAppHost.autoLoopURL))
+        }, nil)
+        gtk_menu_shell_append(zv_as_menu_shell(toolsMenu), autoLoopItem)
+        gtk_menu_item_set_submenu(zv_as_menu_item(toolsItem), toolsMenu)
+
         let helpItem = gtk_menu_item_new_with_mnemonic("_Help")!
         let helpMenu = gtk_menu_new()!
         let aboutItem = gtk_menu_item_new_with_label("About Zigvee")!
@@ -190,6 +203,7 @@ final class ZigveeAppHost {
 
         gtk_menu_shell_append(zv_as_menu_shell(menubar), fileItem)
         gtk_menu_shell_append(zv_as_menu_shell(menubar), viewItem)
+        gtk_menu_shell_append(zv_as_menu_shell(menubar), toolsItem)
         gtk_menu_shell_append(zv_as_menu_shell(menubar), helpItem)
 
         gtk_box_pack_start(zv_as_box(vbox), menubar, 0, 0, 0)
@@ -210,7 +224,9 @@ final class ZigveeAppHost {
                    let cURI = webkit_uri_request_get_uri(req) {
                     let uri = String(cString: cURI)
                     if uri.hasPrefix("http://127.0.0.1:") {
-                        let w = ZigveeAppHost.shared.createWindow()
+                        // Console pages open as themselves; workspace links open a new workspace.
+                        let isConsole = uri.hasPrefix(ZigveeAppHost.autoLoopURL)
+                        let w = ZigveeAppHost.shared.createWindow(url: isConsole ? uri : nil)
                         gtk_widget_show_all(w)
                     } else {
                         gtk_show_uri_on_window(nil, uri, UInt32(GDK_CURRENT_TIME), nil)
@@ -222,7 +238,7 @@ final class ZigveeAppHost {
             return 0
         }, nil)
 
-        webkit_web_view_load_uri(webview, appURL)
+        webkit_web_view_load_uri(webview, url ?? appURL)
         return window
     }
 
@@ -259,7 +275,7 @@ final class ZigveeAppHost {
         }
 
         iconPath = found.desktop.appendingPathComponent("icon.png").path
-        let win = createWindow()
+        let win = createWindow(url: CommandLine.arguments.contains("--autoloop") ? Self.autoLoopURL : nil)
         gtk_widget_show_all(win)
         gtk_main()
 
