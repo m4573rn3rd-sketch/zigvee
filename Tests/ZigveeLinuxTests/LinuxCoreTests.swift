@@ -2758,10 +2758,11 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertTrue(princ.body.contains("/caldav/zigvee/"))
         XCTAssertTrue(princ.body.contains("/carddav/zigvee/"))
 
-        // 2. CalDAV PUT VEVENT + VTODO Reminder, REPORT calendar-multiget, GET, DELETE
+        // 2. CalDAV PUT VEVENT + VTODO Reminder, REPORT calendar-multiget, GET, combined .ics feed
         let calHome = try rawHTTP("PROPFIND", "/caldav/zigvee/", headers: ["Authorization": basicAuth, "Depth": "1"])
         XCTAssertEqual(calHome.status, 207)
         XCTAssertTrue(calHome.body.contains("/caldav/zigvee/personal/"))
+        XCTAssertTrue(calHome.body.contains("/caldav/zigvee/reminders/"))
         XCTAssertTrue(calHome.body.contains("VEVENT") && calHome.body.contains("VTODO"))
 
         let eventICS = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ev-001\r\nDTSTART:20261230T150000Z\r\nDTEND:20261230T160000Z\r\nSUMMARY:Zigvee Launch Review\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -2782,6 +2783,11 @@ final class LinuxCoreTests: XCTestCase {
         let getEv = try rawHTTP("GET", "/caldav/zigvee/personal/ev-001.ics", headers: ["Authorization": basicAuth])
         XCTAssertEqual(getEv.status, 200)
         XCTAssertTrue(getEv.body.contains("Zigvee Launch Review"))
+
+        let getFeed = try rawHTTP("GET", "/caldav/zigvee/personal.ics", headers: ["Authorization": basicAuth])
+        XCTAssertEqual(getFeed.status, 200)
+        XCTAssertTrue(getFeed.body.contains("BEGIN:VCALENDAR"))
+        XCTAssertTrue(getFeed.body.contains("Zigvee Launch Review"))
 
         // 3. CardDAV PUT vCard, REPORT addressbook-multiget, GET
         let vcf = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ct-001\r\nFN:Ada Lovelace\r\nEMAIL:ada@example.org\r\nEND:VCARD\r\n"
@@ -2815,6 +2821,14 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertTrue(prof.body.contains("com.apple.mail.managed"))
         XCTAssertTrue(prof.body.contains("com.apple.caldav.account"))
         XCTAssertTrue(prof.body.contains("com.apple.carddav.account"))
+        XCTAssertTrue(prof.body.contains("/dav/principals/zigvee/"))
+
+        let davProf = try rawHTTP("GET", "/api/apple/mobileconfig?scope=dav", headers: ["Cookie": setCookie])
+        XCTAssertEqual(davProf.status, 200)
+        XCTAssertFalse(davProf.body.contains("com.apple.mail.managed"))
+        XCTAssertTrue(davProf.body.contains("com.apple.caldav.account"))
+        XCTAssertTrue(davProf.body.contains("com.apple.carddav.account"))
+        XCTAssertTrue(davProf.body.contains("/dav/principals/zigvee/"))
 
         let delivLogs = try rawHTTP("GET", "/api/emails/delivery-logs", headers: ["Cookie": setCookie])
         XCTAssertEqual(delivLogs.status, 200)

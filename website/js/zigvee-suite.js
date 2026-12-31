@@ -5238,8 +5238,10 @@ async function initCalendarPage() {
   const contactForm = document.getElementById("cal-contact-form");
   const newCalBtn = document.getElementById("cal-new-calendar-btn");
   const refreshBtn = document.getElementById("cal-refresh-btn");
+  const principalUrlEl = document.getElementById("dav-principal-url");
   const caldavUrlEl = document.getElementById("dav-caldav-url");
   const carddavUrlEl = document.getElementById("dav-carddav-url");
+  const icsUrlEl = document.getElementById("dav-ics-url");
 
   const setFeedback = (msg) => {
     if (!feedbackEl) return;
@@ -5280,8 +5282,10 @@ async function initCalendarPage() {
     const res = await fetch("/api/calendar/events", { credentials: "same-origin" });
     if (!res.ok) return;
     const data = await res.json();
+    if (principalUrlEl && data.principal_url) principalUrlEl.textContent = data.principal_url;
     if (caldavUrlEl && data.caldav_url) caldavUrlEl.textContent = data.caldav_url;
     if (carddavUrlEl && data.carddav_url) carddavUrlEl.textContent = data.carddav_url;
+    if (icsUrlEl && data.ics_url) icsUrlEl.textContent = data.ics_url;
 
     if (calSelectEl && Array.isArray(data.calendars)) {
       const prev = calSelectEl.value;
