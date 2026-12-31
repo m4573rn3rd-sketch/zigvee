@@ -11,6 +11,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ## [Unreleased]
 
 ### Added
+- **[All]** Nineteen small improvements, most of them built by AutoLoop on the Pi:
+  - Chat: checkboxes in to-do lists, clean headings, and only the language name above code.
+  - Memory: newest notes first, the same fact is saved only once, long memory keeps the newest notes for the AI, and forgetting says when nothing matched.
+  - Models: files that cannot be used as chat models are hidden, new formats (TQ1_0, TQ2_0, MXFP4) have names, and picture sizes such as `1024 × 768` are understood.
+  - Music and media: song progress stops at the end, song requests have no double full stop, saved file names keep words like "Dont" whole, and the web server lets browsers play video and audio.
+  - Search ignores filler words, cut-off folder lists say so, model server errors are readable, logs start at a whole line, and the offline chat bot decodes symbols correctly.
 - **[All]** When AutoLoop has nothing to do, it debugs itself: it finds the failure it repeats most and suggests a fix to its own code, which waits for approval. It cannot suggest changes to the checks that keep bad code out. Idea rounds also skip files with nothing left to study.
 - **[All]** AutoLoop spends its time on requests and approved ideas. It writes at most one test every six hours, leaves a file alone for a day after two failed tests in a row, does not repeat failed work after a restart, and refuses tests that use private code before building them.
 - **[All]** Model sizes above 1024 GB are shown in TB and PB.

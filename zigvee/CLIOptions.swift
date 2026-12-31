@@ -567,17 +567,10 @@ enum ModelStore {
         }
         return urls
             .filter { url in
+                // Vision projectors and the later parts of a split model cannot be loaded on their own.
                 let name = url.lastPathComponent.lowercased()
-                if name.hasSuffix(".gguf") && !name.contains("mmproj") {
-                    if let regex = try? NSRegularExpression(pattern: "-\\d{5}-of-\\d{5}\\.gguf$") {
-                        let range = NSRange(location: 0, length: name.utf16.count)
-                        if let match = regex.firstMatch(in: name, options: [], range: range) {
-                            return match.range.location == 0 && name.contains("-00001-of-")
-                        }
-                    }
-                    return true
-                }
-                return false
+                let isPart = name.range(of: #"-\d{5}-of-\d{5}\.gguf$"#, options: .regularExpression) != nil
+                return name.hasSuffix(".gguf") && !name.contains("mmproj") && (!isPart || name.contains("-00001-of-"))
             }
             .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
     }

@@ -372,6 +372,55 @@ final class RuntimeIntegrationTests: XCTestCase {
     }
     """
 
+    func testMemoryKeepsNewestAndSavesFactsOnce() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = MemoryStore(directory: tmp)
+        let now = Date()
+        _ = try store.appendEntry(entry: "Old fact", date: now - 9 * 86400)
+        _ = try store.appendEntry(topic: "alpha", entry: "a", date: now - 5 * 86400)
+        _ = try store.appendEntry(topic: "beta", entry: "Likes blue", date: now - 86400)
+        XCTAssertEqual(store.listFiles().map(\.name), ["MEMORY.md", "beta.md", "alpha.md"])
+
+        _ = try store.appendEntry(topic: "beta", entry: "likes BLUE")
+        XCTAssertEqual(try store.read(topic: "beta").components(separatedBy: "- [").count, 2, "saved once")
+        _ = try store.appendEntry(topic: "beta", entry: "Likes blue cheese")
+        _ = try store.appendEntry(topic: "beta", entry: "blue")
+        XCTAssertEqual(try store.read(topic: "beta").components(separatedBy: "- [").count, 4, "similar facts are still saved")
+
+        _ = try store.appendEntry(entry: "Newest fact")
+        let block = try XCTUnwrap(store.systemPromptBlock(maxChars: 30))
+        XCTAssertTrue(block.contains("Newest fact") && !block.contains("Old fact"))
+        let notice = try XCTUnwrap(block.range(of: "older memory truncated")), fact = try XCTUnwrap(block.range(of: "Newest fact"))
+        XCTAssertTrue(notice.lowerBound < fact.lowerBound)
+    }
+
+    func testModelListShowsOnlyUsableChatModels() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        for name in ["a.gguf", "a-mmproj-f16.gguf", "big-00001-of-00002.gguf", "big-00002-of-00002.gguf", "notes.txt"] {
+            try Data().write(to: tmp.appendingPathComponent(name))
+        }
+        XCTAssertEqual(ModelStore.listGGUFModels(in: tmp).map(\.lastPathComponent), ["a.gguf", "big-00001-of-00002.gguf"])
+    }
+
+    func testSmallDisplayImprovements() {
+        XCTAssertEqual(ChatMarkdown.blocks("- [ ] a\n- [x] b\n- c"), [
+            .item(indent: 0, marker: "☐", text: "a"), .item(indent: 0, marker: "☑", text: "b"), .item(indent: 0, marker: "•", text: "c")
+        ])
+        XCTAssertEqual(ChatMarkdown.blocks("## Title ##\n# C#"), [.heading(level: 2, text: "Title"), .heading(level: 1, text: "C#")])
+        XCTAssertEqual(ChatMarkdown.blocks("```python title=x\na\n```"), [.code(language: "python", text: "a")])
+        XCTAssertEqual(LocalRAG.extractTerms("What is my cat called in Paris?"), ["cat", "called", "paris"])
+        XCTAssertEqual(AIMLXMLHelper.decodeEntities("&amp;lt; it&#39;s"), "&lt; it's")
+        XCTAssertEqual(DesktopApp.upstreamErrorMessage("<html><body><h1>502 Bad Gateway</h1></body></html>"), "502 Bad Gateway")
+        XCTAssertEqual(StudioCatalog.sanitizeFileName("Don't Stop", fallback: "x"), "Dont Stop")
+        XCTAssertEqual(MusicModels.progress(log: "[LM-Phase2] Step 9, 1 active, 165 total codes", seconds: 30)?.detail, "30 of 30 seconds planned")
+        XCTAssertEqual(GGUFInspector.ggmlTypeName(39), "MXFP4")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a.mp4")), "video/mp4")
+    }
+
     func testAutoLoopSelfCheckFindsRepeatedFailures() throws {
         let db = try ZigveeDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).db"))
         defer { db.close(); try? FileManager.default.removeItem(at: db.databaseURL) }
