@@ -154,7 +154,8 @@ enum StudioCatalog {
     /// The text prompt sent to Google Lyria for one song request.
     static func lyriaPrompt(caption: String, lyrics: String, instrumental: Bool, seconds: Int, bpm: Int,
                             keyScale: String, timeSignature: String, vocalGender: String, vocalLanguage: String) -> String {
-        var parts = ["Generate a \(seconds)-second song.", "Style & mood: \(caption)."]
+        let style = caption.trimmingCharacters(in: CharacterSet(charactersIn: " .,\n"))
+        var parts = ["Generate a \(seconds)-second song.", "Style & mood: \(style)."]
         if bpm > 0 { parts.append("Tempo: \(bpm) BPM.") }
         if !keyScale.isEmpty { parts.append("Musical key: \(keyScale).") }
         if !timeSignature.isEmpty { parts.append("Time signature: \(timeSignature).") }
