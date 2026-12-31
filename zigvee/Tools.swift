@@ -273,7 +273,7 @@ enum LocalTools {
     static func truncate(_ text: String, limit: Int = maxOutputChars) -> String {
         guard text.count > limit else { return text }
         let extra = text.count - limit
-        return String(text.prefix(limit)) + "\n... [truncated \(extra) chars]"
+        return String(text.prefix(limit)) + "\n... [truncated \(extra) chars of \(text.count)]"
     }
 
     static func jsonString(_ object: Any) -> String {
