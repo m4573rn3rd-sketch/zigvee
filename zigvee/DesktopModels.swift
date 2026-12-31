@@ -552,7 +552,6 @@ extension DesktopApp {
             if services.transfers.values.contains(where: { $0.name == transfer.name && $0.kind == transfer.kind && !$0.isFinished }) {
                 throw StudioError(message: "\(transfer.name) is already downloading.")
             }
-            services.transfers = services.transfers.filter { $0.value.name != transfer.name }
             services.transfers[transfer.id] = transfer
         }
         transfer.start(request)
