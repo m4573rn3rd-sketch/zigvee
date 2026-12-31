@@ -361,7 +361,7 @@ enum LocalRAG {
         }
         var lines: [String] = []
         for (i, hit) in hits.enumerated() {
-            lines.append("- [\(i + 1)] (\(hit.sourceType)) \(hit.title) — \(hit.path)")
+            lines.append("- [\(i + 1)] (\(hit.sourceType)) \(hit.title)\(hit.path.isEmpty ? "" : " — \(hit.path)")")
         }
         return "Sources:\n" + lines.joined(separator: "\n")
     }
