@@ -528,6 +528,12 @@ enum LocalTools {
     private static func writeFile(args: [String: Any]) -> (String, String) {
         let rawPath = (args["path"] as? String) ?? ""
         let content = (args["content"] as? String) ?? ""
+
+        // Check if the path is empty after trimming whitespace
+        guard !rawPath.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return (jsonString(["error": "No file path was given."]), "error: no file path was given")
+        }
+
         let url = expandPath(rawPath)
         let parentDir = url.deletingLastPathComponent()
         var isDir: ObjCBool = false
