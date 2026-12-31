@@ -762,7 +762,7 @@ final class AIMLBotEngine {
         let reply = evaluateInput(input, depth: 0)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalReply = reply.isEmpty ? "..." : reply
+        let finalReply = reply.isEmpty ? "I don't have an answer for that yet." : reply
         lastBotOutput = AIMLXMLHelper.normalizeInput(finalReply)
         return finalReply
     }
