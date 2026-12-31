@@ -259,7 +259,7 @@ final class ManagedLlamaServer {
         throw NSError(
             domain: "ManagedLlamaServer",
             code: 127,
-            userInfo: [NSLocalizedDescriptionKey: "Could not find 'llama-server' on PATH or in ~/.local/bin."]
+            userInfo: [NSLocalizedDescriptionKey: "Could not find 'llama-server' on PATH or in ~/.local/bin. Install llama.cpp (on a Mac: brew install llama.cpp), then try again."]
         )
     }
 
