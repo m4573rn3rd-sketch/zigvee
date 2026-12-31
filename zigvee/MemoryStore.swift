@@ -309,7 +309,7 @@ final class MemoryStore {
             if !trimmed.isEmpty {
                 let capped: String
                 if trimmed.count > maxChars {
-                    capped = String(trimmed.prefix(maxChars)) + "\n... [memory truncated; call read_memory for full file]"
+                    capped = String(trimmed.suffix(maxChars)) + "\n... [memory truncated; call read_memory for full file]"
                 } else {
                     capped = trimmed
                 }
