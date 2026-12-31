@@ -169,7 +169,8 @@ enum StudioCatalog {
     }
 
     static func sanitizeFileName(_ raw: String, fallback: String) -> String {
-        let allowed = raw.unicodeScalars.map { scalar -> Character in
+        let cleaned = raw.replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\u{2019}", with: "")
+        let allowed = cleaned.unicodeScalars.map { scalar -> Character in
             (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_") ? Character(scalar) : " "
         }
         let words = String(allowed).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
