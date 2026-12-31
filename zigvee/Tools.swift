@@ -646,7 +646,7 @@ enum LocalTools {
                 "path": url.path,
                 "content": truncate(content)
             ]
-            return (jsonString(payload), "read \(url.lastPathComponent) (\(content.utf8.count) bytes)")
+            return (jsonString(payload), "read \(url.lastPathComponent) (\(GGUFInspector.formatByteCount(Int64(content.utf8.count))))")
         } catch {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
         }
