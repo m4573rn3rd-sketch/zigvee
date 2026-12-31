@@ -631,7 +631,7 @@ enum ConversationStore {
     }
 
     static func save(_ messages: [[String: Any]], filename: String?, cwd: URL? = nil) throws -> URL {
-        let outURL: URL
+        var outURL: URL
         if let filename, !filename.isEmpty {
             if let cwd, !filename.hasPrefix("/"), !filename.hasPrefix("~") {
                 outURL = cwd.appendingPathComponent(filename)
@@ -643,6 +643,10 @@ enum ConversationStore {
             fmt.dateFormat = "yyyyMMdd-HHmmss"
             let baseDir = cwd ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             outURL = baseDir.appendingPathComponent("chat-\(fmt.string(from: Date())).md")
+        }
+
+        if outURL.pathExtension.isEmpty {
+            outURL.appendPathExtension("md")
         }
 
         var sections: [String] = []
