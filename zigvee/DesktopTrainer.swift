@@ -85,9 +85,11 @@ enum TrainerMath {
             dX.withUnsafeMutableBufferPointer { dxb in dW.withUnsafeMutableBufferPointer { dwb in
                 let g = gb.baseAddress!, xp = xb.baseAddress!, wp = wb.baseAddress!, dxp = dxb.baseAddress!, dwp = dwb.baseAddress!
                 rows(T, work: T * inDim * outDim) { t in
+                    guard t < T else { return }
                     for o in 0..<outDim { axpy(g[t * outDim + o], wp + o * inDim, dxp + t * inDim, inDim) }
                 }
                 rows(outDim, work: T * inDim * outDim) { o in
+                    guard o < outDim else { return }
                     for t in 0..<T { axpy(g[t * outDim + o], xp + t * inDim, dwp + o * inDim, inDim) }
                 }
             } }
