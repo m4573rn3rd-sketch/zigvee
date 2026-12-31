@@ -251,8 +251,13 @@ enum HuggingFace {
     }
 
     static func search(_ text: String) throws -> [[String: Any]] {
-        let words = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        var words = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
         guard !words.isEmpty else { throw StudioError(message: "Type a model name to search for.") }
+
+        if let linkRange = words.range(of: #"^(https?://)?(www\.)?(huggingface\.co|hf\.co)/"#, options: [.regularExpression, .caseInsensitive]) {
+            words = words[linkRange.upperBound...].split(separator: "/").prefix(2).joined(separator: "/")
+        }
+
         let list = try get("", [("search", words), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"), ("limit", "25"),
                                 ("expand[]", "downloads"), ("expand[]", "likes"), ("expand[]", "gated")]) as? [[String: Any]] ?? []
         return list.compactMap { item in
