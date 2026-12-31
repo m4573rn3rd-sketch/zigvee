@@ -519,7 +519,7 @@ enum LocalTools {
                 "total_lines": allLines.count,
                 "content": truncate(numbered)
             ]
-            return (jsonString(payload), "read \(selected.count) lines from \(url.path)")
+            return (jsonString(payload), selected.isEmpty ? "no lines in that range: \(url.path) has \(allLines.count) lines" : "read \(selected.count) lines from \(url.path)")
         } catch {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
         }
