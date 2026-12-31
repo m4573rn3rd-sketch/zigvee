@@ -334,7 +334,7 @@ extension DesktopApp {
     func modelFiles(in directory: URL, extensions: Set<String>) -> [[String: Any]] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return urls.filter { extensions.contains($0.pathExtension.lowercased()) }
-            .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+            .sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: [.numeric, .caseInsensitive]) == .orderedAscending }
             .map { ["file": $0.lastPathComponent, "size": Self.fileSize($0)] }
     }
 
