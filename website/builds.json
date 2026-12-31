@@ -48,7 +48,7 @@
       "arch": "arm64 / aarch64",
       "app_type": "100% Swift Native GTK3/WebKit2GTK App (ZigveeApp) + CLI + MCP Server",
       "version": "1.0.0",
-      "commit": "1b34397",
+      "commit": "9a0d2d9",
       "built_at": "2026-12-24",
       "built_on": "Raspberry Pi 5 (Debian 12 aarch64)",
       "artifacts": [
@@ -66,7 +66,7 @@
       "arch": "x86_64 / amd64",
       "app_type": "CLI, MCP Server & SQLite Web Server (zigvee)",
       "version": "1.0.0",
-      "commit": "1ea9208",
+      "commit": "f8ca961",
       "built_at": "2026-12-24",
       "built_on": "GitHub Actions Runner (Ubuntu x86_64)",
       "artifacts": [
