@@ -468,6 +468,37 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertTrue(AutoLoop.testHistory(rows, now: now.addingTimeInterval(23 * 3600)).resting.isEmpty)
     }
 
+    func testAutoLoopFifteenImprovements() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        func notFound() -> String {
+            do { return try ModelStore.resolveModelPath(modelArg: "zzz", modelsDir: tmp).path } catch { return error.localizedDescription }
+        }
+        XCTAssertEqual(notFound(), "Model not found: zzz")
+        for name in ["m-10.gguf", "m-2.gguf"] { try Data("x".utf8).write(to: tmp.appendingPathComponent(name)) }
+        XCTAssertTrue(notFound().contains(". Available: m-"), notFound())
+        let app = DesktopApp(dataDirectory: tmp.appendingPathComponent("app"), memoryStore: MemoryStore(directory: tmp.appendingPathComponent("memory")))
+        XCTAssertEqual(app.modelFiles(in: tmp, extensions: ["gguf"]).compactMap { $0["file"] as? String }, ["m-2.gguf", "m-10.gguf"])
+
+        XCTAssertEqual(try ConversationStore.save([], filename: "notes", cwd: tmp).lastPathComponent, "notes.md")
+        XCTAssertEqual(try ConversationStore.save([], filename: "notes.txt", cwd: tmp).lastPathComponent, "notes.txt")
+        let store = MemoryStore(directory: tmp.appendingPathComponent("notes"))
+        try store.writeFull(topic: "t", content: "# T\n## Swift\n- likes Swift\n- cat")
+        XCTAssertEqual(try store.forget(topic: "t", matching: "swift"), 1)
+        XCTAssertTrue(try store.read(topic: "t").contains("## Swift"))
+
+        XCTAssertEqual(DesktopApp.upstreamURL(base: "localhost:11434", path: "models")?.absoluteString, "http://localhost:11434/v1/models")
+        XCTAssertEqual(DesktopApp.upstreamURL(base: "api.example.com", path: "models")?.absoluteString, "https://api.example.com/v1/models")
+        let file = tmp.appendingPathComponent("f.txt")
+        try "a\nb".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(LocalTools.execute(name: "read_file", args: ["path": file.path, "start_line": 9]).summary.hasPrefix("no lines in that range"))
+        XCTAssertEqual(LocalTools.execute(name: "write_file", args: ["path": " ", "content": "x"]).summary, "error: no file path was given")
+        var config = ZigveeModelConfig()
+        config.heads = 0
+        XCTAssertThrowsError(try config.validate()) { XCTAssertTrue($0.localizedDescription.contains("heads is 0"), $0.localizedDescription) }
+    }
+
     func testAutoLoopSetupLinesWork() throws {
         // The same lines as `AutoLoop.testObjects`: if one stops compiling, change both.
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

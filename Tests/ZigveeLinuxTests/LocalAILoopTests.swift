@@ -592,10 +592,7 @@ final class LocalAILoopTests: XCTestCase {
         // Test save with no filename
         let saveURLNoFilename = try ConversationStore.save(messages, filename: nil, cwd: modelsDir)
         let savedContentNoFilename = try String(contentsOf: saveURLNoFilename, encoding: .utf8)
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyyMMdd-HHmmss"
-        let expectedFilename = "chat-\(dateFormatter.string(from: Date())).md"
-        XCTAssertEqual(saveURLNoFilename.lastPathComponent, expectedFilename)
+        XCTAssertNotNil(saveURLNoFilename.lastPathComponent.range(of: #"^chat-\d{8}-\d{6}\.md$"#, options: .regularExpression))
         XCTAssertEqual(savedContentNoFilename, "## User\n\nHello\n\n## Assistant\n\nHi\n")
     }
 
