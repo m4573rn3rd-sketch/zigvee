@@ -81,7 +81,8 @@ enum ChatMarkdown {
     private static func heading(_ text: String) -> Block? {
         let level = text.prefix(while: { $0 == "#" }).count
         guard (1...6).contains(level), text.dropFirst(level).first == " " else { return nil }
-        return .heading(level: level, text: text.dropFirst(level).trimmingCharacters(in: .whitespaces))
+        let cleanedText = text.dropFirst(level).replacingOccurrences(of: #"\s+#+\s*$"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        return .heading(level: level, text: cleanedText)
     }
 
     private static func item(_ line: String) -> Block? {
