@@ -88,7 +88,14 @@ enum ChatMarkdown {
         let text = line.drop(while: { $0 == " " || $0 == "\t" })
         let indent = line.prefix(line.count - text.count).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } / 2
         if let mark = text.first, "-*+".contains(mark), text.dropFirst().first == " " {
-            return .item(indent: indent, marker: "•", text: text.dropFirst(2).trimmingCharacters(in: .whitespaces))
+            let words = text.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            if words.hasPrefix("[ ] ") {
+                return .item(indent: indent, marker: "☐", text: String(words.dropFirst(4)))
+            } else if words.lowercased().hasPrefix("[x] ") {
+                return .item(indent: indent, marker: "☑", text: String(words.dropFirst(4)))
+            } else {
+                return .item(indent: indent, marker: "•", text: words)
+            }
         }
         let digits = text.prefix(while: { $0.isASCII && $0.isNumber })
         let rest = text.dropFirst(digits.count)
