@@ -67,7 +67,7 @@ enum ChatMarkdown {
     private static func openingFence(_ text: String) -> (mark: Character, count: Int, language: String)? {
         guard let mark = text.first, mark == "`" || mark == "~" else { return nil }
         let count = text.prefix(while: { $0 == mark }).count
-        let language = text.dropFirst(count).trimmingCharacters(in: .whitespaces)
+        let language = text.dropFirst(count).trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
         guard count >= 3, !language.contains("`") else { return nil }
         return (mark, count, language)
     }
