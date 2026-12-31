@@ -372,6 +372,34 @@ final class RuntimeIntegrationTests: XCTestCase {
     }
     """
 
+    func testAutoLoopSelfCheckFindsRepeatedFailures() throws {
+        let db = try ZigveeDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).db"))
+        defer { db.close(); try? FileManager.default.removeItem(at: db.databaseURL) }
+        func fail(_ task: String, _ stage: String, _ text: String) throws { try db.insertAutoLoopError(taskID: task, taskTitle: task, stage: stage, errorSummary: text) }
+        for task in ["a", "b", "c"] {
+            for _ in 0..<2 { try fail(task, "swift_test", "note\nX.swift:1:2: error: 'fd' is inaccessible due to 'private' protection level") }
+        }
+        for task in ["d", "e", "f", "g"] { try fail(task, "idea", "Idea dropped: Improve Error Handling") }
+        for _ in 0..<5 { try fail("h", "swift_test", "X.swift:1: error: T.t : XCTAssertEqual failed: (1)") }
+
+        let found = AutoLoop.selfFindings(db.listAutoLoopErrors(limit: 100), checked: [:])
+        XCTAssertEqual(found.map(\.kind), ["idea", "private"], "one task failing five times is not a pattern")
+        XCTAssertEqual(found.map(\.count), [4, 3])
+        XCTAssertTrue(found[1].example.contains("inaccessible") && !found[1].example.contains("note"))
+        let checked = Dictionary(uniqueKeysWithValues: found.map { ($0.kind, $0.newestID) })
+        XCTAssertTrue(AutoLoop.selfFindings(db.listAutoLoopErrors(limit: 100), checked: checked).isEmpty, "only new failures count again")
+
+        // Every function it may suggest changing exists, fits a task, and is not one of the safety checks.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let own = AutoLoop.changeableFunctions(in: try String(contentsOf: root.appendingPathComponent("zigvee/AutoLoop.swift"), encoding: .utf8))
+        for name in AutoLoop.selfCheckKinds.flatMap(\.functions) {
+            let code = try XCTUnwrap(own[name], name)
+            let prompt = AutoLoop.selfCheckPrompt(found[0], functions: [(name, code)])
+            XCTAssertTrue(prompt.contains(name) && prompt.contains("Error Handling"))
+            XCTAssertFalse(["parseIdea", "ideaFunctions", "privateUses", "applyReplaceSnippet", "placeholderOrNoOpReason", "proposeIdea"].contains(name))
+        }
+    }
+
     func testAutoLoopRemembersFailedTests() throws {
         let now = Date()
         func row(_ id: String, _ status: String, hoursAgo: Double) -> [String: Any] {

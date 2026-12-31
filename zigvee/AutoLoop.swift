@@ -2552,8 +2552,9 @@ enum AutoLoop {
         /// Lets the model study real code and think of one improvement. It waits as "proposed" until the user approves it.
         func runBrainstormRound(_ roundNum: Int) async {
             TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Thinking of an improvement (#\(roundNum)) ===\n"))
-            // A second file gets a chance if the first reply is unusable.
-            for offset in 0..<2 {
+            // A second file gets a chance if the first reply is unusable. Files with nothing left to study do not use up a try.
+            var asked = 0
+            for offset in 0..<ideaFiles.count where asked < 2 {
                 let file = ideaFiles[(roundNum * 2 + offset) % ideaFiles.count]
                 guard let source = try? String(contentsOf: repoRoot.appendingPathComponent(file), encoding: .utf8) else { continue }
                 let past = db.listAutoLoopFeatures(limit: 1000)
@@ -2564,9 +2565,15 @@ enum AutoLoop {
                 guard !choices.isEmpty else { continue }
                 let titles = past.compactMap { $0["title"] as? String }.filter { $0.hasPrefix("Idea: ") && !$0.contains(" — step ") }
                 publishLiveState(running: true, mode: "Brainstorm", taskTitle: "Thinking of an improvement", targetFile: file, attempt: 1, stage: "Studying \(choices.count) function(s)")
-                guard let raw = try? await generateSwift(prompt: ideaPrompt(file: file, functions: choices, tried: titles), maxTokens: 300, temperature: 0.6, logHandle: logHandle) else { return }
+                asked += 1
+                guard let raw = try? await generateSwift(prompt: ideaPrompt(file: file, functions: choices, tried: titles), maxTokens: 300, temperature: 0.6, logHandle: logHandle) else {
+                    TerminalIO.writeOut("[\(timestamp())] The AI did not answer; trying again later\n")
+                    return
+                }
                 guard let idea = parseIdea(raw, functions: Set(choices.map(\.name)), tried: titles) else {
                     TerminalIO.writeOut("[\(timestamp())] No usable idea for \(file)\n")
+                    let title = firstRegexMatch(#"TITLE[*:\s]+(.+)"#, in: raw)?[1] ?? "reply in the wrong format"
+                    try? db.insertAutoLoopError(taskID: "idea-\(UUID().uuidString.prefix(8))", taskTitle: "Thinking of an improvement", targetFile: file, stage: "idea", model: activeModelLabel, errorSummary: "Idea dropped as vague, repeated or incomplete: \(title.prefix(120))")
                     continue
                 }
                 let slug = idea.title.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression)
@@ -2575,6 +2582,47 @@ enum AutoLoop {
                 TerminalIO.writeOut("[\(timestamp())] 💡 Waiting for approval: \(idea.title) [\(file), \(idea.function)]\n")
                 return
             }
+            if asked == 0 { TerminalIO.writeOut("[\(timestamp())] Every file it may study has been studied. New ideas need more files or your own requests\n") }
+        }
+
+        /// With nothing else to do, the loop looks for the failure it has most often and how to avoid it.
+        /// A fix to its own code waits for approval like any other idea.
+        func runSelfCheck() async {
+            let done = db.getKV(namespace: "autoloop", key: "self_check").flatMap { try? JSONDecoder().decode([String: Int].self, from: Data($0.utf8)) } ?? [:]
+            let errors = db.listAutoLoopErrors(limit: 400)
+            guard let finding = selfFindings(errors, checked: done).first else {
+                TerminalIO.writeOut("[\(timestamp())] Self-check: no repeated failures since the last check\n")
+                return
+            }
+            TerminalIO.writeOut(ANSI.style(ANSI.bold + ANSI.cyan, "\n=== Self-check: \(finding.label) (\(finding.count) tasks) ===\n"))
+            appendLiveStream("\n[SELF-CHECK] \(finding.label), in \(finding.count) tasks\n\(finding.example)\n", flushNow: true)
+            publishLiveState(running: true, mode: "Self-check", taskTitle: "Debugging itself: \(finding.label)", targetFile: "zigvee/AutoLoop.swift", attempt: 1, stage: "Seen in \(finding.count) tasks")
+            func finish() {
+                var all = done
+                all[finding.kind] = finding.newestID
+                if let data = try? JSONEncoder().encode(all) { try? db.setKV(namespace: "autoloop", key: "self_check", json: String(decoding: data, as: UTF8.self)) }
+            }
+            let source = (try? String(contentsOf: repoRoot.appendingPathComponent("zigvee/AutoLoop.swift"), encoding: .utf8)) ?? ""
+            let known = changeableFunctions(in: source)
+            let code = finding.functions.compactMap { name in known[name].map { (name: name, code: $0) } }
+            guard !code.isEmpty else {
+                TerminalIO.writeOut("[\(timestamp())] Self-check: this needs a person to look at it. Example: \(finding.example.prefix(200))\n")
+                return finish()
+            }
+            guard let raw = try? await generateSwift(prompt: selfCheckPrompt(finding, functions: code), maxTokens: 350, temperature: 0.4, logHandle: logHandle) else {
+                TerminalIO.writeOut("[\(timestamp())] The AI did not answer; trying again later\n")
+                return
+            }
+            finish()
+            let titles = db.listAutoLoopFeatures(limit: 1000).compactMap { $0["title"] as? String }
+            guard let idea = parseIdea(raw, functions: Set(code.map(\.name)), tried: []), !titles.contains("Idea: AutoLoop: \(idea.title)") else {
+                TerminalIO.writeOut("[\(timestamp())] Self-check: found the problem but no usable fix. Example: \(finding.example.prefix(200))\n")
+                return
+            }
+            let slug = idea.title.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression)
+            let fix = Idea(title: "AutoLoop: \(idea.title)", function: idea.function, change: idea.change, why: "\(finding.label) in \(finding.count) tasks. \(idea.why)")
+            guard (try? proposeIdea(fix, id: "idea_autoloop_\(slug.prefix(40))", file: "zigvee/AutoLoop.swift", database: db)) != nil else { return }
+            TerminalIO.writeOut("[\(timestamp())] 💡 Waiting for approval: \(fix.title) [\(fix.function)]\n")
         }
 
         // Phase 3: Smart Continuous Cycle (Curated -> Compiler Warning/Bug Fixer -> Autonomous Feature -> Autonomous Test -> Brainstorm)
@@ -2600,6 +2648,7 @@ enum AutoLoop {
             if let id = row["id"] as? String, id.hasPrefix("autofix_") { retiredIDs.insert(id) }
         }
         var nextIdeaAt = Date.distantPast
+        var nextSelfCheckAt = Date.distantPast
 
         func isPausedInDB() -> Bool {
             let raw = (db.getKV(namespace: "autoloop", key: "paused") ?? "false").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -3156,12 +3205,17 @@ enum AutoLoop {
             if hasRequests { continue }
 
             // Ideas wait for the user's approval; stop thinking of more while enough are waiting.
-            if options.autoloopOvernight && ideasAwaitingApproval(database: db) < maxWaitingIdeas && Date() >= nextIdeaAt && Date() < deadline && (isForever || brainstormRound < 4) {
+            let hasRoom = ideasAwaitingApproval(database: db) < maxWaitingIdeas
+            if options.autoloopOvernight && hasRoom && Date() >= nextIdeaAt && Date() < deadline && (isForever || brainstormRound < 4) {
                 brainstormRound += 1
                 await waitWhilePaused(mode: "Brainstorm", taskTitle: "Brainstorm Round #\(brainstormRound)", targetFile: "zigvee.db", taskID: nil, startedAt: isoFmt.string(from: Date()))
                 await runBrainstormRound(brainstormRound)
                 if isForever { nextIdeaAt = Date().addingTimeInterval(ideaInterval) }
                 writeBrief()
+            } else if options.autoloopOvernight && isForever && hasRoom && cycleQueue.isEmpty && Date() >= nextSelfCheckAt {
+                await waitWhilePaused(mode: "Self-check", taskTitle: "Debugging itself", targetFile: "zigvee/AutoLoop.swift", taskID: nil, startedAt: isoFmt.string(from: Date()))
+                await runSelfCheck()
+                nextSelfCheckAt = Date().addingTimeInterval(selfCheckInterval)
             }
 
             if !isForever && cycle >= 3 { break }
@@ -4217,6 +4271,79 @@ extension AutoLoop {
             if hidden[types[m[1]] ?? m[1]]?.contains(m[2]) == true, !found.contains(use) { found.append(use) }
         }
         return found
+    }
+}
+
+// MARK: - Self-check: debugging the loop itself
+
+extension AutoLoop {
+    static let selfCheckInterval: TimeInterval = 30 * 60
+
+    /// A kind of failure that keeps coming back.
+    struct SelfFinding: Equatable {
+        let kind: String
+        let label: String
+        let count: Int
+        let newestID: Int
+        let example: String
+        let functions: [String]
+    }
+
+    /// Failure kinds, first match wins, and the loop's own functions that could prevent each one. The checks that keep
+    /// bad code out (`parseIdea`, `ideaFunctions`, `privateUses`, `applyReplaceSnippet`…) are left out on purpose:
+    /// loosening a check is the easiest way to stop failing it.
+    static let selfCheckKinds: [(kind: String, pattern: String, label: String, functions: [String])] = [
+        ("generate", #"^generate\b"#, "The AI does not answer", []),
+        ("idea", #"^idea\b"#, "Its ideas are vague or repeated", ["ideaPrompt"]),
+        ("parse", #"^parse\b|No complete .*code block"#, "It cannot read the AI's answer", ["extractSwiftBlock", "extractSearchReplace"]),
+        ("unchanged", #"^apply\b.*(unchanged|Only whitespace|Only comments)"#, "The AI returns the same code", ["planPrompt", "fallbackPlan"]),
+        ("private", #"is inaccessible due to|private code it cannot reach"#, "It uses private code", ["deriveLessonFromError"]),
+        ("names", #"cannot find '|has no member"#, "It uses names that do not exist", ["deriveLessonFromError", "reusableFunctions"]),
+        ("types", #"argument|cannot convert value|contextual type|cannot conform to"#, "It calls functions the wrong way", ["deriveLessonFromError"]),
+        ("guess", #"XCTAssert|: failed - |threw error"#, "Its tests guess the wrong answer", ["functionExcerpts"])
+    ]
+
+    /// Kinds seen in at least three different tasks since they were last checked, most common first. `errors` must be newest first.
+    static func selfFindings(_ errors: [[String: Any]], checked: [String: Int]) -> [SelfFinding] {
+        var tasks: [String: Set<String>] = [:]
+        var newest: [String: (id: Int, text: String)] = [:]
+        for row in errors {
+            let summary = stripANSI((row["errorSummary"] as? String) ?? "")
+            // The first real error says most; the rest usually follow from it.
+            let line = summary.components(separatedBy: "\n").first { $0.contains("error:") } ?? summary
+            let text = "\((row["stage"] as? String) ?? "") \(line)"
+            guard let id = (row["id"] as? NSNumber)?.intValue, let task = row["taskID"] as? String,
+                  let kind = selfCheckKinds.first(where: { text.range(of: $0.pattern, options: .regularExpression) != nil })?.kind,
+                  id > (checked[kind] ?? 0) else { continue }
+            tasks[kind, default: []].insert(task)
+            if newest[kind] == nil { newest[kind] = (id, String(line.prefix(400))) }
+        }
+        return selfCheckKinds.compactMap { entry -> SelfFinding? in
+            guard let count = tasks[entry.kind]?.count, count >= 3, let last = newest[entry.kind] else { return nil }
+            return SelfFinding(kind: entry.kind, label: entry.label, count: count, newestID: last.id, example: last.text, functions: entry.functions)
+        }.sorted { $0.count > $1.count }
+    }
+
+    static func selfCheckPrompt(_ finding: SelfFinding, functions: [(name: String, code: String)]) -> String {
+        """
+        You are debugging AutoLoop, a Swift program that asks an AI to write code, tests it, and keeps it only if the tests pass.
+        Problem: \(finding.label). It happened in \(finding.count) recent tasks. Newest example:
+        \(finding.example)
+
+        These are the parts of AutoLoop that could prevent it:
+        ```swift
+        \(functions.map(\.code).joined(separator: "\n\n"))
+        ```
+        Find ONE small change to ONE of these functions that makes this problem happen less often. Do not hide the problem and do not remove a check.
+
+        Answer with exactly these six lines:
+        TITLE: short name of the fix
+        FUNCTION: the one function to change (\(functions.map(\.name).joined(separator: ", ")))
+        CHANGE: exactly what the function should do differently
+        NOW: what it returns today for the example above
+        AFTER: what it returns after the change, for the same example
+        WHY: why the problem will happen less often
+        """
     }
 }
 
