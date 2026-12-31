@@ -596,7 +596,8 @@ enum ModelStore {
                 let names = matches.map(\.lastPathComponent).joined(separator: ", ")
                 throw NSError(domain: "CLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Ambiguous model '\(arg)'. Matches: \(names)"])
             }
-            throw NSError(domain: "CLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Model not found: \(arg)"])
+            let names = listGGUFModels(in: modelsDir).prefix(10).map(\.lastPathComponent).joined(separator: ", ")
+            throw NSError(domain: "CLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Model not found: \(arg). Available: \(names)"])
         }
 
         let defaultURL = modelsDir.appendingPathComponent(CLIOptions.defaultModelName)
