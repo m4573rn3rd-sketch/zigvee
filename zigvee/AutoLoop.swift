@@ -2026,6 +2026,8 @@ enum AutoLoop {
             let hidden = Set(privateMembers(in: text).values.flatMap { $0 })
                 .filter { excerpts.range(of: "\\b\($0)\\b", options: .regularExpression) != nil }.sorted().prefix(14)
             let offLimits = hidden.isEmpty ? "" : "\n- These are private, so the test must not use them: \(hidden.joined(separator: ", "))."
+            let setup = testSetup(for: excerpts)
+            let setupRule = setup.isEmpty ? "" : "\n\nIf the test needs one of these objects, create it exactly like this:\n```swift\n\(setup)\n```"
             return AutoLoopTask(
                 id: tid,
                 category: "test",
@@ -2045,7 +2047,7 @@ enum AutoLoop {
 
                 Other available types & methods in `\(relPath)` (call static methods on the exact enclosing type shown!):
                 \(scopedSigs.joined(separator: "\n"))
-                \(extraHint)
+                \(extraHint)\(setupRule)
                 Rules:
                 - Use ONLY public/internal types, parameter labels, and CLI flags shown above. Never access `private` or `fileprivate` properties seen inside function bodies.\(offLimits)
                 - Work out every expected value by reading the source code above. Never guess what a function returns.
@@ -2832,21 +2834,20 @@ enum AutoLoop {
                 }
                 if let best { cycleQueue.insert(("Bug & Warning Fixer", best.task), at: 0) }
             }
-            // With no request waiting there is always a next job: test what was built, then take turns between
-            // ideas, self-checks and general tests. A turn with nothing to do goes to the next one.
+            // With no request waiting there is always a next job: take turns between ideas, tests of
+            // finished changes, self-checks and general tests. A turn with nothing to do goes to the next one.
             var idleJob = ""
             if cycleQueue.isEmpty {
                 let past = db.listAutoLoopFeatures(limit: 100_000)
-                if let built = discoverBuiltTestTask(repoRoot: repoRoot, rows: past) {
-                    cycleQueue.append(("Test for a finished change", built))
-                }
-                for _ in 0..<3 where cycleQueue.isEmpty && idleJob.isEmpty {
+                for _ in 0..<4 where cycleQueue.isEmpty && idleJob.isEmpty {
                     idleTurn += 1
-                    switch idleTurn % 3 {
+                    switch idleTurn % 4 {
                     case 1:
                         // Ideas wait for the user's approval; stop thinking of more while enough are waiting.
                         if options.autoloopOvernight, isForever || brainstormRound < 4, ideasAwaitingApproval(database: db) < maxWaitingIdeas { idleJob = "idea" }
                     case 2:
+                        if let built = discoverBuiltTestTask(repoRoot: repoRoot, rows: past) { cycleQueue.append(("Test for a finished change", built)) }
+                    case 3:
                         if options.autoloopOvernight, isForever, nextSelfFinding() != nil { idleJob = "self-check" }
                     default:
                         let history = testHistory(past)
@@ -3921,6 +3922,15 @@ extension AutoLoop {
         for m in captures(#"cannot find '(\w+)' in scope"#, in: errors) {
             for match in functions.filter({ $0.name == m[1] }).prefix(2) { add("`\(m[1])` exists. Use exactly: `\(match.usage)`") }
         }
+        let created = Set(captures(#"\b([A-Z]\w+)\("#, in: candidate).map { $0[1] })
+        if errors.range(of: "argument|cannot be constructed", options: .regularExpression) != nil {
+            for object in testObjects where created.contains(object.type) { add("Create `\(object.type)` exactly like this: `\(object.line)`") }
+        }
+        for m in captures(#"extraneous argument label '(\w+):'"#, in: errors) { add("Write the value without the label `\(m[1]):`") }
+        for m in captures(#"static member '(\w+)' cannot be used on instance of type '(\w+)'"#, in: errors) {
+            add("Call `\(m[2]).\(m[1])(...)` on the type itself. Do not create a `\(m[2])`")
+        }
+        for m in captures(#"'(\w+)' cannot be constructed"#, in: errors) { add("Never create a `\(m[1])`; call its functions on the type: `\(m[1]).name(...)`") }
         let typeErrors = captures(#"(?:value of type|type) '([\w.]+)' has no member"#, in: errors)
             + captures(#"'(\w+)' cannot be constructed"#, in: errors)
         for m in typeErrors {
@@ -4275,6 +4285,44 @@ extension AutoLoop {
         return (highest + 1, Set(resting.keys))
     }
 
+    /// How a test creates each app object without touching real data; later ones use earlier ones.
+    /// `testAutoLoopSetupLinesWork` runs these same lines.
+    static let testObjects: [(type: String, name: String, line: String, needs: [String])] = [
+        ("ZigveeDatabase", "db", #"let db = try ZigveeDatabase(url: tmp.appendingPathComponent("test.db"))"#, []),
+        ("MemoryStore", "store", #"let store = MemoryStore(directory: tmp.appendingPathComponent("memory"))"#, []),
+        ("ZigveeRuntime", "runtime", #"let runtime = ZigveeRuntime(database: db, storageDir: tmp.appendingPathComponent("hot"))"#, ["ZigveeDatabase"]),
+        ("DesktopApp", "app", #"let app = DesktopApp(dataDirectory: tmp.appendingPathComponent("app"), memoryStore: store)"#, ["MemoryStore"])
+    ]
+
+    /// The setup lines for every app object mentioned in `text`; empty if there are none.
+    static func testSetup(for text: String) -> String {
+        var wanted = Set(testObjects.map(\.type).filter { text.range(of: "\\b\($0)\\b(?!\\.)", options: .regularExpression) != nil })
+        for object in testObjects where wanted.contains(object.type) { wanted.formUnion(object.needs) }
+        guard !wanted.isEmpty else { return "" }
+        return (["let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)",
+                 "try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)",
+                 "defer { try? FileManager.default.removeItem(at: tmp) }"]
+            + testObjects.filter { wanted.contains($0.type) }.map(\.line)).joined(separator: "\n")
+    }
+
+    /// The setup lines plus how to call `function`, or nil if a short test cannot check it: it returns nothing,
+    /// takes no input, is asynchronous, runs a whole command, or belongs to an object we cannot create.
+    static func testCall(for function: ProjectFunction) -> String? {
+        let usage = function.usage
+        guard let arrow = usage.range(of: #"\)( throws)? -> "#, options: .regularExpression), !usage.contains(" async"), !usage.contains("-> Int32") else { return nil }
+        let parameters = String(usage[..<arrow.upperBound])
+        let attempt = usage[arrow].contains("throws") ? "\nIt can throw, so write `try` before the call." : ""
+        if usage.hasPrefix("\(function.owner).") {
+            guard !usage.contains("\(function.name)()") else { return nil }
+            let setup = testSetup(for: parameters)
+            return (setup.isEmpty ? "" : "Start with exactly these lines:\n```swift\n\(setup)\n```\n")
+                + "Call it on the type, exactly like this: `\(usage)`\nNever create a `\(function.owner)`." + attempt
+        }
+        guard let object = testObjects.first(where: { $0.type == function.owner }) else { return nil }
+        let signature = usage.components(separatedBy: " — ")[0]
+        return "Start with exactly these lines:\n```swift\n\(testSetup(for: parameters + " " + object.type))\n```\nCall it exactly like this: `\(object.name).\(signature)`" + attempt
+    }
+
     /// A test for something this loop built that no test mentions yet. The approved text says what to expect,
     /// so the model does not have to guess. Each change gets one such task. `rows` must be newest first.
     static func discoverBuiltTestTask(repoRoot: URL, rows: [[String: Any]]) -> AutoLoopTask? {
@@ -4289,8 +4337,10 @@ extension AutoLoop {
                   let source = try? String(contentsOf: repoRoot.appendingPathComponent(file), encoding: .utf8) else { continue }
             let step = PlanStep(stored: (row["description"] as? String) ?? "")
             // Private functions are not in `callable`, and a test cannot reach them.
-            guard let name = step.function, !tests.contains("\(name)("), let code = changeableFunctions(in: source)[name],
-                  let usage = callable.first(where: { $0.name == name && source.contains($0.owner) })?.usage else { continue }
+            // Without an example of the result there is nothing certain to check.
+            guard step.work.contains("After: "), let name = step.function, !tests.contains("\(name)("), let code = changeableFunctions(in: source)[name],
+                  let function = callable.first(where: { $0.name == name && source.contains($0.owner) }),
+                  let call = testCall(for: function) else { continue }
             let words = id.dropFirst(5).split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
             let fnName = "testLocalAI_Built_\(words)"
             return AutoLoopTask(
@@ -4302,7 +4352,7 @@ extension AutoLoop {
                 Write ONE Swift XCTest method named `func \(fnName)() throws` for `LocalAILoopTests` that proves this change works:
                 \(step.work)
 
-                Call it exactly like this: `\(usage)`
+                \(call)
                 Its code today:
                 ```swift
                 \(code)
@@ -4310,7 +4360,9 @@ extension AutoLoop {
                 Rules:
                 - Test the exact example from the change, one more normal input, and one input that must behave as before.
                 - Work out every expected value from the change and the code. Never guess.
-                - Use only the function above and Foundation. Unwrap optionals with `try XCTUnwrap(...)`.
+                - `_` before a parameter means: write the value without a label.
+                - Compare the parts of a tuple one by one, for example `result.0`.
+                - Use only the function above, the setup lines and Foundation. Unwrap optionals with `try XCTUnwrap(...)`.
                 - For files, make a new folder in `FileManager.default.temporaryDirectory` with a UUID name and remove it with `defer`.
                 - Keep it under 30 lines.
 

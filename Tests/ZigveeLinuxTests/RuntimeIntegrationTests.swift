@@ -468,6 +468,36 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertTrue(AutoLoop.testHistory(rows, now: now.addingTimeInterval(23 * 3600)).resting.isEmpty)
     }
 
+    func testAutoLoopSetupLinesWork() throws {
+        // The same lines as `AutoLoop.testObjects`: if one stops compiling, change both.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let db = try ZigveeDatabase(url: tmp.appendingPathComponent("test.db"))
+        let store = MemoryStore(directory: tmp.appendingPathComponent("memory"))
+        let runtime = ZigveeRuntime(database: db, storageDir: tmp.appendingPathComponent("hot"))
+        let app = DesktopApp(dataDirectory: tmp.appendingPathComponent("app"), memoryStore: store)
+        XCTAssertEqual(LocalAI.runJEPACommand("on", runtime: runtime), "JEPA on.")
+        XCTAssertTrue(app.listConversations().isEmpty)
+        let thisFile = try String(contentsOfFile: #filePath, encoding: .utf8)
+        for object in AutoLoop.testObjects { XCTAssertTrue(thisFile.contains("        " + object.line + "\n"), object.type) }
+
+        let functions = AutoLoop.projectFunctions(repoRoot: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
+        func call(_ owner: String, _ name: String) throws -> String? {
+            AutoLoop.testCall(for: try XCTUnwrap(functions.first { $0.owner == owner && $0.name == name }, name))
+        }
+        let jepa = try XCTUnwrap(try call("LocalAI", "runJEPACommand"))
+        XCTAssertTrue(jepa.contains("let db = try") && jepa.contains("let runtime = ") && !jepa.contains("DesktopApp("))
+        XCTAssertTrue(try XCTUnwrap(try call("MemoryStore", "forget")).contains("`store.forget(topic:"))
+        XCTAssertFalse(try XCTUnwrap(try call("GGUFInspector", "formatByteCount")).contains("Start with"))
+        XCTAssertNil(try call("LocalAI", "printInteractiveHelp"), "nothing to check")
+        XCTAssertNil(try call("TerminalIO", "readAllPipedStdin"), "no input to give")
+
+        let hints = AutoLoop.repairHints(errors: "error: missing argument for parameter 'database' in call", candidate: "let r = ZigveeRuntime()", functions: functions)
+        XCTAssertTrue(hints.first?.contains("ZigveeRuntime(database: db") == true, "\(hints)")
+        XCTAssertTrue(AutoLoop.repairHints(errors: "error: extraneous argument label 'values:' in call", candidate: "", functions: []).contains { $0.contains("without the label `values:`") })
+    }
+
     func testAutoLoopTestsWhatItBuilt() throws {
         let repo = try makeRepo(["Clock.swift": clockSource])
         func row(_ id: String, _ status: String, _ function: String) -> [String: Any] {
@@ -479,6 +509,8 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertEqual(task.id, "autotest_built_pad_hours")
         XCTAssertTrue(task.prompt.contains("testLocalAI_Built_PadHours") && task.prompt.contains("After: 07") && task.prompt.contains("Clock.formatHour("))
         XCTAssertNil(AutoLoop.discoverBuiltTestTask(repoRoot: repo, rows: [["id": task.id, "status": "reverted"], built]), "one try per change")
+        var vague = built; vague["description"] = "CHANGE formatHour: Add error handling"
+        XCTAssertNil(AutoLoop.discoverBuiltTestTask(repoRoot: repo, rows: [vague]), "no example to check")
 
         XCTAssertTrue(AutoLoop.sameIdea("Idea: Improve Memory Note Migration", "Improved Memory Notes Migration"))
         XCTAssertFalse(AutoLoop.sameIdea("Idea: Show checkboxes in chat replies", "Sort songs by length"))

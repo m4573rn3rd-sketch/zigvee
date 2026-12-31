@@ -18,6 +18,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
   - Music and media: song progress stops at the end, song requests have no double full stop, saved file names keep words like "Dont" whole, and the web server lets browsers play video and audio.
   - Search ignores filler words, cut-off folder lists say so, model server errors are readable, logs start at a whole line, and the offline chat bot decodes symbols correctly.
 - **[All]** When AutoLoop has nothing to do, it debugs itself: it finds the failure it repeats most and suggests a fix to its own code, which waits for approval. It cannot suggest changes to the checks that keep bad code out. Idea rounds also skip files with nothing left to study.
+- **[All]** AutoLoop shows its model how to create the app objects a test needs, skips tests it could not get right (no example result, or nothing to check), and takes turns between new ideas and tests.
 - **[All]** AutoLoop never sits idle. Requests and approved ideas come first; after that it tests what it built, thinks of ideas (from more files, and no longer the same one twice), debugs itself and writes tests, one job after another. It leaves a file alone for a day after two failed tests in a row, does not repeat failed work after a restart, and refuses tests that use private code before building them.
 - **[All]** Model sizes above 1024 GB are shown in TB and PB.
 - **[Web/API]** Fixed the last compiler warning, an unsafe read of a command's error output in `zigvee/DesktopProviders.swift`.
