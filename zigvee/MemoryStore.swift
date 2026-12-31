@@ -183,6 +183,18 @@ final class MemoryStore {
                 bytes: row.content.utf8.count,
                 modifiedDate: iso.date(from: row.updatedAt) ?? .distantPast
             )
+        }.sorted { a, b in
+            if a.name == Self.defaultMainFileName && b.name != Self.defaultMainFileName {
+                return true
+            } else if a.name != Self.defaultMainFileName && b.name == Self.defaultMainFileName {
+                return false
+            } else {
+                if a.modifiedDate != b.modifiedDate {
+                    return a.modifiedDate > b.modifiedDate
+                } else {
+                    return a.name < b.name
+                }
+            }
         }
     }
 
