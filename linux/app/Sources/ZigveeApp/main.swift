@@ -252,6 +252,8 @@ final class ZigveeAppHost {
             _exit(0)
         }
 
+        // The taskbar finds the icon by this name: it must match zigvee.desktop or zigvee-mcp.desktop.
+        g_set_prgname(CommandLine.arguments.contains("--autoloop") ? "zigvee-mcp" : "zigvee")
         zv_gtk_init()
 
         guard let found = locateBackendAndDesktop() else {
