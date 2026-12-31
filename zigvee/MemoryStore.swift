@@ -183,6 +183,18 @@ final class MemoryStore {
                 bytes: row.content.utf8.count,
                 modifiedDate: iso.date(from: row.updatedAt) ?? .distantPast
             )
+        }.sorted { a, b in
+            if a.name == Self.defaultMainFileName && b.name != Self.defaultMainFileName {
+                return true
+            } else if a.name != Self.defaultMainFileName && b.name == Self.defaultMainFileName {
+                return false
+            } else {
+                if a.modifiedDate != b.modifiedDate {
+                    return a.modifiedDate > b.modifiedDate
+                } else {
+                    return a.name < b.name
+                }
+            }
         }
     }
 
@@ -218,6 +230,12 @@ final class MemoryStore {
 
         let updated: String
         if var existing = db.getMemoryNote(topic: url.lastPathComponent)?.content {
+            // A fact that is already saved, on any date, is not saved again.
+            let known = existing.components(separatedBy: "\n").contains { line in
+                guard let stamp = line.range(of: #"^- \[\d{4}-\d{2}-\d{2}\] "#, options: .regularExpression) else { return false }
+                return line[stamp.upperBound...].lowercased() == body.lowercased()
+            }
+            if known { return url }
             if !existing.isEmpty && !existing.hasSuffix("\n") {
                 existing.append("\n")
             }
@@ -297,7 +315,7 @@ final class MemoryStore {
             if !trimmed.isEmpty {
                 let capped: String
                 if trimmed.count > maxChars {
-                    capped = String(trimmed.prefix(maxChars)) + "\n... [memory truncated; call read_memory for full file]"
+                    capped = "... [older memory truncated; call read_memory for full file]\n" + String(trimmed.suffix(maxChars))
                 } else {
                     capped = trimmed
                 }

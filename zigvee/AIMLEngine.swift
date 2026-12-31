@@ -588,11 +588,12 @@ enum AIMLXMLHelper {
     }
 
     static func decodeEntities(_ s: String) -> String {
-        s.replacingOccurrences(of: "&amp;", with: "&")
+        s.replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&") // last, so "&amp;lt;" becomes "&lt;" and not "<"
     }
 
     static func escapeXMLText(_ s: String) -> String {

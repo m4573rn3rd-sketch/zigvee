@@ -66,7 +66,7 @@ enum MusicModels {
             }
             if let n = numbers(#"^\[LM-Phase2\] Step \d+, \d+ active, (\d+) total codes"#), let codes = n.first {
                 let done = min(1, codes / Double(max(1, seconds * 5))) // the planner writes 5 codes per second of music
-                return ("Composing", 0.15 + 0.35 * done, "\(Int(codes / 5)) of \(seconds) seconds planned")
+                return ("Composing", 0.15 + 0.35 * done, "\(min(seconds, Int(codes / 5))) of \(seconds) seconds planned")
             }
             if line.hasPrefix("[LM-Phase1] Step") { return ("Composing", 0.12, "Planning the song and lyrics…") }
         }

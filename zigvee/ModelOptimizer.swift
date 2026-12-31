@@ -360,6 +360,9 @@ enum GGUFInspector {
         case 28: return "F64"
         case 29: return "IQ1_M"
         case 30: return "BF16"
+        case 34: return "TQ1_0"
+        case 35: return "TQ2_0"
+        case 39: return "MXFP4"
         default: return "TYPE_\(type)"
         }
     }

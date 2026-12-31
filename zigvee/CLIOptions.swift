@@ -566,8 +566,11 @@ enum ModelStore {
             return []
         }
         return urls
-            .filter {
-                $0.pathExtension.lowercased() == "gguf" && !$0.lastPathComponent.hasPrefix("mmproj-")
+            .filter { url in
+                // Vision projectors and the later parts of a split model cannot be loaded on their own.
+                let name = url.lastPathComponent.lowercased()
+                let isPart = name.range(of: #"-\d{5}-of-\d{5}\.gguf$"#, options: .regularExpression) != nil
+                return name.hasSuffix(".gguf") && !name.contains("mmproj") && (!isPart || name.contains("-00001-of-"))
             }
             .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
     }

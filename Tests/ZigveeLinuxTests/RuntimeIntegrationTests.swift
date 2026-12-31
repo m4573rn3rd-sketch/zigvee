@@ -372,6 +372,83 @@ final class RuntimeIntegrationTests: XCTestCase {
     }
     """
 
+    func testMemoryKeepsNewestAndSavesFactsOnce() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = MemoryStore(directory: tmp)
+        let now = Date()
+        _ = try store.appendEntry(entry: "Old fact", date: now - 9 * 86400)
+        _ = try store.appendEntry(topic: "alpha", entry: "a", date: now - 5 * 86400)
+        _ = try store.appendEntry(topic: "beta", entry: "Likes blue", date: now - 86400)
+        XCTAssertEqual(store.listFiles().map(\.name), ["MEMORY.md", "beta.md", "alpha.md"])
+
+        _ = try store.appendEntry(topic: "beta", entry: "likes BLUE")
+        XCTAssertEqual(try store.read(topic: "beta").components(separatedBy: "- [").count, 2, "saved once")
+        _ = try store.appendEntry(topic: "beta", entry: "Likes blue cheese")
+        _ = try store.appendEntry(topic: "beta", entry: "blue")
+        XCTAssertEqual(try store.read(topic: "beta").components(separatedBy: "- [").count, 4, "similar facts are still saved")
+
+        _ = try store.appendEntry(entry: "Newest fact")
+        let block = try XCTUnwrap(store.systemPromptBlock(maxChars: 30))
+        XCTAssertTrue(block.contains("Newest fact") && !block.contains("Old fact"))
+        let notice = try XCTUnwrap(block.range(of: "older memory truncated")), fact = try XCTUnwrap(block.range(of: "Newest fact"))
+        XCTAssertTrue(notice.lowerBound < fact.lowerBound)
+    }
+
+    func testModelListShowsOnlyUsableChatModels() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        for name in ["a.gguf", "a-mmproj-f16.gguf", "big-00001-of-00002.gguf", "big-00002-of-00002.gguf", "notes.txt"] {
+            try Data().write(to: tmp.appendingPathComponent(name))
+        }
+        XCTAssertEqual(ModelStore.listGGUFModels(in: tmp).map(\.lastPathComponent), ["a.gguf", "big-00001-of-00002.gguf"])
+    }
+
+    func testSmallDisplayImprovements() {
+        XCTAssertEqual(ChatMarkdown.blocks("- [ ] a\n- [x] b\n- c"), [
+            .item(indent: 0, marker: "☐", text: "a"), .item(indent: 0, marker: "☑", text: "b"), .item(indent: 0, marker: "•", text: "c")
+        ])
+        XCTAssertEqual(ChatMarkdown.blocks("## Title ##\n# C#"), [.heading(level: 2, text: "Title"), .heading(level: 1, text: "C#")])
+        XCTAssertEqual(ChatMarkdown.blocks("```python title=x\na\n```"), [.code(language: "python", text: "a")])
+        XCTAssertEqual(LocalRAG.extractTerms("What is my cat called in Paris?"), ["cat", "called", "paris"])
+        XCTAssertEqual(AIMLXMLHelper.decodeEntities("&amp;lt; it&#39;s"), "&lt; it's")
+        XCTAssertEqual(DesktopApp.upstreamErrorMessage("<html><body><h1>502 Bad Gateway</h1></body></html>"), "502 Bad Gateway")
+        XCTAssertEqual(StudioCatalog.sanitizeFileName("Don't Stop", fallback: "x"), "Dont Stop")
+        XCTAssertEqual(MusicModels.progress(log: "[LM-Phase2] Step 9, 1 active, 165 total codes", seconds: 30)?.detail, "30 of 30 seconds planned")
+        XCTAssertEqual(GGUFInspector.ggmlTypeName(39), "MXFP4")
+        XCTAssertEqual(BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a.mp4")), "video/mp4")
+    }
+
+    func testAutoLoopSelfCheckFindsRepeatedFailures() throws {
+        let db = try ZigveeDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).db"))
+        defer { db.close(); try? FileManager.default.removeItem(at: db.databaseURL) }
+        func fail(_ task: String, _ stage: String, _ text: String) throws { try db.insertAutoLoopError(taskID: task, taskTitle: task, stage: stage, errorSummary: text) }
+        for task in ["a", "b", "c"] {
+            for _ in 0..<2 { try fail(task, "swift_test", "note\nX.swift:1:2: error: 'fd' is inaccessible due to 'private' protection level") }
+        }
+        for task in ["d", "e", "f", "g"] { try fail(task, "idea", "Idea dropped: Improve Error Handling") }
+        for _ in 0..<5 { try fail("h", "swift_test", "X.swift:1: error: T.t : XCTAssertEqual failed: (1)") }
+
+        let found = AutoLoop.selfFindings(db.listAutoLoopErrors(limit: 100), checked: [:])
+        XCTAssertEqual(found.map(\.kind), ["idea", "private"], "one task failing five times is not a pattern")
+        XCTAssertEqual(found.map(\.count), [4, 3])
+        XCTAssertTrue(found[1].example.contains("inaccessible") && !found[1].example.contains("note"))
+        let checked = Dictionary(uniqueKeysWithValues: found.map { ($0.kind, $0.newestID) })
+        XCTAssertTrue(AutoLoop.selfFindings(db.listAutoLoopErrors(limit: 100), checked: checked).isEmpty, "only new failures count again")
+
+        // Every function it may suggest changing exists, fits a task, and is not one of the safety checks.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let own = AutoLoop.changeableFunctions(in: try String(contentsOf: root.appendingPathComponent("zigvee/AutoLoop.swift"), encoding: .utf8))
+        for name in AutoLoop.selfCheckKinds.flatMap(\.functions) {
+            let code = try XCTUnwrap(own[name], name)
+            let prompt = AutoLoop.selfCheckPrompt(found[0], functions: [(name, code)])
+            XCTAssertTrue(prompt.contains(name) && prompt.contains("Error Handling"))
+            XCTAssertFalse(["parseIdea", "ideaFunctions", "privateUses", "applyReplaceSnippet", "placeholderOrNoOpReason", "proposeIdea"].contains(name))
+        }
+    }
+
     func testAutoLoopRemembersFailedTests() throws {
         let now = Date()
         func row(_ id: String, _ status: String, hoursAgo: Double) -> [String: Any] {
@@ -379,7 +456,7 @@ final class RuntimeIntegrationTests: XCTestCase {
         }
         let none = AutoLoop.testHistory([], now: now)
         XCTAssertEqual(none.nextNumber, 1)
-        XCTAssertTrue(none.isDue && none.resting.isEmpty)
+        XCTAssertTrue(none.resting.isEmpty)
 
         let rows = [row("autotest_tools_c4", "reverted", hoursAgo: 2), row("idea_x", "reverted", hoursAgo: 2),
                     row("autotest_tools_c33", "reverted", hoursAgo: 5), row("autotest_webserver_c9", "reverted", hoursAgo: 6),
@@ -388,8 +465,25 @@ final class RuntimeIntegrationTests: XCTestCase {
         let history = AutoLoop.testHistory(rows, now: now)
         XCTAssertEqual(history.nextNumber, 34, "numbers continue after a restart")
         XCTAssertEqual(history.resting, ["tools"], "two failures in a row rest a file for a day")
-        XCTAssertFalse(history.isDue)
-        XCTAssertTrue(AutoLoop.testHistory(rows, now: now.addingTimeInterval(5 * 3600)).isDue)
+        XCTAssertTrue(AutoLoop.testHistory(rows, now: now.addingTimeInterval(23 * 3600)).resting.isEmpty)
+    }
+
+    func testAutoLoopTestsWhatItBuilt() throws {
+        let repo = try makeRepo(["Clock.swift": clockSource])
+        func row(_ id: String, _ status: String, _ function: String) -> [String: Any] {
+            ["id": id, "title": "Idea: \(id)", "status": status, "targetFile": "zigvee/Clock.swift", "description": "CHANGE \(function): Pad hours. Now: 7 After: 07"]
+        }
+        XCTAssertNil(AutoLoop.discoverBuiltTestTask(repoRoot: repo, rows: [row("idea_a", "reverted", "formatHour"), row("idea_b", "committed", "secret")]), "undone or private")
+        let built = row("idea_pad_hours", "committed", "formatHour")
+        let task = try XCTUnwrap(AutoLoop.discoverBuiltTestTask(repoRoot: repo, rows: [built]))
+        XCTAssertEqual(task.id, "autotest_built_pad_hours")
+        XCTAssertTrue(task.prompt.contains("testLocalAI_Built_PadHours") && task.prompt.contains("After: 07") && task.prompt.contains("Clock.formatHour("))
+        XCTAssertNil(AutoLoop.discoverBuiltTestTask(repoRoot: repo, rows: [["id": task.id, "status": "reverted"], built]), "one try per change")
+
+        XCTAssertTrue(AutoLoop.sameIdea("Idea: Improve Memory Note Migration", "Improved Memory Notes Migration"))
+        XCTAssertFalse(AutoLoop.sameIdea("Idea: Show checkboxes in chat replies", "Sort songs by length"))
+        let prompts = Set((0..<5).map { AutoLoop.ideaPrompt(file: "a", functions: [("f", "code")], round: $0) })
+        XCTAssertEqual(prompts.count, 5, "each round asks something else")
     }
 
     func testAutoLoopRefusesPrivateCodeInTests() throws {

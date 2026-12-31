@@ -67,7 +67,7 @@ enum ChatMarkdown {
     private static func openingFence(_ text: String) -> (mark: Character, count: Int, language: String)? {
         guard let mark = text.first, mark == "`" || mark == "~" else { return nil }
         let count = text.prefix(while: { $0 == mark }).count
-        let language = text.dropFirst(count).trimmingCharacters(in: .whitespaces)
+        let language = text.dropFirst(count).trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
         guard count >= 3, !language.contains("`") else { return nil }
         return (mark, count, language)
     }
@@ -81,14 +81,22 @@ enum ChatMarkdown {
     private static func heading(_ text: String) -> Block? {
         let level = text.prefix(while: { $0 == "#" }).count
         guard (1...6).contains(level), text.dropFirst(level).first == " " else { return nil }
-        return .heading(level: level, text: text.dropFirst(level).trimmingCharacters(in: .whitespaces))
+        let cleanedText = text.dropFirst(level).replacingOccurrences(of: #"\s+#+\s*$"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        return .heading(level: level, text: cleanedText)
     }
 
     private static func item(_ line: String) -> Block? {
         let text = line.drop(while: { $0 == " " || $0 == "\t" })
         let indent = line.prefix(line.count - text.count).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } / 2
         if let mark = text.first, "-*+".contains(mark), text.dropFirst().first == " " {
-            return .item(indent: indent, marker: "•", text: text.dropFirst(2).trimmingCharacters(in: .whitespaces))
+            let words = text.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            if words.hasPrefix("[ ] ") {
+                return .item(indent: indent, marker: "☐", text: String(words.dropFirst(4)))
+            } else if words.lowercased().hasPrefix("[x] ") {
+                return .item(indent: indent, marker: "☑", text: String(words.dropFirst(4)))
+            } else {
+                return .item(indent: indent, marker: "•", text: words)
+            }
         }
         let digits = text.prefix(while: { $0.isASCII && $0.isNumber })
         let rest = text.dropFirst(digits.count)
