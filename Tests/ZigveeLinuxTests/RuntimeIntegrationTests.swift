@@ -421,6 +421,16 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertEqual(BuiltInWebServer.mimeType(for: URL(fileURLWithPath: "/a.mp4")), "video/mp4")
     }
 
+    func testSmallImprovementsFromTheLaptopLoop() {
+        XCTAssertEqual(HotSwapRuntimeInfo.compareSemVer("V2.0.0", "1.0.0"), 1)
+        XCTAssertEqual(HotSwapRuntimeInfo.compareSemVer("v1.2.0", "1.10.0"), -1)
+        let refused = DesktopHTTP.Response(data: Data(), status: 401, error: nil)
+        XCTAssertEqual(DesktopHTTP.failureText(refused, service: "Gemini"), "Gemini answered HTTP 401. Check your API key in Settings.")
+        XCTAssertEqual(ZigveeModelBuilder.getInt(["--steps", "1,000"], "--steps", default: 5), 1000)
+        XCTAssertEqual(AIMLXMLHelper.decodeEntities("Tom&nbsp;Smith"), "Tom Smith")
+        XCTAssertEqual(DesktopApp.normalizeTags(["my    tag", "my tag"]), ["my tag"])
+    }
+
     func testAutoLoopSelfCheckFindsRepeatedFailures() throws {
         let db = try ZigveeDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).db"))
         defer { db.close(); try? FileManager.default.removeItem(at: db.databaseURL) }

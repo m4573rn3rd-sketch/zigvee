@@ -18,6 +18,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
   - Music and media: song progress stops at the end, song requests have no double full stop, saved file names keep words like "Dont" whole, and the web server lets browsers play video and audio.
   - Search ignores filler words, cut-off folder lists say so, model server errors are readable, logs start at a whole line, and the offline chat bot decodes symbols correctly.
 - **[All]** When AutoLoop has nothing to do, it debugs itself: it finds the failure it repeats most and suggests a fix to its own code, which waits for approval. It cannot suggest changes to the checks that keep bad code out. Idea rounds also skip files with nothing left to study.
+- **[All]** Fifteen small improvements: clearer search, memory and cloud error messages, models in number order, AAC, Opus and MOV in the studio library, folder paths in single quotes, numbers like 1,000 in model commands, and versions that start with a capital V.
 - **[Linux]** The desktop app names its windows so the taskbar can show the Zigvee icon.
 - **[Linux]** The desktop app has Tools > AutoLoop, which shows the loop running on this computer; `ZigveeApp --autoloop` opens straight to it.
 - **[macOS]** Tools > AutoLoop can show the console of a loop on another computer: watch it live, approve ideas and pause it.

@@ -113,7 +113,7 @@ enum DesktopHTTP {
         let text = String(data: response.data.prefix(4096), encoding: .utf8) ?? ""
         let detail = DesktopApp.upstreamErrorMessage(text)
         let hint = response.status == 401 ? " Check your API key in Settings." : response.status == 429 ? " You reached a limit. Try again later." : ""
-        return "\(service) answered HTTP \(response.status)\(detail.isEmpty ? "." : ": \(detail) \(hint)")"
+        return "\(service) answered HTTP \(response.status)\(detail.isEmpty ? "." : ": \(detail)")\(hint)"
     }
 }
 

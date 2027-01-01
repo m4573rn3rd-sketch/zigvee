@@ -107,7 +107,7 @@ enum HotSwapRuntimeInfo {
     static func compareSemVer(_ a: String, _ b: String) -> Int {
         func parts(_ s: String) -> [Int] {
             let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "^v", with: "^[vV]", options: .regularExpression)
+                .replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
                 .split(separator: "-", maxSplits: 1).first.map(String.init) ?? s
             let nums = clean.split(separator: ".").map { Int($0) ?? 0 }
             return [
