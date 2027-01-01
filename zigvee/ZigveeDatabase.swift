@@ -2383,7 +2383,7 @@ final class ZigveeDatabase: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, id, -1, ZIGVEE_SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, String(stateText.prefix(2000)), -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, String(stateText.prefix(20000)), -1, ZIGVEE_SQLITE_TRANSIENT)
         sqlite3_bind_text(stmt, 3, String(actionText.prefix(1000)), -1, ZIGVEE_SQLITE_TRANSIENT)
         sqlite3_bind_text(stmt, 4, String(outcomeText.prefix(2000)), -1, ZIGVEE_SQLITE_TRANSIENT)
         sqlite3_bind_double(stmt, 5, reward)
