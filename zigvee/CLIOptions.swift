@@ -122,6 +122,13 @@ struct CLIOptions: Equatable {
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
+    /// `zigvee -cam -facedection -gui`, with one or two dashes, and with "detection" spelled either way.
+    static func wantsCamera(_ args: [String]) -> Bool {
+        guard let first = args.first?.lowercased() else { return false }
+        let camera = ["-cam", "--cam", "-facedection", "--facedection", "-facedetection", "--facedetection"]
+        return camera.contains(first) || (["-gui", "--gui"].contains(first) && args.dropFirst().contains { camera.contains($0.lowercased()) })
+    }
+
     static func parse(_ args: [String]) throws -> CLIOptions {
         var opts = CLIOptions()
         var i = 1
@@ -512,6 +519,7 @@ struct CLIOptions: Equatable {
           --fail2ban-import <log>   Import Fail2Ban log events into zigvee.db (use '-' for stdin)
           --fail2ban-backfill-geoip Resolve missing GeoIP locations in zigvee.db fail2ban_events
           --gui                     Open the Zigvee desktop app window (Windows; served from ./desktop)
+          -cam -facedection -gui    Open the camera window with face and emotion detection (Linux)
           --gui-port <port>         Desktop app local port (default: auto)
           --gui-root <dir>          Directory containing the desktop app files (default: ./desktop next to zigvee)
           --gui-no-open             Start the desktop app server without opening a window

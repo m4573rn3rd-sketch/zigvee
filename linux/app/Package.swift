@@ -12,12 +12,14 @@ let package = Package(
             path: "Sources/CGTKWebKit",
             pkgConfig: "webkit2gtk-4.1",
             providers: [
-                .apt(["libgtk-3-dev", "libwebkit2gtk-4.1-dev"])
+                .apt(["libgtk-3-dev", "libwebkit2gtk-4.1-dev", "libonnxruntime-dev"])
             ]
         ),
+        // Needs the headers from libonnxruntime-dev.
+        .systemLibrary(name: "CCamera", path: "Sources/CCamera"),
         .executableTarget(
             name: "ZigveeApp",
-            dependencies: ["CGTKWebKit"],
+            dependencies: ["CGTKWebKit", "CCamera"],
             path: "Sources/ZigveeApp"
         )
     ]

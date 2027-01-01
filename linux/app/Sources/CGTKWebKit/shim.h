@@ -18,9 +18,19 @@ static inline gulong zv_connect_policy(WebKitWebView *view, zv_policy_cb cb, gpo
     return g_signal_connect_data(view, "decide-policy", G_CALLBACK(cb), user_data, NULL, (GConnectFlags)0);
 }
 
+typedef gboolean (*zv_draw_cb)(GtkWidget *widget, cairo_t *cr, gpointer user_data);
+
+static inline gulong zv_connect_draw(GtkWidget *widget, zv_draw_cb cb, gpointer user_data) {
+    return g_signal_connect_data(widget, "draw", G_CALLBACK(cb), user_data, NULL, (GConnectFlags)0);
+}
+
 static inline GtkWindow *zv_as_window(GtkWidget *w) { return GTK_WINDOW(w); }
 static inline GtkContainer *zv_as_container(GtkWidget *w) { return GTK_CONTAINER(w); }
 static inline GtkBox *zv_as_box(GtkWidget *w) { return GTK_BOX(w); }
+static inline GtkLabel *zv_as_label(GtkWidget *w) { return GTK_LABEL(w); }
+static inline GtkComboBox *zv_as_combo(GtkWidget *w) { return GTK_COMBO_BOX(w); }
+static inline GtkComboBoxText *zv_as_combo_text(GtkWidget *w) { return GTK_COMBO_BOX_TEXT(w); }
+static inline GtkToggleButton *zv_as_toggle(GtkWidget *w) { return GTK_TOGGLE_BUTTON(w); }
 static inline GtkMenuItem *zv_as_menu_item(GtkWidget *w) { return GTK_MENU_ITEM(w); }
 static inline GtkMenuShell *zv_as_menu_shell(GtkWidget *w) { return GTK_MENU_SHELL(w); }
 static inline WebKitWebView *zv_as_webview(GtkWidget *w) { return WEBKIT_WEB_VIEW(w); }

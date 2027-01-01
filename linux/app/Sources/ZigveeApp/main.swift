@@ -286,4 +286,5 @@ final class ZigveeAppHost {
     }
 }
 
+if let status = CameraWindow.runIfRequested(CommandLine.arguments) { exit(status) }
 exit(ZigveeAppHost.shared.run())

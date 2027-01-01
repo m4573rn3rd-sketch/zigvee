@@ -174,6 +174,25 @@ struct LocalAI {
         }
     }
 
+    /// Hands over to the camera window of the Linux desktop app. Returns only if that is not possible.
+    private static func openCameraWindow() -> Int32 {
+        #if os(Linux)
+        let own = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")).map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
+        let places = [own, "/opt/zigvee"].compactMap { $0.map { $0 + "/ZigveeApp" } }
+        guard let app = places.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            TerminalIO.writeErr("The camera window is part of the Zigvee desktop app, which is not installed in /opt/zigvee.\n")
+            return 1
+        }
+        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup(app), strdup("--camera"), nil]
+        execv(app, &arguments)
+        TerminalIO.writeErr("The camera window could not be opened: \(String(cString: strerror(errno)))\n")
+        return 1
+        #else
+        TerminalIO.writeErr("The camera window is only available on Linux for now.\n")
+        return 1
+        #endif
+    }
+
     static func main() async {
         // Intercept standalone Interactive Chat (`-chat`), AIML GGUF Packs (`-aiml`),
         // and Pure-Swift Neural Model Builder (`-model -create|-train|-chat|-run|-info|-gradcheck`)
@@ -195,6 +214,10 @@ struct LocalAI {
             || rawArgs.first?.caseInsensitiveCompare("chat") == .orderedSame {
             let rc = await ZigveeAIMLChatConsole.run(rawArgs)
             exitProcess(rc)
+        }
+
+        if CLIOptions.wantsCamera(rawArgs) {
+            exitProcess(openCameraWindow())
         }
 
         let options: CLIOptions

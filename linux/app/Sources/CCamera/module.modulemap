@@ -1,0 +1,4 @@
+module CCamera [system] {
+    header "shim.h"
+    export *
+}

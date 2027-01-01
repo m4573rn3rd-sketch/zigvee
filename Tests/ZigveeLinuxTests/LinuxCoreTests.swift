@@ -2901,4 +2901,15 @@ final class LinuxCoreTests: XCTestCase {
         XCTAssertTrue((isock.readLine() ?? "").hasPrefix("I4 OK "))
         _ = imapCmd("I5", "LOGOUT")
     }
+
+    func testCameraCommand() {
+        for line in ["-cam -facedection -gui", "--cam", "-CAM -facedetection", "-gui -cam"] {
+            XCTAssertTrue(CLIOptions.wantsCamera(line.components(separatedBy: " ")), line)
+        }
+        // The words can also be part of a question or another option's value.
+        for line in ["--gui", "-p -cam", "--gui --gui-port 8000"] {
+            XCTAssertFalse(CLIOptions.wantsCamera(line.components(separatedBy: " ")), line)
+        }
+        XCTAssertFalse(CLIOptions.wantsCamera([]))
+    }
 }
