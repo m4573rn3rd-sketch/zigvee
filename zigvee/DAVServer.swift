@@ -1567,7 +1567,7 @@ extension WebSuiteAPI {
         if t.hasPrefix("#") && (t.count == 7 || t.count == 9) {
             return String(t.prefix(7))
         }
-        return "#3b82f6"
+        return t.hasPrefix("#") && t.count == 4 ? "#" + t.dropFirst().map { "\($0)\($0)" }.joined() : "#3b82f6"
     }
 
     private func stripICSExtension(_ name: String) -> String {

@@ -537,7 +537,7 @@ final class DesktopApp: @unchecked Sendable {
         guard !trimmed.isEmpty else { return nil }
 
         if !trimmed.contains("://") {
-            if trimmed.lowercased().hasPrefix("localhost") || trimmed.lowercased().hasPrefix("127.") || trimmed.lowercased().hasPrefix("192.168.") || trimmed.lowercased().hasPrefix("10.") {
+            if trimmed.lowercased().hasPrefix("localhost") || trimmed.lowercased().hasPrefix("127.") || trimmed.lowercased().hasPrefix("192.168.") || trimmed.lowercased().hasPrefix("10.") || trimmed.range(of: #"(?i)^[^/:]+\.local(:|/|$)"#, options: .regularExpression) != nil {
                 trimmed = "http://" + trimmed
             } else {
                 trimmed = "https://" + trimmed

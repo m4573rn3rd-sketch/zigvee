@@ -231,7 +231,7 @@ final class BuiltInWebServer: @unchecked Sendable {
             return "audio/wav"
         case "m4a":
             return "audio/mp4"
-        case "ogg":
+        case "ogg", "oga", "opus":
             return "audio/ogg"
         case "csv":
             return "text/csv; charset=utf-8"
@@ -286,7 +286,7 @@ final class BuiltInWebServer: @unchecked Sendable {
 
     static func shouldForceDownload(for fileURL: URL) -> Bool {
         switch fileURL.pathExtension.lowercased() {
-        case "dmg", "zip", "pkg", "tar", "gz", "exe", "msi", "deb", "rpm", "appimage", "7z", "xz", "tgz", "msix":
+        case "dmg", "zip", "pkg", "tar", "gz", "exe", "msi", "deb", "rpm", "appimage", "7z", "xz", "tgz", "msix", "iso", "bz2", "zst", "rar":
             return true
         default:
             return false

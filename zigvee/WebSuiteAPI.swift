@@ -3857,7 +3857,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "-")
         }
         s = s.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return String(s.prefix(32))
+        return String(s.prefix(32)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
     static func sanitizeFolderName(_ raw: String) -> String {
@@ -3872,11 +3872,11 @@ final class WebSuiteAPI: @unchecked Sendable {
         let normalized = raw.replacingOccurrences(of: "\\", with: "/")
         let base = (normalized.split(separator: "/").last.map(String.init) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cleaned = String(base.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f })
-        return cleaned.isEmpty ? "attachment.bin" : String(cleaned.prefix(180))
+        return cleaned.isEmpty ? "attachment.bin" : (cleaned.count > 180 ? String(cleaned.prefix(160)) + String(cleaned.suffix(20)) : cleaned)
     }
 
     static func parseAddressList(_ raw: String) -> [String]? {
-        let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let parts = raw.split(whereSeparator: { $0 == "," || $0 == ";" }).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         for p in parts {
             guard matchesRegex(p, pattern: "^[^@\\s\\r\\n,]+@[^@\\s\\r\\n,]+\\.[^@\\s\\r\\n,]+$") else { return nil }
         }
