@@ -347,7 +347,7 @@ enum LocalRAG {
         var used = 0
         for (i, hit) in hits.enumerated() {
             let body = hit.content.count > 650 ? String(hit.content.prefix(650)) + "…" : hit.content
-            let block = "[\(i + 1)] (\(hit.sourceType)) \(hit.title) — \(hit.path)\n\(body)"
+            let block = "[\(i + 1)] (\(hit.sourceType)) \(hit.title)\(hit.path.isEmpty ? "" : " — \(hit.path)")\n\(body)"
             if used + block.count > maxChars && i > 0 { break }
             lines.append(block)
             used += block.count
