@@ -88,7 +88,7 @@ enum ChatMarkdown {
     private static func item(_ line: String) -> Block? {
         let text = line.drop(while: { $0 == " " || $0 == "\t" })
         let indent = line.prefix(line.count - text.count).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } / 2
-        if let mark = text.first, "-*+".contains(mark), text.dropFirst().first == " " {
+        if let mark = text.first, "-*+•".contains(mark), text.dropFirst().first == " " {
             let words = text.dropFirst(2).trimmingCharacters(in: .whitespaces)
             if words.hasPrefix("[ ] ") {
                 return .item(indent: indent, marker: "☐", text: String(words.dropFirst(4)))
