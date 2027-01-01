@@ -3876,7 +3876,7 @@ final class WebSuiteAPI: @unchecked Sendable {
     }
 
     static func parseAddressList(_ raw: String) -> [String]? {
-        let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let parts = raw.split(whereSeparator: { $0 == "," || $0 == ";" }).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         for p in parts {
             guard matchesRegex(p, pattern: "^[^@\\s\\r\\n,]+@[^@\\s\\r\\n,]+\\.[^@\\s\\r\\n,]+$") else { return nil }
         }
