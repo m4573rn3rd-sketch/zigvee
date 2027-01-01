@@ -686,6 +686,23 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(result.2, expected.2)
     }
 
+    func testLocalAI_Built_SemicolonAddresses() throws {
+        let input1 = "a@b.com; c@d.com"
+        let expected1: [String] = ["a@b.com", "c@d.com"]
+        let result1 = try XCTUnwrap(WebSuiteAPI.parseAddressList(input1))
+        XCTAssertEqual(result1, expected1)
+
+        let input2 = "e@f.com, g@h.com"
+        let expected2: [String] = ["e@f.com", "g@h.com"]
+        let result2 = try XCTUnwrap(WebSuiteAPI.parseAddressList(input2))
+        XCTAssertEqual(result2, expected2)
+
+        let input3 = "i@j.com; k@l.com, m@n.com"
+        let expected3: [String] = ["i@j.com", "k@l.com", "m@n.com"]
+        let result3 = try XCTUnwrap(WebSuiteAPI.parseAddressList(input3))
+        XCTAssertEqual(result3, expected3)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 
     func testChatMarkdownBlocks() {
