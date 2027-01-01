@@ -75,7 +75,7 @@ enum ChatMarkdown {
     private static func isRule(_ text: String) -> Bool {
         let marks = text.filter { $0 != " " }
         guard marks.count >= 3, let mark = marks.first, "-*_".contains(mark) else { return false }
-        return marks.allSatisfy { $0 == mark }
+        return marks.count == marks.filter({ $0 == mark }).count
     }
 
     private static func heading(_ text: String) -> Block? {
