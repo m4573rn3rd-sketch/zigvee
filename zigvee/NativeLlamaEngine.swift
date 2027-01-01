@@ -67,19 +67,22 @@ actor NativeLlamaActor {
         }
     }
 
+    static func prepareBackend(verbose: Bool = false) {
+        initLock.lock()
+        defer { initLock.unlock() }
+        guard !backendInitialized else { return }
+        configureLogging(verbose: verbose)
+        llama_backend_init()
+        backendInitialized = true
+    }
+
     init(
         modelPath: URL,
         ctxSize: Int = 4096,
         gpuLayers: Int32 = 99,
         verbose: Bool = false
     ) throws {
-        Self.initLock.lock()
-        if !Self.backendInitialized {
-            Self.configureLogging(verbose: verbose)
-            llama_backend_init()
-            Self.backendInitialized = true
-        }
-        Self.initLock.unlock()
+        Self.prepareBackend(verbose: verbose)
 
         var modelParams = llama_model_default_params()
         modelParams.n_gpu_layers = gpuLayers

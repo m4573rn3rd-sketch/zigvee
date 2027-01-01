@@ -18,9 +18,10 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
     var contextContent: String? = nil
     var generatedImagePaths: [String] = []
     var subMessages: [PersistedChatMessage] = []
+    var sources: [ChatAssist.Source] = []
 
     enum CodingKeys: String, CodingKey {
-        case id, role, content, thinking, stats, toolName, modelLabel, contextContent, generatedImagePaths, subMessages
+        case id, role, content, thinking, stats, toolName, modelLabel, contextContent, generatedImagePaths, subMessages, sources
     }
 
     init(
@@ -33,7 +34,8 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         modelLabel: String? = nil,
         contextContent: String? = nil,
         generatedImagePaths: [String] = [],
-        subMessages: [PersistedChatMessage] = []
+        subMessages: [PersistedChatMessage] = [],
+        sources: [ChatAssist.Source] = []
     ) {
         self.id = id
         self.role = role
@@ -45,6 +47,7 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         self.contextContent = contextContent
         self.generatedImagePaths = generatedImagePaths
         self.subMessages = subMessages
+        self.sources = sources
     }
 
     init(from decoder: Decoder) throws {
@@ -59,6 +62,7 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         contextContent = try c.decodeIfPresent(String.self, forKey: .contextContent)
         generatedImagePaths = try c.decodeIfPresent([String].self, forKey: .generatedImagePaths) ?? []
         subMessages = try c.decodeIfPresent([PersistedChatMessage].self, forKey: .subMessages) ?? []
+        sources = (try? c.decodeIfPresent([ChatAssist.Source].self, forKey: .sources)) ?? []
     }
 }
 
@@ -287,6 +291,7 @@ enum ConversationSortOrder: String, CaseIterable, Identifiable, Codable {
 enum SidebarFolderFilter: Hashable {
     case all
     case unfiled
+    case archived
     case folder(UUID)
 }
 
@@ -418,9 +423,10 @@ struct SavedChatSession: Codable, Identifiable, Equatable {
     var hasCustomTitle: Bool = false
     var tags: [String] = []
     var agyConversationID: String? = nil
+    var isArchived: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, title, createdAt, updatedAt, modelName, messages, folderID, isPinned, hasCustomTitle, tags, agyConversationID
+        case id, title, createdAt, updatedAt, modelName, messages, folderID, isPinned, hasCustomTitle, tags, agyConversationID, isArchived
     }
 
     init(
@@ -462,6 +468,7 @@ struct SavedChatSession: Codable, Identifiable, Equatable {
         hasCustomTitle = try c.decodeIfPresent(Bool.self, forKey: .hasCustomTitle) ?? false
         tags = ChatHistoryStore.normalizeTags(try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
         agyConversationID = try c.decodeIfPresent(String.self, forKey: .agyConversationID)
+        isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
     }
 }
 
@@ -787,6 +794,7 @@ final class ChatHistoryStore {
             if !updated.isPinned && existing.isPinned {
                 updated.isPinned = true
             }
+            if existing.isArchived { updated.isArchived = true }
             if updated.tags.isEmpty && !existing.tags.isEmpty {
                 updated.tags = existing.tags
             }
@@ -799,7 +807,12 @@ final class ChatHistoryStore {
         }
         archive.sessions.sort { $0.updatedAt > $1.updatedAt }
         if archive.sessions.count > 200 {
-            archive.sessions = Array(archive.sessions.prefix(200))
+            var kept = 0 // archived chats are kept on purpose, so they do not count
+            archive.sessions = archive.sessions.filter { session in
+                if session.isArchived { return true }
+                kept += 1
+                return kept <= 200
+            }
         }
         saveArchive(archive)
         return archive
@@ -828,6 +841,15 @@ final class ChatHistoryStore {
         if let idx = archive.sessions.firstIndex(where: { $0.id == id }) {
             archive.sessions[idx].title = trimmed
             archive.sessions[idx].hasCustomTitle = true
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    func toggleArchiveSession(id: UUID) -> PersistedHistoryArchive {
+        var archive = loadArchive()
+        if let idx = archive.sessions.firstIndex(where: { $0.id == id }) {
+            archive.sessions[idx].isArchived.toggle()
             saveArchive(archive)
         }
         return archive
@@ -962,8 +984,9 @@ final class ChatHistoryStore {
         let tagFilter = selectedTag?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         let filtered = sessions.filter { session in
+            if session.isArchived != (filter == .archived) { return false }
             switch filter {
-            case .all:
+            case .all, .archived:
                 break
             case .unfiled:
                 if session.folderID != nil { return false }

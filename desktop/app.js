@@ -165,9 +165,10 @@ function sortedConversations(list) {
   return [...list].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || by(a, b));
 }
 function matchesFilters(convo) {
+  if (!!convo.archived !== (state.filterFolder === "archived")) return false;
   const inFolder = !!folderById(convo.folderId);
   if (state.filterFolder === "unfiled" && inFolder) return false;
-  if (state.filterFolder !== "all" && state.filterFolder !== "unfiled" && convo.folderId !== state.filterFolder) return false;
+  if (!["all", "unfiled", "archived"].includes(state.filterFolder) && convo.folderId !== state.filterFolder) return false;
   const tags = (convo.tags || []).map((t) => t.toLowerCase());
   for (const wanted of state.filterTags) if (!tags.includes(wanted.toLowerCase())) return false;
   const needle = state.search.trim().toLowerCase();
@@ -196,8 +197,8 @@ function renderChatList() {
       if (open) chats.forEach((convo) => list.appendChild(chatItem(convo)));
     }
   } else visible.forEach((convo) => list.appendChild(chatItem(convo)));
-  const total = state.conversations.length;
-  $("chatCount").textContent = filtered ? `${visible.length} of ${total} chats` : `${total} chat${total === 1 ? "" : "s"}`;
+  const total = state.conversations.filter((c) => !c.archived).length;
+  $("chatCount").textContent = state.filterFolder === "archived" ? `${visible.length} archived` : filtered ? `${visible.length} of ${total} chats` : `${total} chat${total === 1 ? "" : "s"}`;
 }
 function chatItem(convo) {
     const item = document.createElement("div");
@@ -210,19 +211,21 @@ function chatItem(convo) {
       <div class="top"><span class="pin" hidden>★</span><span class="title"></span><span class="time"></span></div>
       <div class="meta"><span class="model"></span><span class="count"></span></div>
       <div class="tags"></div>
-      <div class="item-actions"><button data-act="pin"></button><button data-act="tag">Tag</button><button data-act="rename">Rename</button><button data-act="delete">Delete</button></div>`;
+      <div class="item-actions"><button data-act="pin"></button><button data-act="tag">Tag</button><button data-act="rename">Rename</button><button data-act="archive"></button><button data-act="delete">Delete</button></div>`;
     item.querySelector(".pin").hidden = !convo.pinned;
     item.querySelector(".title").textContent = convo.title || "New chat";
     item.querySelector(".time").textContent = timeLabel(convo.updatedAt);
     item.querySelector(".model").textContent = (folder ? `${folderIcon(folder)} ${folder.name} · ` : "") + (convo.model || "");
     item.querySelector(".count").textContent = `${convo.messageCount || 0} msg`;
     item.querySelector('[data-act="pin"]').textContent = convo.pinned ? "Unpin" : "Pin";
+    item.querySelector('[data-act="archive"]').textContent = convo.archived ? "Unarchive" : "Archive";
     for (const tag of convo.tags || []) item.querySelector(".tags").appendChild(tagChip(tag));
     item.addEventListener("click", (event) => {
       const act = event.target.dataset && event.target.dataset.act;
       if (act === "delete") return confirmDelete(event.target, convo);
       if (act === "rename") return beginRename(item, convo);
       if (act === "pin") return patchConversation(convo.id, (c) => { c.pinned = !c.pinned; });
+      if (act === "archive") return patchConversation(convo.id, (c) => { if (c.archived) delete c.archived; else c.archived = true; });
       if (act === "tag") return addTagsTo(convo.id, convo.tags);
       if (event.target.classList.contains("rename")) return;
       openConversation(convo.id);
@@ -293,6 +296,7 @@ function newChat(folderId) {
   renderChatMeta();
   renderMessages();
   renderChatList();
+  api("greeting").then((data) => { if (data.greeting !== state.info.greeting) { state.info.greeting = data.greeting; if (!state.current.messages.length) renderMessages(); } }).catch(() => {});
   $("composerInput").focus();
 }
 async function openConversation(id) {
@@ -403,6 +407,7 @@ function messageElement(message, view = mainView) {
   el.appendChild(body);
   if (message.imageId) el.appendChild(libraryImage(message.imageId));
 
+  if (!message.error && ((message.sources || []).length || message.note)) el.appendChild(sourcesElement(message));
   if (!message.pending) {
     const foot = document.createElement("div");
     foot.className = "foot";
@@ -434,10 +439,11 @@ function renderMessages() {
   if (!messages.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.innerHTML = `<img src="logo.svg" alt=""><h2>Zigvee</h2><div></div>`;
+    empty.innerHTML = `<img src="logo.svg" alt=""><h2></h2><div></div>`;
+    empty.querySelector("h2").textContent = state.info.greeting || "Zigvee";
     empty.lastElementChild.textContent = state.models.length
       ? (state.providerId === "local"
-        ? `Chat privately with ${currentModel() || "a local model"}. Your conversations and Markdown memory stay on this PC.`
+        ? `Chat privately with ${currentModel() || "a local model"}. Your conversations and Markdown memory stay on this PC.${state.settings.webMode === "off" ? "" : " When a question needs the internet, only that question is sent to a search service."}`
         : `Chat with ${state.modelLabels[currentModel()] || currentModel()} via ${(provider() || {}).name || "your provider"}. Conversations are saved on this PC.`)
       : "Pick a model provider above, or connect one in Settings, to start chatting.";
     box.appendChild(empty);
@@ -501,6 +507,7 @@ async function send() {
   // First turn failed outright: keep it on screen but do not save an empty chat.
   if (first && reply.error && convo.messages.length === 2) return;
   await persistCurrent(convo);
+  renderChatMeta();
 }
 function titleFrom(convo, text) {
   if (!convo.titleLocked && convo.messages.filter((m) => m.role === "user").length === 1) convo.title = text.replace(/\s+/g, " ").slice(0, 60);
@@ -528,9 +535,10 @@ async function runTurn({ convo, list, session, view, focus, before = [] }) {
     const calls = await streamReply({ convo, session, reply, view, controller, focus, useTools,
       messages: useTools || !turn.length ? [...past, ...turn] : [...past, { role: "user", content: plainResults(turn) }] });
     if (reply.unsupportedTools) { // this model cannot take tools: ask again without them and remember that
-      state.noTools.add(modelKey);
+      const used = reply.usedModel || convo.model;
+      state.noTools.add(convo.provider + "|" + used);
       useTools = false;
-      label = `${convo.model} cannot use tools, so it only answers in text: it did not run commands or change files.`;
+      label = `${used} cannot use tools, so it only answers in text: it did not run commands or change files.`;
       list.pop();
       if (view.box() && view.box().lastElementChild) view.box().lastElementChild.remove();
       continue;
@@ -595,7 +603,7 @@ async function streamReply({ convo, session, reply, view, controller, focus, use
     });
     if (!response.ok) {
       let message = `Request failed (HTTP ${response.status})`;
-      try { message = (await response.json()).error || message; } catch { /* keep default */ }
+      try { const data = await response.json(); message = data.error || message; reply.usedModel = data.model; } catch { /* keep default */ }
       throw new Error(message);
     }
     const reader = response.body.getReader();
@@ -618,6 +626,11 @@ async function streamReply({ convo, session, reply, view, controller, focus, use
         if (event.usage) usage = event.usage;
         if (event.zigvee && event.zigvee.agyConversationId) session.agyConversationId = event.zigvee.agyConversationId;
         if (event.zigvee && event.zigvee.claudeSessionId) session.claudeSessionId = event.zigvee.claudeSessionId;
+        if (event.zigvee) {
+          if (event.zigvee.sources) reply.sources = event.zigvee.sources;
+          if (event.zigvee.note) reply.note = event.zigvee.note;
+          if (event.zigvee.model && !reply.modelLabel) reply.modelLabel = `Answered by ${event.zigvee.model}, your reasoning model`;
+        }
         const delta = event.choices && event.choices[0] && event.choices[0].delta;
         if (!delta) continue;
         for (const piece of delta.tool_calls || []) {
@@ -686,6 +699,7 @@ function applySettingsToControls() {
   $("topKRange").value = s.topK ?? 40; $("topKOut").textContent = s.topK ? s.topK : "Off";
   $("enableThinking").checked = s.enableThinking !== false;
   $("toolsEnabled").checked = s.toolsEnabled !== false;
+  renderAssist();
   applyTheme(s.theme);
 }
 function openSettings() {
@@ -876,6 +890,10 @@ function renderChatMeta() {
   add.textContent = "+ Tag";
   add.addEventListener("click", () => addTagsTo(convo.id, convo.tags));
   bar.appendChild(add);
+  if (convo.messages.length) {
+    bar.appendChild(h("button", { class: "tag tag-add", textContent: convo.archived ? "Unarchive" : "Archive", onclick: () => patchConversation(convo.id, (c) => { if (c.archived) delete c.archived; else c.archived = true; }) }));
+    bar.appendChild(h("button", { class: "tag tag-add", textContent: "Save as PDF", onclick: () => exportChat(convo.id, "pdf").catch((error) => showBanner(error.message)) }));
+  }
 }
 function renderFilters() {
   const select = $("folderFilter");
@@ -883,7 +901,8 @@ function renderFilters() {
   select.appendChild(new Option("All chats", "all"));
   select.appendChild(new Option("Unfiled", "unfiled"));
   for (const f of state.folders) select.appendChild(new Option(`${folderIcon(f)} ${f.name}`, f.id));
-  if (state.filterFolder !== "all" && state.filterFolder !== "unfiled" && !folderById(state.filterFolder)) state.filterFolder = "all";
+  if (!["all", "unfiled", "archived"].includes(state.filterFolder) && !folderById(state.filterFolder)) state.filterFolder = "all";
+  select.appendChild(new Option("Archived", "archived"));
   select.value = state.filterFolder;
   $("sortSelect").value = state.settings.sortOrder || "newest";
 
@@ -1000,8 +1019,7 @@ async function addFiles(files) {
     if (state.pendingImages.length + state.pendingFiles.length >= 8) { showBanner("Up to 8 attachments per message."); break; }
     try {
       if (/^image\/(png|jpeg|webp|gif|bmp|avif)$/.test(file.type)) state.pendingImages.push(await readPicture(file));
-      else if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) state.pendingFiles.push({ name: file.name, text: await readPdf(file) });
-      else state.pendingFiles.push({ name: file.name, text: await readTextFile(file) });
+      else state.pendingFiles.push({ name: file.name, text: (await api("document-text?name=" + encodeURIComponent(file.name), { method: "POST", body: file })).text });
     } catch (error) { showBanner(error.message); }
   }
   renderAttachments();
@@ -1151,6 +1169,7 @@ async function onModelChange() {
   if (state.current && !state.current.messages.length) renderMessages();
 }
 function updateActiveModel() {
+  renderAssist();
   const p = provider() || { kind: "local", name: "Local model server" };
   const host = hostLabel(state.settings.baseURL);
   const labels = { local: `${host} · OpenAI-compatible`, api: "Cloud API · your key", mcp: "External MCP server", agy: "Local agy CLI agent", cli: "Local Claude CLI agent" };

@@ -341,3 +341,9 @@ kbd { font: 12.5px var(--mono); background: var(--card-2); border-radius: 6px; p
 .mcp-row { grid-template-columns: minmax(0, 1fr) auto auto auto; }
 .usage .row > span:first-child { white-space: pre; }
 @media (max-width: 1080px) { .app.no-sidebar, .app.no-sidebar.no-controls { grid-template-columns: minmax(0, 1fr); } }
+
+/* lookups above the composer, and the sources under a reply */
+.assist-row { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px max(18px, calc((100% - 860px) / 2)) 8px; }
+.assist-row .tag { cursor: pointer; }
+.assist-row .tag:disabled { opacity: .5; cursor: default; }
+.sources { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }

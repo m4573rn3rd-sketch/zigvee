@@ -454,7 +454,7 @@ struct ContentView: View {
                             Image(systemName: "cpu")
                                 .font(.system(size: 36))
                                 .foregroundStyle(.secondary)
-                            Text("Zigvee on Apple Silicon Metal")
+                            Text(ChatAssist.greeting())
                                 .font(.headline)
                             Text("Ask anything, or ask it to inspect files or run scripts (with your approval).")
                                 .font(.subheadline)
@@ -586,6 +586,8 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 2)
             }
+
+            if !viewModel.isMediaMode { AssistBar(viewModel: viewModel) }
 
             HStack(alignment: .bottom, spacing: 10) {
                 Button {
@@ -946,6 +948,8 @@ private struct MessageBubble: View {
                                     .equatable()
                             }
                         }
+
+                        if !item.sources.isEmpty { SourcesView(sources: item.sources) }
 
                         if !item.stats.isEmpty || onOpenSubchat != nil {
                             HStack(spacing: 8) {
@@ -2594,6 +2598,18 @@ struct ConversationSidebarView: View {
                         onDropSessionID: { id in viewModel.moveSession(id: id, toFolder: nil) }
                     )
 
+                    if viewModel.sessionCount(for: .archived) > 0 || viewModel.selectedFolderFilter == .archived {
+                        FolderTabPill(
+                            title: "Archived",
+                            icon: "archivebox",
+                            count: viewModel.sessionCount(for: .archived),
+                            isSelected: viewModel.selectedFolderFilter == .archived,
+                            acceptsDrop: false,
+                            onSelect: { viewModel.selectedFolderFilter = .archived },
+                            onDropSessionID: { _ in }
+                        )
+                    }
+
                     ForEach(viewModel.folders) { folder in
                         FolderTabPill(
                             title: folder.name,
@@ -3204,6 +3220,18 @@ struct ConversationSidebarView: View {
                 Label("Export…", systemImage: "square.and.arrow.up")
             }
 
+            Button {
+                viewModel.saveChatAsPDF(messages: session.messages, title: session.title)
+            } label: {
+                Label("Save as PDF…", systemImage: "doc.richtext")
+            }
+
+            Button {
+                viewModel.toggleArchiveSession(id: session.id)
+            } label: {
+                Label(session.isArchived ? "Unarchive" : "Archive", systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
+            }
+
             Divider()
 
             Button(role: .destructive) {
@@ -3221,6 +3249,7 @@ struct ConversationSidebarView: View {
         switch viewModel.selectedFolderFilter {
         case .all: return "No Conversations Yet"
         case .unfiled: return "No Unfiled Chats"
+        case .archived: return "No Archived Chats"
         case .folder(let id):
             let name = viewModel.folderName(for: id) ?? "Folder"
             return "\"\(name)\" is Empty"
@@ -3236,6 +3265,8 @@ struct ConversationSidebarView: View {
             return "Start chatting and your conversations will be saved automatically."
         case .unfiled:
             return "Every saved chat is currently organized into a folder."
+        case .archived:
+            return "Right-click a chat and choose Archive to put it here."
         case .folder:
             return "Start a new chat here or drag any conversation onto this folder tab."
         }
@@ -4814,6 +4845,8 @@ struct ModelInspectorView: View {
                 Toggle("Auto-Approve Memory (.md)", isOn: $viewModel.autoApproveMemory)
                     .font(.caption)
                 Divider()
+                ReasoningModelPicker(viewModel: viewModel)
+                Divider()
                 Toggle("Spoken Responses (TTS)", isOn: $voice.spokenResponsesEnabled)
                     .font(.caption)
                 Toggle("Microphone Input (⌘L)", isOn: $voice.microphoneEnabled)
@@ -4822,7 +4855,7 @@ struct ModelInspectorView: View {
                 Button {
                     viewModel.attachFilesPanel()
                 } label: {
-                    Label("Attach Files (Text, PDF, Image)…", systemImage: "paperclip")
+                    Label("Attach Files (Text, PDF, Word, Image)…", systemImage: "paperclip")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)

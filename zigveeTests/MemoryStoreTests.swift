@@ -1011,4 +1011,20 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertTrue(cliArgsDefault.contains("high"))
         XCTAssertTrue(cliArgsDefault.contains("--print=Hi default"))
     }
+
+    func testArchivedChatsAreHiddenUntilAskedFor() throws {
+        let old = try JSONDecoder().decode(SavedChatSession.self, from: Data(#"{"title":"Old","modelName":"m","messages":[{"role":"user","content":"hi"}]}"#.utf8))
+        XCTAssertFalse(old.isArchived)
+        XCTAssertTrue(old.messages[0].sources.isEmpty)
+        var archived = SavedChatSession(title: "Away", modelName: "m", messages: [PersistedChatMessage(role: .assistant, content: "x", sources: [.init(number: 1, kind: "web", title: "T", link: "https://example.com")])])
+        archived.isArchived = true
+        archived = try JSONDecoder().decode(SavedChatSession.self, from: JSONEncoder().encode(archived))
+        XCTAssertEqual(archived.messages[0].sources.first?.title, "T")
+        func titles(_ filter: SidebarFolderFilter) -> [String] {
+            ChatHistoryStore.filteredAndSortedSessions([old, archived], filter: filter, searchQuery: "", sortOrder: .newest).map(\.title)
+        }
+        XCTAssertEqual(titles(.all), ["Old"])
+        XCTAssertEqual(titles(.unfiled), ["Old"])
+        XCTAssertEqual(titles(.archived), ["Away"])
+    }
 }

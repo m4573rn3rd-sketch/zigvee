@@ -3814,7 +3814,7 @@ extension AutoLoop {
 
     /// Swaps `original` for `replacement`, restoring the original indentation.
     /// Every test group must pass before a change is kept.
-    static let testGroups = ["LinuxCoreTests", "LocalAILoopTests", "RuntimeIntegrationTests", "DesktopFeatureTests"]
+    static let testGroups = ["LinuxCoreTests", "LocalAILoopTests", "RuntimeIntegrationTests", "DesktopFeatureTests", "ChatAssistTests"]
 
     /// Code with whole-line and trailing `//` comments and all spacing removed, to spot changes that do nothing.
     static func codeOnly(_ text: String) -> String {

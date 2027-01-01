@@ -234,11 +234,12 @@ enum LocalRAG {
         func processFile(_ fileURL: URL) {
             guard indexed < maxFiles else { return }
             let ext = fileURL.pathExtension.lowercased()
-            guard indexableExtensions.contains(ext) else { return }
+            let isDocument = ext == "pdf" || ext == "docx"
+            guard isDocument || indexableExtensions.contains(ext) else { return }
             guard let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
                   let size = (attrs[.size] as? NSNumber)?.intValue,
-                  size > 0, size <= maxFileBytes else { return }
-            guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+                  size > 0, size <= (isDocument ? DocumentText.maxFileBytes : maxFileBytes) else { return }
+            guard let text = isDocument ? try? DocumentText.extract(name: fileURL.lastPathComponent, data: Data(contentsOf: fileURL)) : try? String(contentsOf: fileURL, encoding: .utf8) else { return }
             let chunks = chunkText(text)
             guard !chunks.isEmpty else { return }
             let docId = "file:\(fileURL.path)"

@@ -134,6 +134,11 @@ struct ChatAttachment: Identifiable, Equatable {
             )
         }
 
+        if ext == "docx" {
+            let text = try DocumentText.extract(name: filename, data: Data(contentsOf: url))
+            return ChatAttachment(filename: filename, fileExtension: ext, byteCount: byteCount, originalPath: url.path, kind: .text(text))
+        }
+
         // 3. Text / Code / Markdown / JSON / CSV / Logs (read up to 512 KB)
         let data = try Data(contentsOf: url)
         let slice = data.count > 512_000 ? data.prefix(512_000) : data
@@ -176,7 +181,7 @@ struct ChatAttachment: Identifiable, Equatable {
                 } else {
                     clipped = body
                 }
-                let lang = att.fileExtension == "pdf" ? "text" : att.fileExtension
+                let lang = ["pdf", "docx"].contains(att.fileExtension) ? "text" : att.fileExtension
                 textBlocks.append("[Attached file: \(att.filename)]\n```\(lang)\n\(clipped)\n```")
 
             case .image(let mimeType, let base64, let w, let h):

@@ -769,7 +769,7 @@ struct LocalAI {
         }
         var baseSystemPrompt = options.systemPrompt
         var messages: [[String: Any]] = [
-            ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
+            ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore, youDecide: false)
         ]
         var approvedTools = Set<String>()
 
@@ -833,7 +833,7 @@ struct LocalAI {
                 case "/help", "/h":
                     printInteractiveHelp()
                 case "/clear":
-                    messages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)]
+                    messages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore, youDecide: false)]
                     approvedTools.removeAll()
                     if let eng = nativeEngine {
                         await eng.resetCache()
@@ -842,7 +842,7 @@ struct LocalAI {
                 case "/system":
                     if !rest.isEmpty {
                         baseSystemPrompt = rest
-                        messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
+                        messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore, youDecide: false)
                         TerminalIO.writeOut(ANSI.style(ANSI.dim, "System prompt updated.\n\n"))
                     } else {
                         TerminalIO.writeOut(ANSI.style(ANSI.dim, "System prompt: \(baseSystemPrompt)\n\n"))
@@ -853,7 +853,7 @@ struct LocalAI {
                     case "off", "false", "0": backend.enableTools = false
                     default: backend.enableTools.toggle()
                     }
-                    messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
+                    messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore, youDecide: false)
                     TerminalIO.writeOut(ANSI.style(ANSI.dim, "Tools: \(backend.enableTools ? "on" : "off")\n\n"))
                 case "/think":
                     switch rest.lowercased() {
@@ -955,7 +955,7 @@ struct LocalAI {
                         }
                         do {
                             let url = try memoryStore.appendEntry(topic: topic, entry: entry)
-                            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
+                            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore, youDecide: false)
                             TerminalIO.writeOut(ANSI.style(ANSI.green, "Saved to \(url.path)\n\n"))
                         } catch {
                             TerminalIO.writeOut(ANSI.style(ANSI.red, "Failed to save memory: \(error.localizedDescription)\n\n"))
@@ -967,7 +967,7 @@ struct LocalAI {
                     } else {
                         do {
                             let count = try memoryStore.forget(topic: nil, matching: rest)
-                            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
+                            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore, youDecide: false)
                             TerminalIO.writeOut(ANSI.style(ANSI.dim, "Removed \(count) matching line(s) from MEMORY.md.\n\n"))
                         } catch {
                             TerminalIO.writeOut(ANSI.style(ANSI.yellow, "\(error.localizedDescription)\n\n"))
@@ -990,7 +990,7 @@ struct LocalAI {
                 continue
             }
 
-            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
+            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore, youDecide: false)
             messages.append(["role": "user", "content": runtime?.prepareTurn(prompt: input, isRemote: isRemoteModel) ?? input])
             do {
                 let (timings, interrupted) = try await TurnRunner.runTurnWithTools(
