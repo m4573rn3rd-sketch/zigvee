@@ -213,7 +213,7 @@ enum StudioCatalog {
         }
         if mime.contains("wav") { return (data, "wav") }
         if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") { return (data, "m4a") }
-        if mime.contains("ogg") { return (data, "ogg") }
+        if mime.contains("ogg") || mime.contains("opus") { return (data, "ogg") }
         if mime.contains("flac") { return (data, "flac") }
         return (data, "unknown")
     }
