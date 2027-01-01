@@ -434,42 +434,68 @@ enum WebLookup {
         return !parts.allSatisfy { part in part.isEmpty || part.hasPrefix("0x") || part.allSatisfy(\.isNumber) }
     }
 
+    /// One session for the life of the app: on Linux, closing a session right after its last transfer can abort the program.
+    /// It keeps no cookies and no cache.
+    private static let transfers = Transfers()
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 900
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration, delegate: transfers, delegateQueue: nil)
+    }()
+
+    /// Downloads a page or file. Blocks for at most `timeout` seconds.
     static func get(_ url: URL, timeout: TimeInterval, maxBytes: Int = 2 * 1024 * 1024) -> Response {
-        var request = URLRequest(url: url, timeoutInterval: timeout)
+        var request = URLRequest(url: url, timeoutInterval: min(timeout, 60))
         request.setValue("Mozilla/5.0 (compatible; Zigvee)", forHTTPHeaderField: "User-Agent")
         request.setValue("en,*;q=0.5", forHTTPHeaderField: "Accept-Language")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = min(timeout, 60)
-        configuration.timeoutIntervalForResource = timeout
+        let task = session.dataTask(with: request)
         let receiver = Receiver(maxBytes: maxBytes)
-        let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
-        session.dataTask(with: request).resume()
-        receiver.done.wait()
-        session.finishTasksAndInvalidate()
+        transfers.add(receiver, for: task)
+        task.resume()
+        if receiver.done.wait(timeout: .now() + timeout) == .timedOut {
+            transfers.remove(task)
+            task.cancel()
+            return Response(failed: true)
+        }
         return receiver.response
     }
 
-    /// Stops at the size limit and does not follow redirects into the local network.
-    private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private final class Receiver: @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
-        private let maxBytes: Int
-        private(set) var response = Response()
+        let maxBytes: Int
+        var response = Response() // only the session's serial queue changes it, and it is read after `done`
         init(maxBytes: Int) { self.maxBytes = maxBytes }
+    }
+
+    /// Stops at the size limit and does not follow redirects into the local network.
+    private final class Transfers: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var active: [Int: Receiver] = [:]
+
+        func add(_ receiver: Receiver, for task: URLSessionTask) { lock.lock(); active[task.taskIdentifier] = receiver; lock.unlock() }
+        @discardableResult
+        func remove(_ task: URLSessionTask) -> Receiver? { lock.lock(); defer { lock.unlock() }; return active.removeValue(forKey: task.taskIdentifier) }
+        private func receiver(_ task: URLSessionTask) -> Receiver? { lock.lock(); defer { lock.unlock() }; return active[task.taskIdentifier] }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
             completionHandler(request.url.map(WebLookup.isPublic) == true ? request : nil)
         }
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive answer: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-            response.status = (answer as? HTTPURLResponse)?.statusCode ?? 0
+            receiver(dataTask)?.response.status = (answer as? HTTPURLResponse)?.statusCode ?? 0
             completionHandler(.allow)
         }
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            response.data.append(data.prefix(max(0, maxBytes - response.data.count)))
-            if response.data.count >= maxBytes { dataTask.cancel() }
+            guard let receiver = receiver(dataTask) else { return }
+            receiver.response.data.append(data.prefix(max(0, receiver.maxBytes - receiver.response.data.count)))
+            if receiver.response.data.count >= receiver.maxBytes { dataTask.cancel() }
         }
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            response.failed = error != nil && response.data.isEmpty
-            done.signal()
+            guard let receiver = remove(task) else { return }
+            receiver.response.failed = error != nil && receiver.response.data.isEmpty
+            receiver.done.signal()
         }
     }
 
