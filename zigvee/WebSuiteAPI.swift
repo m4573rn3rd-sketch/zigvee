@@ -3857,7 +3857,7 @@ final class WebSuiteAPI: @unchecked Sendable {
             s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "-")
         }
         s = s.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return String(s.prefix(32))
+        return String(s.prefix(32)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
     static func sanitizeFolderName(_ raw: String) -> String {
