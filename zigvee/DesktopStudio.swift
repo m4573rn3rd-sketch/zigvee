@@ -176,7 +176,7 @@ enum StudioCatalog {
         }
         let words = String(allowed).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
         let name = String(words.prefix(60)).trimmingCharacters(in: .whitespaces)
-        let reserved: Set<String> = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3"]
+        let reserved: Set<String> = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"]
         if name.isEmpty { return fallback }
         return reserved.contains(name.uppercased()) ? "\(name)-1" : name
     }
