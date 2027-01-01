@@ -139,7 +139,8 @@ final class RuntimeIntegrationTests: XCTestCase {
     func testLearningKeepsWeightsOnlyWhenHeldOutImproves() throws {
         let engine = JEPAEngine(database: db)
         XCTAssertEqual(try engine.learnFromEpisodes()["accepted"] as? Bool, false)
-        let topics = ["git": "commit pushed", "disk": "volume has space", "music": "song rendered", "photo": "picture saved"]
+        // A fixed order: a dictionary would store the episodes in a different order on every run.
+        let topics: KeyValuePairs = ["git": "commit pushed", "disk": "volume has space", "music": "song rendered", "photo": "picture saved"]
         for i in 0..<5 {
             for (topic, outcome) in topics {
                 _ = try engine.storeMemory(state: "\(topic) request number \(i)", action: "run \(topic)", outcome: outcome, reward: 1, tags: ["auto", "tool"])

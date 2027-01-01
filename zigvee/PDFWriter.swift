@@ -194,8 +194,7 @@ enum ZigveePDF {
 
     static func plainMarkdown(_ line: String) -> String {
         var text = line.replacingOccurrences(of: "^[-*+] ", with: "• ", options: .regularExpression)
-        for pattern in ["\\*\\*(.+?)\\*\\*", "__(.+?)__", "`([^`]+)`"] { text = text.replacingOccurrences(of: pattern, with: "$1", options: .regularExpression) }
-        text = text.replacingOccurrences(of: "\"([^`]+)\"[\"~~(.+?)~~\"]", with: "\"$1\", \"$2\"", options: .regularExpression)
+        for pattern in ["\\*\\*(.+?)\\*\\*", "__(.+?)__", "`([^`]+)`", "~~(.+?)~~"] { text = text.replacingOccurrences(of: pattern, with: "$1", options: .regularExpression) }
         return text.replacingOccurrences(of: "\\[([^\\]]+)\\]\\((https?://[^)\\s]+)\\)", with: "$1 ($2)", options: .regularExpression)
     }
 

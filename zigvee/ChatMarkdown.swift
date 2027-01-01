@@ -75,7 +75,7 @@ enum ChatMarkdown {
     private static func isRule(_ text: String) -> Bool {
         let marks = text.filter { $0 != " " }
         guard marks.count >= 3, let mark = marks.first, "-*_".contains(mark) else { return false }
-        return marks.count == marks.filter({ $0 == mark }).count
+        return marks.allSatisfy { $0 == mark }
     }
 
     private static func heading(_ text: String) -> Block? {
@@ -108,7 +108,7 @@ enum ChatMarkdown {
     /// Bold, italics, inline code and links. Only web and mail links stay clickable, since the text comes from a model.
     static func inline(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let result = try! AttributedString(markdown: text, options: options)
+        guard var result = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
         for run in result.runs {
             if let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
                 result[run.range].link = nil

@@ -159,4 +159,18 @@ final class ChatAssistTests: XCTestCase {
         let removed = try await send("DELETE", "papers/Bees%20%26%20hives.txt")
         XCTAssertEqual((removed.json["papers"] as? [[String: Any]])?.count, 0)
     }
+
+    func testSmallTextFixes() {
+        XCTAssertEqual(ZigveePDF.plainMarkdown("~~old~~ new **bold**"), "old new bold")
+        XCTAssertEqual(ChatMarkdown.blocks("• milk\n• eggs").count, 2)
+        XCTAssertEqual(ChatMarkdown.blocks(">Hello"), [.quote("Hello")])
+        XCTAssertEqual(DesktopApp.upstreamURL(base: "mypc.local:8080", path: "models")?.absoluteString, "http://mypc.local:8080/v1/models")
+        XCTAssertEqual(DesktopApp.upstreamURL(base: "api.example.com", path: "models")?.scheme, "https")
+        XCTAssertEqual(LocalRAG.extractTerms("please tell me about sleep"), ["sleep"])
+        XCTAssertTrue(WebLookup.plainText("<tr><td>Paris</td><td>21C</td></tr>").contains("Paris 21C"))
+        XCTAssertTrue(WebSuiteAPI.sanitizeFilename(String(repeating: "a", count: 200) + ".pdf").hasSuffix(".pdf"))
+        XCTAssertEqual(StudioCatalog.audioFile(data: Data(), mimeType: "audio/opus").ext, "ogg")
+        XCTAssertEqual(StudioCatalog.audioFile(data: Data(), mimeType: "").ext, "mp3")
+        XCTAssertEqual(GGMLQuantMath.halfToFloat(0x8000), 0)
+    }
 }

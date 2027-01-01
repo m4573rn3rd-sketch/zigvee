@@ -220,7 +220,7 @@ final class ZigveeRuntime: @unchecked Sendable {
     /// This is a relatedness signal from a small text encoder, not a fact check.
     @discardableResult
     func finishTurn(prompt: String, reply: String) -> Double? {
-        guard !prompt.isEmpty, !reply.isEmpty else { return 0.0 }
+        guard !prompt.isEmpty, !reply.isEmpty else { return nil }
         if hotSwap.moduleManager.currentVersion(name: Self.chatHook) != nil {
             _ = try? hotSwap.moduleManager.invokeModule(
                 name: Self.chatHook, action: "after_reply", payload: LocalTools.jsonString(["prompt": prompt, "reply": reply])
