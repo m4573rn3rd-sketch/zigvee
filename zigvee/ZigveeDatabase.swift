@@ -2612,7 +2612,7 @@ extension ZigveeDatabase {
             }
             return a.value > b.value
         }
-        let limitedTables = sortedTables.prefix(max(1, limit))
+        let limitedTables = sortedTables.prefix(max(0, limit))
         return limitedTables.map { (table: $0.key, count: $0.value) }
     }
 }
