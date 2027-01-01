@@ -943,7 +943,7 @@ enum ZigveeModelBuilder {
     static func getInt(_ args: [String], _ name: String, default fallback: Int) -> Int {
         guard let s = getOpt(args, name) else { return fallback }
         if s.lowercased().hasPrefix("0x"), let hex = Int(s.dropFirst(2), radix: 16) { return hex }
-        return Int(s) ?? fallback
+        return Int(s.filter { $0 != "," && $0 != "_" }) ?? fallback
     }
 
     static func getFloat(_ args: [String], _ name: String, default fallback: Float) -> Float {

@@ -475,7 +475,7 @@ final class DesktopApp: @unchecked Sendable {
                 .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, out.count < 16 else { continue }
-            let tag = String(trimmed.prefix(32))
+            let tag = String(trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(32))
             if seen.insert(tag.lowercased()).inserted { out.append(tag) }
         }
         return out

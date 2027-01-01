@@ -112,7 +112,8 @@ enum DesktopHTTP {
         if let error = response.error { return "Could not reach \(service): \(error.localizedDescription)" }
         let text = String(data: response.data.prefix(4096), encoding: .utf8) ?? ""
         let detail = DesktopApp.upstreamErrorMessage(text)
-        return "\(service) answered HTTP \(response.status)\(detail.isEmpty ? "." : ": \(detail)")"
+        let hint = response.status == 401 ? " Check your API key in Settings." : response.status == 429 ? " You reached a limit. Try again later." : ""
+        return "\(service) answered HTTP \(response.status)\(detail.isEmpty ? "." : ": \(detail) \(hint)")"
     }
 }
 

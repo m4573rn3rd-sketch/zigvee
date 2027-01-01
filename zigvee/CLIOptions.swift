@@ -572,7 +572,7 @@ enum ModelStore {
                 let isPart = name.range(of: #"-\d{5}-of-\d{5}\.gguf$"#, options: .regularExpression) != nil
                 return name.hasSuffix(".gguf") && !name.contains("mmproj") && (!isPart || name.contains("-00001-of-"))
             }
-            .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+            .sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: [.numeric, .caseInsensitive]) == .orderedAscending }
     }
 
     static func resolveModelPath(modelArg: String?, modelsDir: URL) throws -> URL {

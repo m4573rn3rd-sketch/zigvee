@@ -273,7 +273,7 @@ enum LocalTools {
     static func truncate(_ text: String, limit: Int = maxOutputChars) -> String {
         guard text.count > limit else { return text }
         let extra = text.count - limit
-        return String(text.prefix(limit)) + "\n... [truncated \(extra) chars]"
+        return String(text.prefix(limit)) + "\n... [truncated \(extra) chars of \(text.count)]"
     }
 
     static func jsonString(_ object: Any) -> String {
@@ -646,7 +646,7 @@ enum LocalTools {
                 "path": url.path,
                 "content": truncate(content)
             ]
-            return (jsonString(payload), "read \(url.lastPathComponent) (\(content.utf8.count) bytes)")
+            return (jsonString(payload), "read \(url.lastPathComponent) (\(GGUFInspector.formatByteCount(Int64(content.utf8.count))))")
         } catch {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
         }
@@ -666,7 +666,7 @@ enum LocalTools {
             "directory": store.directory.path,
             "files": entries
         ]
-        return (jsonString(payload), "\(entries.count) memory file(s)")
+        return (jsonString(payload), "\(entries.count) memory file\(entries.count == 1 ? "" : "s")")
     }
 
     private static func forgetMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
@@ -680,7 +680,7 @@ enum LocalTools {
                 "file": url.lastPathComponent,
                 "removed_lines": removed
             ]
-            let message = removed == 0 ? "nothing matched \"\(query)\" in \(url.lastPathComponent)" : "removed \(removed) line(s) from \(url.lastPathComponent)"
+            let message = removed == 0 ? "nothing matched \"\(query)\" in \(url.lastPathComponent)" : "removed \(removed) line\(removed == 1 ? "" : "s") from \(url.lastPathComponent)"
             return (jsonString(payload), message)
         } catch {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
@@ -705,7 +705,7 @@ enum LocalTools {
             "count": hits.count,
             "hits": hits.map { $0.toJSON() }
         ]
-        return (jsonString(payload), "found \(hits.count) knowledge hit(s) in zigvee.db")
+        return (jsonString(payload), hits.isEmpty ? "nothing found for \"\(query)\"" : "found \(hits.count) knowledge hit(s) in zigvee.db")
     }
 }
 

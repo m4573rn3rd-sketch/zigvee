@@ -30,7 +30,7 @@ enum StorageLocation {
 
     /// Returns the cleaned path (creating the folder), "" for "use the default", or throws with a readable reason.
     static func validate(_ raw: String) throws -> String {
-        let path = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\" \t\r\n"))
+        let path = raw.trimmingCharacters(in: CharacterSet(charactersIn: "'\" \t\r\n"))
         if path.isEmpty { return "" }
         guard isAbsolute(path) || path.hasPrefix("~") else {
             throw StudioError(message: "Enter a full folder path, for example \(DesktopLauncher.nativePath(FileManager.default.homeDirectoryForCurrentUser)).")

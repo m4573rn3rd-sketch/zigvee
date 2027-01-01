@@ -1718,7 +1718,12 @@ final class ZigveeDatabase: @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         var out: [String: Int] = [:]
         while sqlite3_step(stmt) == SQLITE_ROW {
-            out[colString(stmt, 0)] = Int(sqlite3_column_int64(stmt, 1))
+            let status = colString(stmt, 0).trimmingCharacters(in: .whitespacesAndNewlines)
+            if status.isEmpty {
+                out["empty"] = (out["empty"] ?? 0) + 1
+            } else {
+                out[status] = Int(sqlite3_column_int64(stmt, 1))
+            }
         }
         return out
     }

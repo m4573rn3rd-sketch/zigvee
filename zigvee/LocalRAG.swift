@@ -361,7 +361,7 @@ enum LocalRAG {
         }
         var lines: [String] = []
         for (i, hit) in hits.enumerated() {
-            lines.append("- [\(i + 1)] (\(hit.sourceType)) \(hit.title) — \(hit.path)")
+            lines.append("- [\(i + 1)] (\(hit.sourceType)) \(hit.title)\(hit.path.isEmpty ? "" : " — \(hit.path)")")
         }
         return "Sources:\n" + lines.joined(separator: "\n")
     }
@@ -371,7 +371,7 @@ enum LocalRAG {
             return "_No matching local documents._"
         } else {
             let lines = hits.map { hit in
-                "- **\(hit.title)** (\(hit.sourceType)) — \(hit.snippet.replacingOccurrences(of: "\n", with: " "))"
+                "- **\(hit.title)** (\(hit.sourceType)) — \(hit.snippet.split(whereSeparator: \.isWhitespace).joined(separator: " "))"
             }
             return lines.joined(separator: "\n")
         }
