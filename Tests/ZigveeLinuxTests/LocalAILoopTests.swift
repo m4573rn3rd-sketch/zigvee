@@ -720,6 +720,25 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(resultBeforeChange, expectedBeforeChange)
     }
 
+    func testLocalAI_Built_EnsureLimitIsNonNegative() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let db = try ZigveeDatabase(url: tmp.appendingPathComponent("test.db"))
+
+        // Test with a negative limit
+        let resultNegative = db.topTablesByRowCount(limit: -10)
+        XCTAssertEqual(resultNegative.count, 0, "Result with negative limit should be an empty array")
+
+        // Test with a normal limit
+        let resultNormal = db.topTablesByRowCount(limit: 3)
+        XCTAssertEqual(resultNormal.count, 3, "Result with normal limit should have 3 elements")
+
+        // Test with a zero limit
+        let resultZero = db.topTablesByRowCount(limit: 0)
+        XCTAssertEqual(resultZero.count, 0, "Result with zero limit should be an empty array")
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 
     func testChatMarkdownBlocks() {
