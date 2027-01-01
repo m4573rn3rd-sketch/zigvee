@@ -106,7 +106,7 @@ enum GGMLQuantMath {
         let frac = UInt32(h & 0x03FF)
 
         if exp == 0 {
-            if frac == 0 { return Float(bitPattern: sign) }
+            if frac == 0 { return Float(sign) }
             // Subnormal
             var m = frac
             var e: Int32 = -14
