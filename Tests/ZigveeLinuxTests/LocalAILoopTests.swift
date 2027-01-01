@@ -703,6 +703,23 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(result3, expected3)
     }
 
+    func testLocalAI_Built_ChannelNameDash() throws {
+        let original = "Example Channel Name -"
+        let expected = "example-channel-name"
+        let result = WebSuiteAPI.slugifyChannel(original)
+        XCTAssertEqual(result, expected)
+
+        let normal = "Another Example Channel"
+        let expectedNormal = "another-example-channel"
+        let resultNormal = WebSuiteAPI.slugifyChannel(normal)
+        XCTAssertEqual(resultNormal, expectedNormal)
+
+        let beforeChange = "Before Change -"
+        let expectedBeforeChange = "before-change"
+        let resultBeforeChange = WebSuiteAPI.slugifyChannel(beforeChange)
+        XCTAssertEqual(resultBeforeChange, expectedBeforeChange)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 
     func testChatMarkdownBlocks() {
