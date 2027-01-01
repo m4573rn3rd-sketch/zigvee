@@ -38,6 +38,15 @@ static inline WebKitNavigationPolicyDecision *zv_as_nav_decision(WebKitPolicyDec
     return WEBKIT_NAVIGATION_POLICY_DECISION(d);
 }
 
+/// Desktops can hide the minimize and maximize buttons (Ubuntu's GNOME may show only "close"), so the window brings its own.
+static inline void zv_add_title_bar(GtkWidget *window, const char *title) {
+    GtkWidget *bar = gtk_header_bar_new();
+    gtk_header_bar_set_title(GTK_HEADER_BAR(bar), title);
+    gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(bar), TRUE);
+    gtk_header_bar_set_decoration_layout(GTK_HEADER_BAR(bar), ":minimize,maximize,close");
+    gtk_window_set_titlebar(GTK_WINDOW(window), bar);
+}
+
 static inline gboolean zv_window_is_fullscreen(GtkWidget *w) {
     GdkWindow *gw = gtk_widget_get_window(w);
     return (gw != NULL && (gdk_window_get_state(gw) & GDK_WINDOW_STATE_FULLSCREEN)) ? TRUE : FALSE;

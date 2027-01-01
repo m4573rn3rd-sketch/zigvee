@@ -2,7 +2,7 @@ import CGTKWebKit
 import Foundation
 import Glibc
 
-/// `zigvee -cam -facedection -gui`: shows a camera, finds faces and reads expressions.
+/// `zigvee -cam -facedection -gui` or Tools > Cam: shows a camera, finds faces and reads expressions.
 final class CameraWindow: @unchecked Sendable {
     nonisolated(unsafe) static var current: CameraWindow?
 
@@ -33,6 +33,8 @@ final class CameraWindow: @unchecked Sendable {
     private var closing = false
     private var redrawQueued = false
     private var source = 0
+    private var deviceTimer: guint = 0
+    private var onClose: () -> Void = {}
 
     static func runIfRequested(_ arguments: [String]) -> Int32? {
         if let i = arguments.firstIndex(of: "--camera-check") { return CameraCheck.run(Array(arguments[(i + 1)...])) }
@@ -42,18 +44,26 @@ final class CameraWindow: @unchecked Sendable {
             FileHandle.standardError.write(Data("The camera window needs a desktop. Run this command on the computer itself, not over a remote connection.\n".utf8))
             return 1
         }
-        let camera = CameraWindow()
-        current = camera
         let still = arguments.firstIndex(of: "--camera-picture").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-        camera.open(still: still)
+        show(still: still) { gtk_main_quit() }
         gtk_main()
-        camera.close()
         return 0
     }
+
+    /// One camera window at a time. `onClose` runs after the camera is free again.
+    static func show(still: String? = nil, onClose: @escaping () -> Void) {
+        let camera = CameraWindow()
+        camera.onClose = onClose
+        current = camera
+        camera.open(still: still)
+    }
+
+    func present() { gtk_window_present(zv_as_window(window)) }
 
     private func open(still: String?) {
         window = gtk_window_new(GTK_WINDOW_TOPLEVEL)
         gtk_window_set_title(zv_as_window(window), "Zigvee Camera")
+        zv_add_title_bar(window, "Zigvee Camera")
         gtk_window_set_default_size(zv_as_window(window), 960, 660)
         gtk_window_set_position(zv_as_window(window), GTK_WIN_POS_CENTER)
         let icon = ZigveeAppHost.shared.resolveSelfDirectory().appendingPathComponent("desktop/icon.png").path
@@ -80,7 +90,12 @@ final class CameraWindow: @unchecked Sendable {
         gtk_widget_set_margin_bottom(status, 8)
         gtk_box_pack_start(zv_as_box(column), status, 0, 0, 0)
 
-        _ = zv_connect(window, "destroy", { _, _ in gtk_main_quit() }, nil)
+        _ = zv_connect(window, "destroy", { _, _ in
+            guard let camera = CameraWindow.current else { return }
+            CameraWindow.current = nil
+            camera.close()
+            camera.onClose()
+        }, nil)
         _ = zv_connect(picker, "changed", { _, _ in CameraWindow.current?.pickerChanged() }, nil)
         _ = zv_connect(faceButton, "toggled", { _, _ in CameraWindow.current?.buttonsChanged() }, nil)
         _ = zv_connect(emotionButton, "toggled", { _, _ in CameraWindow.current?.buttonsChanged() }, nil)
@@ -97,13 +112,14 @@ final class CameraWindow: @unchecked Sendable {
         } else {
             refreshDevices()
             // Cameras can be plugged in and out while the window is open.
-            g_timeout_add(2000, { _ in CameraWindow.current?.refreshDevices(); return 1 }, nil)
+            deviceTimer = g_timeout_add(2000, { _ in CameraWindow.current?.refreshDevices(); return 1 }, nil)
         }
         gtk_widget_show_all(window)
         updateStatus()
     }
 
     private func close() {
+        if deviceTimer != 0 { g_source_remove(deviceTimer) }
         lock.lock(); closing = true; lock.broadcast(); lock.unlock()
         capture?.stop()
     }
@@ -316,7 +332,9 @@ final class CameraWindow: @unchecked Sendable {
 
     private final class Work { let run: () -> Void; init(_ run: @escaping () -> Void) { self.run = run } }
 
-    private func onMain(_ run: @escaping () -> Void) {
+    private func onMain(_ work: @escaping () -> Void) {
+        // The window may be gone by the time the work is due.
+        let run = { [self] in if CameraWindow.current === self { work() } }
         g_idle_add({ pointer in
             if let pointer { Unmanaged<Work>.fromOpaque(pointer).takeRetainedValue().run() }
             return 0

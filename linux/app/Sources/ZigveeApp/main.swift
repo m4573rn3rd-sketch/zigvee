@@ -117,7 +117,9 @@ final class ZigveeAppHost {
 
         let window = gtk_window_new(GTK_WINDOW_TOPLEVEL)!
         let gtkWin = zv_as_window(window)
-        gtk_window_set_title(gtkWin, url == nil ? "Zigvee" : "Zigvee AutoLoop")
+        let title = url == nil ? "Zigvee" : "Zigvee AutoLoop"
+        gtk_window_set_title(gtkWin, title)
+        zv_add_title_bar(window, title)
         gtk_window_set_default_size(gtkWin, 1360, 860)
         gtk_window_set_position(gtkWin, GTK_WIN_POS_CENTER)
         if !iconPath.isEmpty && FileManager.default.fileExists(atPath: iconPath) {
@@ -184,6 +186,9 @@ final class ZigveeAppHost {
             gtk_widget_show_all(ZigveeAppHost.shared.createWindow(url: ZigveeAppHost.autoLoopURL))
         }, nil)
         gtk_menu_shell_append(zv_as_menu_shell(toolsMenu), autoLoopItem)
+        let cameraItem = gtk_menu_item_new_with_label("Cam")!
+        _ = zv_connect(cameraItem, "activate", { _, _ in ZigveeAppHost.shared.openCamera() }, nil)
+        gtk_menu_shell_append(zv_as_menu_shell(toolsMenu), cameraItem)
         gtk_menu_item_set_submenu(zv_as_menu_item(toolsItem), toolsMenu)
 
         let helpItem = gtk_menu_item_new_with_mnemonic("_Help")!
@@ -210,10 +215,7 @@ final class ZigveeAppHost {
         gtk_box_pack_start(zv_as_box(vbox), webWidget, 1, 1, 0)
 
         _ = zv_connect(window, "destroy", { _, _ in
-            ZigveeAppHost.shared.windowCount -= 1
-            if ZigveeAppHost.shared.windowCount <= 0 {
-                gtk_main_quit()
-            }
+            ZigveeAppHost.shared.windowClosed()
         }, nil)
 
         _ = zv_connect_policy(webview, { _, decision, decisionType, _ in
@@ -240,6 +242,18 @@ final class ZigveeAppHost {
 
         webkit_web_view_load_uri(webview, url ?? appURL)
         return window
+    }
+
+    private func windowClosed() {
+        windowCount -= 1
+        if windowCount <= 0 { gtk_main_quit() }
+    }
+
+    /// Opens the camera window, or brings it to the front if it is already open.
+    private func openCamera() {
+        guard CameraWindow.current == nil else { CameraWindow.current?.present(); return }
+        windowCount += 1
+        CameraWindow.show { ZigveeAppHost.shared.windowClosed() }
     }
 
     func run() -> Int32 {
