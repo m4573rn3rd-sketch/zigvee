@@ -231,7 +231,7 @@ final class BuiltInWebServer: @unchecked Sendable {
             return "audio/wav"
         case "m4a":
             return "audio/mp4"
-        case "ogg":
+        case "ogg", "oga", "opus":
             return "audio/ogg"
         case "csv":
             return "text/csv; charset=utf-8"
