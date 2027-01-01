@@ -48,7 +48,7 @@ enum ChatMarkdown {
             } else if let item = item(line) {
                 flush()
                 out.append(item)
-            } else if text.hasPrefix("> ") || text == ">" {
+            } else if text.hasPrefix(">") {
                 flush()
                 let words = text.dropFirst().trimmingCharacters(in: .whitespaces)
                 if case .quote(let earlier)? = out.last, i >= 2, lines[i - 2].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
@@ -75,7 +75,7 @@ enum ChatMarkdown {
     private static func isRule(_ text: String) -> Bool {
         let marks = text.filter { $0 != " " }
         guard marks.count >= 3, let mark = marks.first, "-*_".contains(mark) else { return false }
-        return marks.allSatisfy { $0 == mark }
+        return marks.count == marks.filter({ $0 == mark }).count
     }
 
     private static func heading(_ text: String) -> Block? {
@@ -88,7 +88,7 @@ enum ChatMarkdown {
     private static func item(_ line: String) -> Block? {
         let text = line.drop(while: { $0 == " " || $0 == "\t" })
         let indent = line.prefix(line.count - text.count).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } / 2
-        if let mark = text.first, "-*+".contains(mark), text.dropFirst().first == " " {
+        if let mark = text.first, "-*+•".contains(mark), text.dropFirst().first == " " {
             let words = text.dropFirst(2).trimmingCharacters(in: .whitespaces)
             if words.hasPrefix("[ ] ") {
                 return .item(indent: indent, marker: "☐", text: String(words.dropFirst(4)))
@@ -108,7 +108,7 @@ enum ChatMarkdown {
     /// Bold, italics, inline code and links. Only web and mail links stay clickable, since the text comes from a model.
     static func inline(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var result = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
+        let result = try! AttributedString(markdown: text, options: options)
         for run in result.runs {
             if let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
                 result[run.range].link = nil

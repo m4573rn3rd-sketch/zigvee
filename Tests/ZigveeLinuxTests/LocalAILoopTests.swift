@@ -670,6 +670,75 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(store.authenticate(username: unicodeUser, password: unicodePassword), unicodeUser)
     }
 
+    func testLocalAI_Built_MoreDownloadTypes() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let url = tmp.appendingPathComponent("test.iso")
+        try "test".write(to: url, atomically: true, encoding: .utf8)
+
+        let result = (BuiltInWebServer.shouldForceDownload(for: url), BuiltInWebServer.shouldForceDownload(for: URL(fileURLWithPath: "/path/to/test.dmg")), BuiltInWebServer.shouldForceDownload(for: URL(fileURLWithPath: "/path/to/test.unknown")))
+        let expected = (true, true, false)
+
+        XCTAssertEqual(result.0, expected.0)
+        XCTAssertEqual(result.1, expected.1)
+        XCTAssertEqual(result.2, expected.2)
+    }
+
+    func testLocalAI_Built_SemicolonAddresses() throws {
+        let input1 = "a@b.com; c@d.com"
+        let expected1: [String] = ["a@b.com", "c@d.com"]
+        let result1 = try XCTUnwrap(WebSuiteAPI.parseAddressList(input1))
+        XCTAssertEqual(result1, expected1)
+
+        let input2 = "e@f.com, g@h.com"
+        let expected2: [String] = ["e@f.com", "g@h.com"]
+        let result2 = try XCTUnwrap(WebSuiteAPI.parseAddressList(input2))
+        XCTAssertEqual(result2, expected2)
+
+        let input3 = "i@j.com; k@l.com, m@n.com"
+        let expected3: [String] = ["i@j.com", "k@l.com", "m@n.com"]
+        let result3 = try XCTUnwrap(WebSuiteAPI.parseAddressList(input3))
+        XCTAssertEqual(result3, expected3)
+    }
+
+    func testLocalAI_Built_ChannelNameDash() throws {
+        let original = "Example Channel Name -"
+        let expected = "example-channel-name"
+        let result = WebSuiteAPI.slugifyChannel(original)
+        XCTAssertEqual(result, expected)
+
+        let normal = "Another Example Channel"
+        let expectedNormal = "another-example-channel"
+        let resultNormal = WebSuiteAPI.slugifyChannel(normal)
+        XCTAssertEqual(resultNormal, expectedNormal)
+
+        let beforeChange = "Before Change -"
+        let expectedBeforeChange = "before-change"
+        let resultBeforeChange = WebSuiteAPI.slugifyChannel(beforeChange)
+        XCTAssertEqual(resultBeforeChange, expectedBeforeChange)
+    }
+
+    func testLocalAI_Built_EnsureLimitIsNonNegative() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let db = try ZigveeDatabase(url: tmp.appendingPathComponent("test.db"))
+
+        // Test with a negative limit
+        let resultNegative = db.topTablesByRowCount(limit: -10)
+        XCTAssertEqual(resultNegative.count, 0, "Result with negative limit should be an empty array")
+
+        // Test with a normal limit
+        let resultNormal = db.topTablesByRowCount(limit: 3)
+        XCTAssertEqual(resultNormal.count, 3, "Result with normal limit should have 3 elements")
+
+        // Test with a zero limit
+        let resultZero = db.topTablesByRowCount(limit: 0)
+        XCTAssertEqual(resultZero.count, 0, "Result with zero limit should be an empty array")
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 
     func testChatMarkdownBlocks() {

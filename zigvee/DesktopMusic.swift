@@ -122,7 +122,7 @@ extension DesktopApp {
     private func unloadOllamaModels() {
         guard let list = ollamaRequest("api/ps"), let host = list.url?.host, ["127.0.0.1", "localhost", "::1"].contains(host),
               let running = DesktopHTTP.object(DesktopHTTP.send(list, timeout: 4).data)?["models"] as? [[String: Any]] else { return }
-        for name in running.compactMap({ $0["name"] as? String }) {
+        for name in running.compactMap({ $0["name"] as? String }).filter({ !$0.isEmpty }) {
             if let request = ollamaRequest("api/generate", method: "POST", body: ["model": name, "keep_alive": 0]) { _ = DesktopHTTP.send(request, timeout: 15) }
         }
     }
