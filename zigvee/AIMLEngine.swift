@@ -594,6 +594,7 @@ enum AIMLXMLHelper {
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&rsquo;", with: "'")
             .replacingOccurrences(of: "&amp;", with: "&") // last, so "&amp;lt;" becomes "&lt;" and not "<"
     }
 
