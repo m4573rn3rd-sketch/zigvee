@@ -487,7 +487,7 @@ enum WebLookup {
     static func plainText(_ html: String) -> String {
         var text = html
         for pattern in ["(?is)<(script|style|noscript|svg|nav|header|footer|form|head)\\b.*?</\\1>", "(?s)<!--.*?-->"] { text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression) }
-        text = text.replacingOccurrences(of: "(?i)<(br|/p|/div|/li|/h[1-6]|/tr)[^>]*>", with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(of: "(?i)</t[dh]>", with: " ", options: .regularExpression).replacingOccurrences(of: "(?i)<(br|/p|/div|/li|/h[1-6]|/tr)[^>]*>", with: "\n", options: .regularExpression)
             .replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
         return DocumentText.unescape(text).components(separatedBy: "\n")
             .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }.filter { !$0.isEmpty }.joined(separator: "\n")
