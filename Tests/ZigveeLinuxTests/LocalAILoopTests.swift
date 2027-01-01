@@ -670,6 +670,22 @@ final class LocalAILoopTests: XCTestCase {
         XCTAssertEqual(store.authenticate(username: unicodeUser, password: unicodePassword), unicodeUser)
     }
 
+    func testLocalAI_Built_MoreDownloadTypes() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let url = tmp.appendingPathComponent("test.iso")
+        try "test".write(to: url, atomically: true, encoding: .utf8)
+
+        let result = (BuiltInWebServer.shouldForceDownload(for: url), BuiltInWebServer.shouldForceDownload(for: URL(fileURLWithPath: "/path/to/test.dmg")), BuiltInWebServer.shouldForceDownload(for: URL(fileURLWithPath: "/path/to/test.unknown")))
+        let expected = (true, true, false)
+
+        XCTAssertEqual(result.0, expected.0)
+        XCTAssertEqual(result.1, expected.1)
+        XCTAssertEqual(result.2, expected.2)
+    }
+
     // AUTOLOOP_INSERT_TESTS_HERE
 
     func testChatMarkdownBlocks() {
