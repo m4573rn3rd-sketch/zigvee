@@ -215,7 +215,7 @@ enum StudioCatalog {
         if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") { return (data, "m4a") }
         if mime.contains("ogg") { return (data, "ogg") }
         if mime.contains("flac") { return (data, "flac") }
-        return (data, "mp3")
+        return (data, "unknown")
     }
 
     static func wavFile(pcm16: Data, sampleRate: Int, channels: Int) -> Data {
