@@ -267,6 +267,11 @@ final class ZigveeDatabase: @unchecked Sendable {
 
         CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc ON rag_chunks(doc_id);
 
+        CREATE TABLE IF NOT EXISTS rag_vectors (
+            chunk_id INTEGER PRIMARY KEY,
+            vector BLOB NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS autoloop_features (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -1312,7 +1317,7 @@ final class ZigveeDatabase: @unchecked Sendable {
         try execRaw("BEGIN IMMEDIATE;")
         do {
             // Remove previous chunks for this docId
-            for delSQL in ["DELETE FROM rag_chunks WHERE doc_id = ?", "DELETE FROM rag_fts WHERE doc_id = ?"] {
+            for delSQL in ["DELETE FROM rag_vectors WHERE chunk_id IN (SELECT id FROM rag_chunks WHERE doc_id = ?)", "DELETE FROM rag_chunks WHERE doc_id = ?", "DELETE FROM rag_fts WHERE doc_id = ?"] {
                 var delStmt: OpaquePointer?
                 if sqlite3_prepare_v2(handle, delSQL, -1, &delStmt, nil) == SQLITE_OK {
                     defer { sqlite3_finalize(delStmt) }
@@ -1396,6 +1401,7 @@ final class ZigveeDatabase: @unchecked Sendable {
         try execRaw("BEGIN IMMEDIATE;")
         do {
             for sql in [
+                "DELETE FROM rag_vectors WHERE chunk_id IN (SELECT id FROM rag_chunks WHERE doc_id = ?)",
                 "DELETE FROM rag_documents WHERE id = ?",
                 "DELETE FROM rag_chunks WHERE doc_id = ?",
                 "DELETE FROM rag_fts WHERE doc_id = ?"
@@ -1412,6 +1418,66 @@ final class ZigveeDatabase: @unchecked Sendable {
             try? execRaw("ROLLBACK;")
             throw error
         }
+    }
+
+    func ragDocuments(sourceType: String) -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard let handle = db, sqlite3_prepare_v2(handle, "SELECT title, path, chunk_count, updated_at FROM rag_documents WHERE source_type = ? ORDER BY title COLLATE NOCASE", -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, sourceType, -1, ZIGVEE_SQLITE_TRANSIENT)
+        var out: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(["title": colString(stmt, 0), "path": colString(stmt, 1), "passages": Int(sqlite3_column_int64(stmt, 2)), "updatedAt": colString(stmt, 3)])
+        }
+        return out
+    }
+
+    /// Passages that have no meaning vector yet.
+    func chunksWithoutVectors(sourceType: String, limit: Int) -> [(id: Int64, content: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard let handle = db, sqlite3_prepare_v2(handle, "SELECT id, content FROM rag_chunks WHERE source_type = ? AND id NOT IN (SELECT chunk_id FROM rag_vectors) ORDER BY id LIMIT ?", -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, sourceType, -1, ZIGVEE_SQLITE_TRANSIENT)
+        sqlite3_bind_int64(stmt, 2, Int64(limit))
+        var out: [(id: Int64, content: String)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW { out.append((sqlite3_column_int64(stmt, 0), colString(stmt, 1))) }
+        return out
+    }
+
+    @discardableResult
+    func setRAGVector(chunkID: Int64, vector: [Float]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        // The passage may have been removed while its vector was being made.
+        guard let handle = db, sqlite3_prepare_v2(handle, "INSERT OR REPLACE INTO rag_vectors (chunk_id, vector) SELECT id, ?2 FROM rag_chunks WHERE id = ?1", -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, chunkID)
+        return vector.withUnsafeBytes { bytes in
+            sqlite3_bind_blob(stmt, 2, bytes.baseAddress, Int32(bytes.count), ZIGVEE_SQLITE_TRANSIENT)
+            return sqlite3_step(stmt) == SQLITE_DONE
+        }
+    }
+
+    func ragVectors(sourceType: String) -> [(row: [String: Any], vector: [Float])] {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard let handle = db, sqlite3_prepare_v2(handle, "SELECT c.doc_id, c.source_type, c.source_id, c.title, c.path, c.content, v.vector FROM rag_vectors v JOIN rag_chunks c ON c.id = v.chunk_id WHERE c.source_type = ?", -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, sourceType, -1, ZIGVEE_SQLITE_TRANSIENT)
+        var out: [(row: [String: Any], vector: [Float])] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let blob = sqlite3_column_blob(stmt, 6) else { continue }
+            var vector = [Float](repeating: 0, count: Int(sqlite3_column_bytes(stmt, 6)) / MemoryLayout<Float>.stride)
+            vector.withUnsafeMutableBytes { $0.copyMemory(from: UnsafeRawBufferPointer(start: blob, count: $0.count)) }
+            out.append((["docId": colString(stmt, 0), "sourceType": colString(stmt, 1), "sourceId": colString(stmt, 2), "title": colString(stmt, 3), "path": colString(stmt, 4), "content": colString(stmt, 5)], vector))
+        }
+        return out
     }
 
     func ragStats() -> (documents: Int, chunks: Int, fts5Available: Bool) {

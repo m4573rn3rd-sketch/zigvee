@@ -53,6 +53,12 @@ final class DesktopApp: @unchecked Sendable {
         "studioVideoModel": "",
         "toolsEnabled": true,
         "autoApproveMemory": true,
+        "libraryMode": "auto",        // look in My Papers: auto | on | off
+        "webMode": "auto",            // look on the internet: auto | on | off
+        "youDecide": false,
+        "autoModel": false,           // use reasoningModel for analysis
+        "reasoningModel": "",
+        "reasoningProvider": "",
         "enableThinking": true,       // off = ask reasoning models to answer directly
         "topK": 40,                   // local servers only
         "speakReplies": false,
@@ -263,7 +269,7 @@ final class DesktopApp: @unchecked Sendable {
         var current = loadSettings()
         for (key, value) in patch {
             switch key {
-            case "baseURL", "model", "systemPrompt", "apiKey", "agyModel", "claudeCliModel", "studioMusicModel", "studioImageModel", "studioVideoModel":
+            case "baseURL", "model", "reasoningModel", "reasoningProvider", "systemPrompt", "apiKey", "agyModel", "claudeCliModel", "studioMusicModel", "studioImageModel", "studioVideoModel":
                 if let text = value as? String {
                     current[key] = key == "systemPrompt" ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
@@ -283,6 +289,8 @@ final class DesktopApp: @unchecked Sendable {
                 if let text = value as? String, DesktopClaudeCLI.efforts.contains(text) { current[key] = text }
             case "agyEffort":
                 if let text = value as? String, DesktopAgy.efforts.contains(text) { current[key] = text }
+            case "libraryMode", "webMode":
+                if let text = value as? String, LookupMode(rawValue: text) != nil { current[key] = text }
             case "sortOrder":
                 if let text = value as? String, Self.sortOrders.contains(text) { current[key] = text }
             case "theme":
@@ -303,7 +311,7 @@ final class DesktopApp: @unchecked Sendable {
                 if let text = value as? String { current[key] = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400)) }
             case _ where StorageLocation.keys.contains(key):
                 if let text = value as? String { current[key] = try StorageLocation.validate(text) }
-            case "includeMemory", "showThinking", "toolsEnabled", "autoApproveMemory", "enableThinking", "speakReplies", "voiceAutoSend":
+            case "includeMemory", "youDecide", "autoModel", "showThinking", "toolsEnabled", "autoApproveMemory", "enableThinking", "speakReplies", "voiceAutoSend":
                 if let flag = value as? Bool { current[key] = flag }
             default:
                 continue
@@ -368,6 +376,7 @@ final class DesktopApp: @unchecked Sendable {
                     "updatedAt": Self.double(convo["updatedAt"] ?? 0) ?? 0,
                     "provider": (convo["provider"] as? String) ?? "local",
                     "pinned": (convo["pinned"] as? Bool) ?? false,
+                    "archived": (convo["archived"] as? Bool) ?? false,
                     "tags": (convo["tags"] as? [String]) ?? [],
                     "folderId": (convo["folderId"] as? String) ?? "",
                     "messageCount": messages.count
@@ -385,6 +394,7 @@ final class DesktopApp: @unchecked Sendable {
                     "updatedAt": Self.double(convo["updatedAt"] ?? 0) ?? 0,
                     "provider": (convo["provider"] as? String) ?? "local",
                     "pinned": (convo["pinned"] as? Bool) ?? false,
+                    "archived": (convo["archived"] as? Bool) ?? false,
                     "tags": (convo["tags"] as? [String]) ?? [],
                     "folderId": (convo["folderId"] as? String) ?? "",
                     "messageCount": messages.count
@@ -614,6 +624,7 @@ final class DesktopApp: @unchecked Sendable {
                 "app": AppMetadata.appName,
                 "version": AppMetadata.version,
                 "platform": Self.platformName,
+                "greeting": ChatAssist.greeting(),
                 "settings": publicSettings(),
                 "memoryDirectory": DesktopLauncher.nativePath(memoryStore.directory),
                 "dataDirectory": DesktopLauncher.nativePath(dataDirectory),
@@ -778,6 +789,7 @@ final class DesktopApp: @unchecked Sendable {
             streamChat(body: body, fd: fd, server: server)
 
         default:
+            if handleAssist(method: method, segments: segments, query: query, body: body, rawBody: request.body, reply: reply) { return true }
             if handleTools(method: method, segments: segments, query: query, body: body, headers: request.headers, reply: reply) { return true }
             if handleModelManager(method: method, segments: segments, query: query, body: body, reply: reply) { return true }
             if handleRuntime(method: method, segments: segments, body: body, headers: request.headers, reply: reply) { return true }
@@ -859,10 +871,12 @@ final class DesktopApp: @unchecked Sendable {
 
     private func streamChat(body rawBody: [String: Any], fd: Int32, server: BuiltInWebServer) {
         let settings = activeSettings()
-        let body = bodyWithRuntimeContext(rawBody, settings: settings)
+        let withContext = bodyWithRuntimeContext(rawBody, settings: settings)
         let prompt = lastPrompt
+        let assisted = assist(withContext, original: rawBody, settings: settings)
+        let body = assisted.body
         func fail(_ status: Int, _ reason: String, _ message: String) {
-            server.sendJSON(fd: fd, status: status, reason: reason, object: ["error": message], extraHeaders: ["Cache-Control": "no-store"])
+            server.sendJSON(fd: fd, status: status, reason: reason, object: ["error": message, "model": assisted.info["model"] ?? ""], extraHeaders: ["Cache-Control": "no-store"])
         }
         var request: URLRequest
         let translator: SSETranslator?
@@ -885,7 +899,7 @@ final class DesktopApp: @unchecked Sendable {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 600 // a cold model load can take minutes on CPU
 
-        let relay = UpstreamRelay(fd: fd, server: server, translator: translator)
+        let relay = UpstreamRelay(fd: fd, server: server, translator: translator, opening: assisted.event)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 600
         configuration.timeoutIntervalForResource = 3600
@@ -954,8 +968,10 @@ private final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked 
     private(set) var transcript = Data()
 
     private let translator: SSETranslator?
+    private let opening: Data? // sent before the first words of the reply
 
-    init(fd: Int32, server: BuiltInWebServer, translator: SSETranslator? = nil) {
+    init(fd: Int32, server: BuiltInWebServer, translator: SSETranslator? = nil, opening: Data? = nil) {
+        self.opening = opening
         self.fd = fd
         self.server = server
         self.translator = translator
@@ -971,7 +987,7 @@ private final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked 
         if status == 200 {
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n"
             headersSent = true
-            if !server.sendAll(fd: fd, data: Data(head.utf8)) {
+            if !server.sendAll(fd: fd, data: Data(head.utf8) + (opening ?? Data())) {
                 dataTask.cancel()
             }
         }

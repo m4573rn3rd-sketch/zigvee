@@ -394,6 +394,11 @@ struct LocalAIGUIApp: App {
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(activeVM.messages.isEmpty)
 
+                Button("Save Chat as PDF…") {
+                    activeVM.saveCurrentChatAsPDF()
+                }
+                .disabled(activeVM.messages.isEmpty || activeVM.isGenerating)
+
                 Divider()
 
                 Button("Open GGUF Model…") {
@@ -481,6 +486,14 @@ struct LocalAIGUIApp: App {
                         openWindow(id: "music-studio")
                     }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
+                }
+
+                Button("My Papers…") {
+                    openWindow(id: "papers")
+                }
+
+                Button("Flyer…") {
+                    openWindow(id: "flyer")
                 }
 
                 Button("AutoLoop…") {
@@ -595,6 +608,18 @@ struct LocalAIGUIApp: App {
         }
         .defaultSize(width: 900, height: 760)
 
+        Window("My Papers", id: "papers") {
+            PapersWindowView(database: try? ZigveeDatabase.shared(at: registry.primaryViewModel.memoryStore.databaseURL))
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 620, height: 460)
+
+        Window("Flyer", id: "flyer") {
+            FlyerWindowView()
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 500, height: 440)
+
         Window("Picture Studio", id: "media-manager") {
             MediaManagerWindowView(media: registry.sharedMediaManager)
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
@@ -671,7 +696,8 @@ private enum ScreenshotExporter {
                     subMessages: [
                         PersistedChatMessage(role: .user, content: "Which tests cover the MCP image server?"),
                         PersistedChatMessage(role: .assistant, content: "MemoryStoreTests verifies MCP initialize, tools/list, generate_image, and /v1/images/generations.")
-                    ]
+                    ],
+                    sources: [.init(number: 1, kind: "paper", title: "release-notes.docx", link: ""), .init(number: 2, kind: "web", title: "Swift.org", link: "https://www.swift.org")]
                 )
             ],
             folderID: workFolder.id,
@@ -774,6 +800,12 @@ private enum ScreenshotExporter {
             appearance: .aqua,
             to: outputDir.appendingPathComponent("zigvee-chat-light.png")
         )
+
+        if let demoDatabase = try? ZigveeDatabase(url: tempRoot.appendingPathComponent("papers.db")) {
+            for name in ["Garden plan.txt", "Bee study.txt"] { try? PaperLibrary.add(name: name, data: Data("Sample text about \(name).".utf8), database: demoDatabase) }
+            await renderView(PapersWindowView(database: demoDatabase), size: NSSize(width: 620, height: 460), appearance: .darkAqua, to: outputDir.appendingPathComponent("zigvee-papers.png"))
+        }
+        await renderView(FlyerWindowView(), size: NSSize(width: 500, height: 440), appearance: .darkAqua, to: outputDir.appendingPathComponent("zigvee-flyer.png"))
 
         // 3. Media Mode Active + Inline Generated Artwork Preview + Media Manager Studio
         let demoMediaDir = tempRoot.appendingPathComponent("demo_media")

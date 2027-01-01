@@ -31,6 +31,8 @@
         <button class="studio-btn" id="modelsBtn" title="Download and manage models (Ctrl+Shift+G)">Get models</button>
         <button class="studio-btn" id="trainerBtn" title="Train a small GGUF model (Ctrl+Shift+T)">Train</button>
         <button class="studio-btn" id="optimizerBtn" title="AI Model Optimizer & SQLite FTS5 RAG Search (Ctrl+Shift+O)">Optimize &amp; RAG</button>
+        <button class="studio-btn" id="papersBtn" title="Documents the AI can answer from">My papers</button>
+        <button class="studio-btn" id="flyerBtn" title="Make a flyer and save it as a PDF">Flyer</button>
         <button class="studio-btn" id="historyBtn" title="History, import and export (Ctrl+Shift+H)">History</button>
       </div>
       <div class="search">
@@ -90,9 +92,10 @@
       <section class="messages" id="messages" aria-live="polite"></section>
 
       <div class="attachments" id="attachments" hidden></div>
+      <div class="assist-row" id="assistRow"></div>
       <footer class="composer">
         <input type="file" id="attachInput" multiple hidden>
-        <button class="icon-btn attach-btn" id="attachBtn" title="Attach pictures, PDF, text or code" aria-label="Attach files">
+        <button class="icon-btn attach-btn" id="attachBtn" title="Attach pictures, PDF, Word, text or code" aria-label="Attach files">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 11.5-8 8a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8L10 17a1.8 1.8 0 0 1-2.5-2.5l7.5-7.5"/></svg>
         </button>
         <button class="icon-btn attach-btn" id="pictureModeBtn" title="Picture mode: draw instead of chat (Ctrl+Shift+I)" aria-label="Picture mode" aria-pressed="false">
@@ -126,6 +129,7 @@
             <button class="btn" id="refreshModels">Refresh models</button>
             <button class="btn" id="openSettings2">Server…</button>
           </div>
+          <div class="stack" id="autoModelBox"></div>
         </div>
 
         <div id="agyControls" hidden>

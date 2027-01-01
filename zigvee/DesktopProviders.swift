@@ -976,7 +976,8 @@ extension DesktopApp {
         var system = ConversationStore.buildSystemMessage(
             base: (settings["systemPrompt"] as? String) ?? "",
             toolsEnabled: toolsEnabled,
-            memoryStore: includeMemory ? memoryStore : nil
+            memoryStore: includeMemory ? memoryStore : nil,
+            youDecide: (settings["youDecide"] as? Bool) ?? false
         )
         var systemText = (system["content"] as? String) ?? ""
         if toolsEnabled {

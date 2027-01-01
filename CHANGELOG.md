@@ -18,6 +18,15 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
   - Music and media: song progress stops at the end, song requests have no double full stop, saved file names keep words like "Dont" whole, and the web server lets browsers play video and audio.
   - Search ignores filler words, cut-off folder lists say so, model server errors are readable, logs start at a whole line, and the offline chat bot decodes symbols correctly.
 - **[All]** When AutoLoop has nothing to do, it debugs itself: it finds the failure it repeats most and suggests a fix to its own code, which waits for approval. It cannot suggest changes to the checks that keep bad code out. Idea rounds also skip files with nothing left to study.
+- **[All]** Chat with your own papers: add PDF, Word and text files to My Papers, and answers use them and name them. Auto, On or Off. Auto only uses papers that fit the question.
+- **[All]** Internet lookups for questions that need current information, with links to the pages used. Auto (the default), On or Off. Only the typed question is sent, to DuckDuckGo, or Wikipedia if that fails; the pages found are then read.
+- **[macOS/Linux]** Search papers by meaning, with a small model (25 MB) that is downloaded when you ask for it. Without it, and on Windows, papers are searched by words.
+- **[All]** Word (.docx) files can be attached. PDFs and Word files are now read in Swift, and the window's JavaScript PDF reader is gone.
+- **[All]** Chats can be archived, and saved as a PDF. A flyer maker saves to PDF too. These PDFs hold Western letters only; other characters become "?", and the app says so.
+- **[All]** Attach a file again from an earlier chat.
+- **[All]** Automatic model choice: analysis, long questions and attached documents can go to a reasoning model you pick.
+- **[All]** The AI knows today's date, is told not to invent past chats or sources, and to say when it is unsure. "You decide" mode makes it offer drafts and options and leave big decisions to you.
+- **[macOS/Linux/Windows]** A greeting by time of day on an empty chat.
 - **[All]** Fifteen small improvements: clearer search, memory and cloud error messages, models in number order, AAC, Opus and MOV in the studio library, folder paths in single quotes, numbers like 1,000 in model commands, and versions that start with a capital V.
 - **[Linux]** The desktop app names its windows so the taskbar can show the Zigvee icon.
 - **[Linux]** The desktop app has Tools > AutoLoop, which shows the loop running on this computer; `ZigveeApp --autoloop` opens straight to it.

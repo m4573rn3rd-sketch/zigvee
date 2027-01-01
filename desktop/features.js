@@ -523,7 +523,13 @@ async function importChats(files) {
   await loadConversations();
   return `Imported ${count} chat${count === 1 ? "" : "s"}.${problems.length ? " Skipped " + problems.join("; ") : ""}`;
 }
+function savePDF(data, name) {
+  const bytes = Uint8Array.from(atob(data.pdf), (c) => c.charCodeAt(0));
+  download(new Blob([bytes], { type: "application/pdf" }), safeName(name) + ".pdf");
+  if (data.missing) showBanner(`The PDF was saved, but ${fmtInt(data.missing)} character${data.missing === 1 ? "" : "s"} (such as emoji or non-Latin letters) had to be replaced with "?".`);
+}
 async function exportChat(id, format) {
+  if (format === "pdf") { savePDF(await api("chat-pdf/" + id), ((state.conversations.find((c) => c.id === id)) || {}).title); return; }
   const convo = state.current && state.current.id === id ? state.current : (await api("conversations/" + id)).conversation;
   if (format === "md") download(new Blob([chatToMarkdown(convo)], { type: "text/markdown" }), safeName(convo.title) + ".md");
   else download(new Blob([JSON.stringify(chatToMac(convo), null, 2)], { type: "application/json" }), safeName(convo.title) + ".json");
@@ -552,7 +558,7 @@ async function openHistory(tab = "chats") {
   d.body.replaceChildren(h("div", { class: "row" }, h("span", { class: "dim small", textContent: "Import .json or .md chats, including exports from the Mac app." }), status),
     ...sortedConversations(state.conversations).map((c) => h("div", { class: "list-row" },
       h("div", { class: "grow" }, h("strong", { textContent: c.title || "New chat" }), h("div", { class: "dim small", textContent: `${c.model || ""} · ${c.messageCount} messages · ${timeLabel(c.updatedAt)}` })),
-      button("Open", () => { d.el.close(); openConversation(c.id); }), button("Markdown", () => exportChat(c.id, "md")), button("JSON", () => exportChat(c.id, "json")),
+      button("Open", () => { d.el.close(); openConversation(c.id); }), button("Markdown", () => exportChat(c.id, "md")), button("PDF", () => exportChat(c.id, "pdf").catch((error) => { status.textContent = error.message; })), button("JSON", () => exportChat(c.id, "json")),
       armedButton("Delete", async () => { await api("conversations/" + c.id, { method: "DELETE" }); if (state.current && state.current.id === c.id) newChat(); await loadConversations(); openHistory("chats"); }))));
 }
 
@@ -1219,6 +1225,8 @@ function wireFeatures() {
   if ($("ragQueryInput")) $("ragQueryInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); searchDesktopRAG(); } });
   $("historyBtn").addEventListener("click", () => openHistory());
   $("helpBtn").addEventListener("click", openHelp);
+  $("papersBtn").addEventListener("click", () => openPapers());
+  $("flyerBtn").addEventListener("click", openFlyer);
   $("micBtn").addEventListener("click", () => voice.listen());
   $("pictureModeBtn").addEventListener("click", () => setPictureMode(!state.pictureMode));
   $("stopSpeaking").addEventListener("click", () => voice.stop());
@@ -1228,4 +1236,92 @@ function wireFeatures() {
     if (event.key === "F1") { event.preventDefault(); openHelp(); }
     if (event.key === "Escape" && !state.streaming) voice.stop();
   });
+}
+
+// ---------- papers, internet lookups, earlier files, flyers (all worked out in Swift) ----------
+const LOOKUP_NEXT = { auto: "on", on: "off", off: "auto" };
+const LOOKUP_LABEL = { auto: "Auto", on: "On", off: "Off" };
+function renderAssist() {
+  const s = state.settings;
+  const agent = ["agy", "cli"].includes((provider() || {}).kind);
+  const mode = (key, name, hint) => h("button", { class: "tag" + (s[key] === "off" ? "" : " on"), disabled: agent, title: agent ? "This agent does its own lookups." : hint, textContent: `${name}: ${LOOKUP_LABEL[s[key]] || "Auto"}`,
+    onclick: () => { saveSettings({ [key]: LOOKUP_NEXT[s[key]] || "on" }, true); renderAssist(); if (state.current && !state.current.messages.length) renderMessages(); } });
+  $("assistRow").replaceChildren(
+    mode("libraryMode", "My papers", "Auto: use your papers when they fit the question. On: always look. Off: never."),
+    mode("webMode", "Internet", "Auto: search when a question needs current information. On: always search. Off: never. Only your question is sent."),
+    h("button", { class: "tag" + (s.youDecide ? " on" : ""), title: "The AI offers drafts and options and leaves big decisions to you.", textContent: "You decide: " + (s.youDecide ? "On" : "Off"), onclick: () => { saveSettings({ youDecide: !s.youDecide }, true); renderAssist(); } }),
+    h("button", { class: "tag tag-add", textContent: "Earlier file…", title: "Attach a file from an earlier chat", onclick: openPastFiles }));
+  const same = s.reasoningProvider === state.providerId;
+  const models = [...new Set([...(same && s.reasoningModel ? [s.reasoningModel] : []), ...state.models])];
+  $("autoModelBox").replaceChildren(
+    checkbox("Use a reasoning model for analysis", !!s.autoModel, (on) => { saveSettings({ autoModel: on }, true); renderAssist(); }),
+    s.autoModel ? h("select", { "aria-label": "Reasoning model", onchange: (event) => saveSettings({ reasoningModel: event.target.value, reasoningProvider: state.providerId }, true) },
+      new Option("Pick the reasoning model…", ""), ...models.map((m) => new Option(state.modelLabels[m] || m, m, false, same && m === s.reasoningModel))) : null,
+    s.autoModel ? h("div", { class: "dim small", textContent: "Everyday questions use the model at the top. Analysis, long questions and attached documents use this one." }) : null);
+}
+function sourcesElement(message) {
+  return h("div", { class: "sources small" }, message.note ? h("div", { class: "dim", textContent: message.note }) : null,
+    (message.sources || []).map((source) => h("div", {}, `[${source.number}] `, /^https?:/.test(source.link || "") ? h("a", { href: source.link, target: "_blank", rel: "noopener noreferrer", textContent: source.title }) : source.title,
+      h("span", { class: "dim", textContent: source.kind === "paper" ? " · My papers" : " · Internet" }))));
+}
+async function openPapers() {
+  const d = dialog("papersModal", "My Papers", "modal-wide");
+  const status = h("span", { class: "dim small" });
+  const work = async (text, action) => { status.textContent = text; try { await action(); } catch (error) { status.textContent = error.message; } };
+  const show = (data) => {
+    const m = data.meaning;
+    d.body.replaceChildren(
+      h("div", { class: "dim small", textContent: "Add PDF, Word and text files to ask questions about. Their text is kept on this PC. If you chat with a cloud model, the passages that fit your question are sent to it." }), status,
+      !m.supported ? null : h("div", { class: "card" }, h("strong", { textContent: "Search by meaning" }),
+        m.ready ? h("div", { class: "dim small", textContent: m.waiting ? `Reading: ${fmtInt(m.waiting)} passages to go.` : "On. Finds passages that say the same thing in other words." })
+          : h("div", { class: "row" }, h("span", { class: "dim small", textContent: "Needs a small model (25 MB, downloaded once from Hugging Face). Without it, papers are searched by words." }),
+            button("Download", () => work("Downloading…", async () => { show(await api("papers/meaning", { method: "POST" })); })))),
+      ...(data.papers.length ? data.papers.map((p) => h("div", { class: "list-row" }, h("div", { class: "grow" }, h("strong", { textContent: p.title }), h("div", { class: "dim small", textContent: `${fmtInt(p.passages)} passage${p.passages === 1 ? "" : "s"}` })),
+        armedButton("Remove", () => work("Removing…", async () => { show(await api("papers/" + encodeURIComponent(p.title), { method: "DELETE" })); status.textContent = ""; })))) : [h("div", { class: "list-empty", textContent: "No papers yet." })]));
+  };
+  const picker = h("input", { type: "file", multiple: true, accept: ".pdf,.docx,.txt,.md,.markdown,.csv,.html,.tex,.rtf,.json", hidden: true, onchange: async (event) => {
+    const problems = [];
+    for (const file of [...event.target.files]) {
+      status.textContent = `Reading ${file.name}…`;
+      try { show(await api("papers?name=" + encodeURIComponent(file.name), { method: "POST", body: file })); } catch (error) { problems.push(error.message); }
+    }
+    event.target.value = "";
+    status.textContent = problems.join(" ");
+  } });
+  d.extra.replaceChildren(picker, button("Add papers…", () => picker.click(), "btn btn-strong"));
+  if (!d.el.open) d.el.showModal();
+  await work("", async () => show(await api("papers")));
+}
+async function openPastFiles() {
+  const d = dialog("pastFilesModal", "Files from Earlier Chats");
+  d.body.replaceChildren(h("div", { class: "list-empty", textContent: "Looking…" }));
+  d.el.showModal();
+  try {
+    const { files } = await api("past-files");
+    d.body.replaceChildren(...(files.length ? files.map((f) => h("div", { class: "list-row" }, h("div", { class: "grow" }, h("strong", { textContent: f.name }), h("div", { class: "dim small", textContent: `${f.chat} · ${fmtInt(f.characters)} characters` })),
+      button("Attach", async () => {
+        if (state.pendingImages.length + state.pendingFiles.length >= 8) { showBanner("Up to 8 attachments per message."); d.el.close(); return; }
+        try { state.pendingFiles.push(await api(`past-files/${f.conversationId}/${f.message}/${f.file}`)); renderAttachments(); } catch (error) { showBanner(error.message); }
+        d.el.close();
+      })))
+      : [h("div", { class: "list-empty", textContent: "No files have been attached to a saved chat yet." })]));
+  } catch (error) { d.body.replaceChildren(h("div", { class: "list-empty", textContent: error.message })); }
+}
+function openFlyer() {
+  const isNew = !dialogs.flyerModal;
+  const d = dialog("flyerModal", "Flyer");
+  if (isNew) {
+    const title = h("input", { type: "text", placeholder: "Yard Sale" }), body = h("textarea", { rows: 6, placeholder: "What, when and where" }), footer = h("input", { type: "text", placeholder: "Phone, email or website" });
+    const color = h("input", { type: "color", value: "#2F80ED" }), picture = h("input", { type: "file", accept: "image/*" }), status = h("span", { class: "dim small" });
+    d.body.append(field("Title", title), field("Text", body), field("Contact line", footer), field("Color", color), field("Picture (optional)", picture), status);
+    d.extra.append(button("Save as PDF", async () => {
+      status.textContent = "Making the PDF…";
+      try {
+        const image = picture.files[0] ? (await readPicture(picture.files[0], true)).base64 : "";
+        savePDF(await api("flyer", { method: "POST", body: { title: title.value, body: body.value, footer: footer.value, color: color.value, picture: image } }), title.value);
+        status.textContent = "Saved to your Downloads folder.";
+      } catch (error) { status.textContent = error.message; }
+    }, "btn btn-strong"));
+  }
+  d.el.showModal();
 }

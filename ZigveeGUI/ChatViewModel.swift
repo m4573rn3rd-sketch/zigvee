@@ -62,6 +62,7 @@ struct ChatMessageItem: Identifiable {
     var attachmentLabels: [String] = []
     var generatedImagePaths: [String] = []
     var subMessages: [ChatMessageItem] = []
+    var sources: [ChatAssist.Source] = []
     // Runtime-only progress state for live "Creating image…" ETA display
     var imageGenStartedAt: Date? = nil
     var imageGenEstimatedSeconds: Double? = nil
@@ -164,6 +165,23 @@ final class ChatViewModel: ObservableObject {
     @Published var isGenerating: Bool = false
     @Published var enableThinking: Bool = false
     @Published var enableTools: Bool = true
+    @Published var libraryMode = LookupMode(rawValue: UserDefaults.standard.string(forKey: "zigvee_library_mode") ?? "") ?? .auto {
+        didSet { UserDefaults.standard.set(libraryMode.rawValue, forKey: "zigvee_library_mode") }
+    }
+    @Published var webMode = LookupMode(rawValue: UserDefaults.standard.string(forKey: "zigvee_web_mode") ?? "") ?? .auto {
+        didSet { UserDefaults.standard.set(webMode.rawValue, forKey: "zigvee_web_mode") }
+    }
+    @Published var youDecide = UserDefaults.standard.bool(forKey: "zigvee_you_decide") {
+        didSet { UserDefaults.standard.set(youDecide, forKey: "zigvee_you_decide") }
+    }
+    @Published var autoModel = UserDefaults.standard.bool(forKey: "zigvee_auto_model") {
+        didSet { UserDefaults.standard.set(autoModel, forKey: "zigvee_auto_model") }
+    }
+    @Published var reasoningModelKey = UserDefaults.standard.string(forKey: "zigvee_reasoning_model") ?? "" {
+        didSet { UserDefaults.standard.set(reasoningModelKey, forKey: "zigvee_reasoning_model") }
+    }
+    /// The model to go back to after the reasoning model answered.
+    private var everydaySelection: ModelSelection?
     @Published var isMediaMode: Bool = false
     @Published var autoApproveMemory: Bool = UserDefaults.standard.object(forKey: "zigvee_auto_approve_memory") as? Bool ?? true {
         didSet {
@@ -396,7 +414,7 @@ final class ChatViewModel: ObservableObject {
         // secondary windows (File → New Window / ⌘N) start fresh and completely independent!
         let restoredSelection: ModelSelection? = isSecondaryWindow ? nil : restoreLastWorkspaceState()
         if apiMessages.isEmpty {
-            apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
+            apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore, youDecide: youDecide)]
         }
 
         if autoLoadModel {
@@ -513,6 +531,9 @@ final class ChatViewModel: ObservableObject {
         case .unfiled:
             folderKind = "unfiled"
             folderID = nil
+        case .archived:
+            folderKind = "archived"
+            folderID = nil
         case .folder(let fid):
             folderKind = "folder"
             folderID = fid
@@ -553,6 +574,8 @@ final class ChatViewModel: ObservableObject {
             switch fk {
             case "unfiled":
                 selectedFolderFilter = .unfiled
+            case "archived":
+                selectedFolderFilter = .archived
             case "folder":
                 if let fid = saved.lastFolderID, folders.contains(where: { $0.id == fid }) {
                     selectedFolderFilter = .folder(fid)
@@ -813,7 +836,8 @@ final class ChatViewModel: ObservableObject {
         pendingAttachments.removeAll { $0.id == id }
     }
 
-    func selectModel(_ selection: ModelSelection) {
+    func selectModel(_ selection: ModelSelection, isAutomatic: Bool = false) {
+        if !isAutomatic { everydaySelection = nil }
         modelSwitchGeneration &+= 1
         let switchID = modelSwitchGeneration
 
@@ -1072,11 +1096,13 @@ final class ChatViewModel: ObservableObject {
     func sessionCount(for filter: SidebarFolderFilter) -> Int {
         switch filter {
         case .all:
-            return savedSessions.count
+            return savedSessions.filter { !$0.isArchived }.count
         case .unfiled:
-            return savedSessions.filter { $0.folderID == nil }.count
+            return savedSessions.filter { $0.folderID == nil && !$0.isArchived }.count
+        case .archived:
+            return savedSessions.filter(\.isArchived).count
         case .folder(let id):
-            return savedSessions.filter { $0.folderID == id }.count
+            return savedSessions.filter { $0.folderID == id && !$0.isArchived }.count
         }
     }
 
@@ -1159,7 +1185,8 @@ final class ChatViewModel: ObservableObject {
                 modelLabel: m.modelLabel,
                 contextContent: m.contextContent,
                 generatedImagePaths: m.generatedImagePaths,
-                subMessages: toPersisted(m.subMessages)
+                subMessages: toPersisted(m.subMessages),
+                sources: m.sources
             )
         }
     }
@@ -1183,7 +1210,8 @@ final class ChatViewModel: ObservableObject {
                 modelLabel: pm.modelLabel,
                 contextContent: pm.contextContent,
                 generatedImagePaths: pm.generatedImagePaths,
-                subMessages: fromPersisted(pm.subMessages)
+                subMessages: fromPersisted(pm.subMessages),
+                sources: pm.sources
             )
         }
     }
@@ -1231,6 +1259,11 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
+    func toggleArchiveSession(id: UUID) {
+        savedSessions = historyStore.toggleArchiveSession(id: id).sessions
+        if selectedFolderFilter == .archived, sessionCount(for: .archived) == 0 { selectedFolderFilter = .all }
+    }
+
     func deleteSavedSession(id: UUID) {
         let archive = historyStore.deleteSession(id: id)
         savedSessions = archive.sessions
@@ -1245,7 +1278,7 @@ final class ChatViewModel: ObservableObject {
             }
             messages.removeAll()
             approvedTools.removeAll()
-            apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
+            apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore, youDecide: youDecide)]
         }
     }
 
@@ -1266,7 +1299,8 @@ final class ChatViewModel: ObservableObject {
         let sys = ConversationStore.buildSystemMessage(
             base: baseSystemPrompt,
             toolsEnabled: enableTools,
-            memoryStore: memoryStore
+            memoryStore: memoryStore,
+            youDecide: youDecide
         )
         let persisted = messages.map { m -> PersistedChatMessage in
             let role: PersistedChatMessage.Role
@@ -1386,7 +1420,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     private func refreshSystemMessage() {
-        let sys = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)
+        let sys = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore, youDecide: youDecide)
         if apiMessages.isEmpty {
             apiMessages = [sys]
         } else {
@@ -1513,7 +1547,7 @@ final class ChatViewModel: ObservableObject {
         approvedTools.removeAll()
         refreshMemoryFiles()
         saveWorkspaceState()
-        apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
+        apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore, youDecide: youDecide)]
         if let eng = engine {
             Task { await eng.resetCache() }
         }
@@ -1569,7 +1603,20 @@ final class ChatViewModel: ObservableObject {
         provider != nil || (mcpServer.map { ZigveeRuntime.isRemoteEndpoint(URL(string: $0.url)) } ?? false)
     }
 
-    func sendMessage() {
+    /// The model this message should switch to, or nil to stay.
+    private func automaticModel(for prompt: String, attachments: [ChatAttachment]) -> ModelSelection? {
+        guard autoModel, let reasoning = reasoningSelection, !attachments.contains(where: \.isImage) else {
+            return everydaySelection
+        }
+        if ChatAssist.wantsReasoning(prompt) || !attachments.isEmpty {
+            guard activeSelection != reasoning else { return nil }
+            everydaySelection = activeSelection
+            return reasoning
+        }
+        return everydaySelection
+    }
+
+    func sendMessage(hasChosenModel: Bool = false) {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = pendingAttachments
         guard (!trimmed.isEmpty || !attachments.isEmpty), !isGenerating, !isLoadingModel else { return }
@@ -1704,6 +1751,16 @@ final class ChatViewModel: ObservableObject {
             return
         }
 
+        if !hasChosenModel, activeSelection != .agyCLI, let wanted = automaticModel(for: trimmed, attachments: attachments) {
+            if wanted == everydaySelection { everydaySelection = nil }
+            selectModel(wanted, isAutomatic: true)
+            Task {
+                await modelSwitchTask?.value
+                if activeSelection == wanted { sendMessage(hasChosenModel: true) }
+            }
+            return
+        }
+
         let chosenProvider: ExternalAPIProvider?
         let chosenMCP: MCPServerConfig?
         let useAgy: Bool
@@ -1803,7 +1860,22 @@ final class ChatViewModel: ObservableObject {
         activeTask = Task {
             let remote = isRemoteTurn(provider: chosenProvider, mcpServer: chosenMCP)
             apiMessages = await Self.addRuntimeContext(to: apiMessages, prompt: trimmed, isRemote: remote, runtime: runtime)
-            await runConversationTurn(localEngine: localEngine, externalProvider: chosenProvider, mcpServer: chosenMCP)
+            let papers = libraryMode, web = webMode, database = try? ZigveeDatabase.shared(at: memoryStore.databaseURL)
+            let found = await Task.detached(priority: .userInitiated) {
+                ChatAssist.lookUp(prompt: trimmed, papers: papers, web: web, database: database, maxCharacters: remote ? 12_000 : 2400)
+            }.value
+            // The looked-up text is for this answer only; it does not stay in the chat.
+            let question = apiMessages.lastIndex { ($0["role"] as? String) == "user" }
+            let original = question.flatMap { apiMessages[$0]["content"] as? String }
+            let firstReply = messages.count
+            if let question, let original, !found.context.isEmpty { apiMessages[question]["content"] = original + found.context }
+            if !Task.isCancelled { await runConversationTurn(localEngine: localEngine, externalProvider: chosenProvider, mcpServer: chosenMCP) }
+            if let question, let original, apiMessages.indices.contains(question), (apiMessages[question]["content"] as? String) == original + found.context {
+                apiMessages[question]["content"] = original
+            }
+            if messages.count > firstReply, let reply = messages[firstReply...].lastIndex(where: { $0.role == .assistant }) {
+                messages[reply].sources = found.sources + (found.note.isEmpty ? [] : [ChatAssist.Source(number: 0, kind: "note", title: found.note, link: "")])
+            }
             await MainActor.run {
                 self.isGenerating = false
                 self.activeTask = nil
@@ -2409,7 +2481,8 @@ final class ChatViewModel: ObservableObject {
         let sysMsg = ConversationStore.buildSystemMessage(
             base: baseSystemPrompt,
             toolsEnabled: enableTools,
-            memoryStore: memoryStore
+            memoryStore: memoryStore,
+            youDecide: youDecide
         )
         let persistedMain = Self.toPersisted(messages)
         let persistedSub = Self.toPersisted(messages[parentIdx].subMessages)

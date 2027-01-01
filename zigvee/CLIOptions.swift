@@ -619,9 +619,11 @@ enum ConversationStore {
     static func buildSystemMessage(
         base: String,
         toolsEnabled: Bool,
-        memoryStore: MemoryStore? = nil
+        memoryStore: MemoryStore? = nil,
+        youDecide: Bool? = nil
     ) -> [String: Any] {
         var content = toolsEnabled ? (base + LocalTools.systemAddendum) : base
+        if let youDecide { content += ChatAssist.rules(youDecide: youDecide) }
         if let memoryBlock = memoryStore?.systemPromptBlock() {
             content += memoryBlock
         }
