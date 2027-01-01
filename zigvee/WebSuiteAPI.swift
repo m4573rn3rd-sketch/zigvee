@@ -3872,7 +3872,7 @@ final class WebSuiteAPI: @unchecked Sendable {
         let normalized = raw.replacingOccurrences(of: "\\", with: "/")
         let base = (normalized.split(separator: "/").last.map(String.init) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cleaned = String(base.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f })
-        return cleaned.isEmpty ? "attachment.bin" : String(cleaned.prefix(180))
+        return cleaned.isEmpty ? "attachment.bin" : (cleaned.count > 180 ? String(cleaned.prefix(160)) + String(cleaned.suffix(20)) : cleaned)
     }
 
     static func parseAddressList(_ raw: String) -> [String]? {
