@@ -38,45 +38,70 @@ jobs:
 
           STAGE="/tmp/zigvee-linux-zip"
           rm -rf "$STAGE"
-          mkdir -p "$STAGE/zigvee-1.0.0-linux-x86_64"
-          cp .build/release/zigvee "$STAGE/zigvee-1.0.0-linux-x86_64/zigvee"
-          chmod 755 "$STAGE/zigvee-1.0.0-linux-x86_64/zigvee"
-          cat >"$STAGE/zigvee-1.0.0-linux-x86_64/INSTALL.txt" << 'EOF'
-          Zigvee 1.0.0 — Prebuilt Linux (x86_64) Binary
+          mkdir -p "$STAGE/zigvee-1.1.0-linux-x86_64"
+          cp .build/release/zigvee "$STAGE/zigvee-1.1.0-linux-x86_64/zigvee"
+          chmod 755 "$STAGE/zigvee-1.1.0-linux-x86_64/zigvee"
+          if [ -d desktop ]; then
+            cp -R desktop "$STAGE/zigvee-1.1.0-linux-x86_64/desktop"
+          fi
+          # Preserve native GTK3/WebKit2GTK ZigveeApp & install.sh from Ubuntu desktop build if present
+          python3 - << 'PY'
+          import os, zipfile
+          existing = "/var/www/zigvee/downloads/zigvee-1.1.0-linux-x86_64.zip"
+          dst = "/tmp/zigvee-linux-zip/zigvee-1.1.0-linux-x86_64"
+          if os.path.exists(existing):
+              with zipfile.ZipFile(existing, "r") as zf:
+                  for name in ("zigvee-1.1.0-linux-x86_64/ZigveeApp", "zigvee-1.1.0-linux-x86_64/install.sh"):
+                      if name in zf.namelist():
+                          outp = os.path.join(dst, os.path.basename(name))
+                          with open(outp, "wb") as f:
+                              f.write(zf.read(name))
+                          os.chmod(outp, 0o755)
+          PY
+          cat >"$STAGE/zigvee-1.1.0-linux-x86_64/INSTALL.txt" << 'EOF'
+          Zigvee 1.1.0 — Prebuilt Linux (Ubuntu / x86_64) Desktop App + CLI
 
-          Install:
+          Install Desktop App + CLI (if ZigveeApp is included):
+            ./install.sh
+
+          CLI-only install:
             sudo install -m 755 zigvee /usr/local/bin/zigvee
 
           Usage:
             zigvee --help
             zigvee --serve-web --web-port 8080 --web-root ./site
-            zigvee --serve-mcp --mcp-port 8090 --mcp-upstream http://127.0.0.1:11434
+            zigvee --serve-mcp --mcp-port 8090 --models-dir ~/models
           EOF
 
           python3 - << 'PY'
           import os, zipfile
-          root = "/tmp/zigvee-linux-zip/zigvee-1.0.0-linux-x86_64"
-          out = "/tmp/zigvee-1.0.0-linux-x86_64.zip"
+          root = "/tmp/zigvee-linux-zip/zigvee-1.1.0-linux-x86_64"
+          out = "/tmp/zigvee-1.1.0-linux-x86_64.zip"
           with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-              for name in ["zigvee", "INSTALL.txt"]:
-                  p = os.path.join(root, name)
-                  info = zipfile.ZipInfo(f"zigvee-1.0.0-linux-x86_64/{name}")
-                  info.external_attr = (0o100755 if name == "zigvee" else 0o100644) << 16
-                  with open(p, "rb") as f:
-                      zf.writestr(info, f.read(), compress_type=zipfile.ZIP_DEFLATED)
+              for dirpath, _, filenames in os.walk(root):
+                  for fn in sorted(filenames):
+                      full = os.path.join(dirpath, fn)
+                      rel = os.path.relpath(full, "/tmp/zigvee-linux-zip")
+                      st = os.stat(full)
+                      info = zipfile.ZipInfo(rel)
+                      info.external_attr = (st.st_mode & 0xFFFF) << 16
+                      with open(full, "rb") as f:
+                          zf.writestr(info, f.read(), compress_type=zipfile.ZIP_DEFLATED)
           PY
 
-          sudo install -m 644 /tmp/zigvee-1.0.0-linux-x86_64.zip /var/www/zigvee/downloads/zigvee-1.0.0-linux-x86_64.zip
-          rm -rf "$STAGE" /tmp/zigvee-1.0.0-linux-x86_64.zip
+          sudo install -m 644 /tmp/zigvee-1.1.0-linux-x86_64.zip /var/www/zigvee/downloads/zigvee-1.1.0-linux-x86_64.zip
+          rm -rf "$STAGE" /tmp/zigvee-1.1.0-linux-x86_64.zip
 
           (
             cd /var/www/zigvee/downloads
             files=()
-            [ -f Zigvee-1.0.0-macos-arm64.dmg ] && files+=(Zigvee-1.0.0-macos-arm64.dmg)
+            [ -f Zigvee-1.1.0-macos-arm64.dmg ] && files+=(Zigvee-1.1.0-macos-arm64.dmg)
             [ -f Zigvee-1.0.0-Setup.exe ] && files+=(Zigvee-1.0.0-Setup.exe)
             [ -f zigvee-1.0.0-windows-x64.zip ] && files+=(zigvee-1.0.0-windows-x64.zip)
+            [ -f zigvee-1.1.0-linux-arm64.zip ] && files+=(zigvee-1.1.0-linux-arm64.zip)
             [ -f zigvee-1.0.0-linux-arm64.zip ] && files+=(zigvee-1.0.0-linux-arm64.zip)
-            [ -f zigvee-1.0.0-linux-x86_64.zip ] && files+=(zigvee-1.0.0-linux-x86_64.zip)
+            [ -f zigvee_1.1.0_amd64.deb ] && files+=(zigvee_1.1.0_amd64.deb)
+            [ -f zigvee-1.1.0-linux-x86_64.zip ] && files+=(zigvee-1.1.0-linux-x86_64.zip)
             if [ "${#files[@]}" -gt 0 ]; then
               sha256sum "${files[@]}" | sudo tee SHA256SUMS.txt >/dev/null
             fi
@@ -86,7 +111,7 @@ jobs:
           python3 - << 'PY'
           import datetime, hashlib, json, os
           p = "/var/www/zigvee/builds.json"
-          z = "/var/www/zigvee/downloads/zigvee-1.0.0-linux-x86_64.zip"
+          z = "/var/www/zigvee/downloads/zigvee-1.1.0-linux-x86_64.zip"
           if os.path.exists(p) and os.path.exists(z):
               with open(z, "rb") as f:
                   data = f.read()
@@ -101,9 +126,10 @@ jobs:
                   if item.get("id") == "linux-x86_64":
                       item["commit"] = commit
                       item["built_at"] = today
-                      if item.get("artifacts"):
-                          item["artifacts"][0]["sha256"] = sha
-                          item["artifacts"][0]["size"] = size_mb
+                      for art in item.get("artifacts", []):
+                          if art.get("file", "").endswith(".zip"):
+                              art["sha256"] = sha
+                              art["size"] = size_mb
               tmp = "/tmp/builds.json"
               with open(tmp, "w", encoding="utf-8") as f:
                   json.dump(manifest, f, indent=2)

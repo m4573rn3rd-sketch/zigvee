@@ -1,4 +1,4 @@
-// Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com
+// Copyright © 2027 Zigvee LLC — Brandon McClain (bmcclain@zigvee.com) — zigvee.com
 // MIT License
 
 import Foundation

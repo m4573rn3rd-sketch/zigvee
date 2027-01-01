@@ -872,21 +872,21 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ZigveeGUI/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Zigvee";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2027 Zigvee LLC — Brandon McClain (bmcclain@zigvee.com) — zigvee.com";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Local AI uses your microphone so you can talk to the AI using voice input.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Local AI uses on-device Speech Recognition to transcribe your voice into chat prompts.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zigvee.Zigvee;
 				PRODUCT_NAME = Zigvee;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK";
@@ -902,21 +902,21 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ZigveeGUI/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Zigvee";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2027 Zigvee LLC — Brandon McClain (bmcclain@zigvee.com) — zigvee.com";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Local AI uses your microphone so you can talk to the AI using voice input.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Local AI uses on-device Speech Recognition to transcribe your voice into chat prompts.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zigvee.Zigvee;
 				PRODUCT_NAME = Zigvee;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK";

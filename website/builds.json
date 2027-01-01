@@ -1,23 +1,64 @@
 {
-  "updated_at": "2026-12-24",
+  "updated_at": "2027-01-01",
   "platforms": [
     {
       "id": "macos-arm64",
       "platform": "macOS (Apple Silicon)",
       "arch": "arm64",
-      "app_type": "Native SwiftUI + Metal App (Zigvee.app)",
-      "version": "1.0.0",
-      "commit": "53c26a7",
-      "built_at": "2026-12-22",
-      "built_on": "MacBook (Apple A18 Pro)",
+      "app_type": "Native SwiftUI + Metal App (Zigvee.app) + CLI",
+      "version": "1.1.0",
+      "commit": "8bbc89a",
+      "built_at": "2027-01-01",
+      "built_on": "MacBook (Apple Silicon)",
       "artifacts": [
         {
-          "file": "Zigvee-1.0.0-macos-arm64.dmg",
-          "size": "23.0 MB",
-          "sha256": "3f7a03204eced211e766072831cb78c86d803017daffc0e9ad5a3493e1aee804"
+          "file": "Zigvee-1.1.0-macos-arm64.dmg",
+          "size": "24.0 MB",
+          "sha256": "4286c6a37e1244a663c8de4a4accc8d2e3328a8e8ba8b95b569015e5dcd9a91a"
         }
       ],
-      "highlights": "Picture, Video & Music Studios (Metal/MLX), Female/Male vocal override, Song Length slider fix, SQLite Web Server"
+      "highlights": "v1.1.0: Chat with Papers & Web Search, Word/PDF docs & PDF export, Picture/Video/Music Studios (Metal/MLX), AutoLoop & Runtime windows, Mail/CalDAV/CardDAV/Web Suite, AIML & Neural Builder"
+    },
+    {
+      "id": "linux-x86_64",
+      "platform": "Ubuntu / Linux x86_64 (AMD64)",
+      "arch": "x86_64 / amd64",
+      "app_type": "100% Swift Native GTK3/WebKit2GTK App (ZigveeApp) + CLI + MCP/Mail/DAV/Web Server",
+      "version": "1.1.0",
+      "commit": "8bbc89a",
+      "built_at": "2027-01-01",
+      "built_on": "Ubuntu Linux x86_64 (IdeaPad)",
+      "artifacts": [
+        {
+          "file": "zigvee_1.1.0_amd64.deb",
+          "size": "4.2 MB",
+          "sha256": "3e6b7f49e176898b56e9a7988145ca380357814b20b9b80abac9f3d25ef31788"
+        },
+        {
+          "file": "zigvee-1.1.0-linux-x86_64.zip",
+          "size": "5.1 MB",
+          "sha256": "324ac1d4d89d4c2eae8beae405034cb290b07042f9d0f9137638049121203a83"
+        }
+      ],
+      "highlights": "v1.1.0 native Ubuntu .deb + portable .zip: GTK3/WebKit2GTK ZigveeApp, Chat with Papers & Web Search, AutoLoop, JEPA, 3-Level Hot-Swap, Mail/CalDAV/CardDAV & Web Suite"
+    },
+    {
+      "id": "linux-arm64",
+      "platform": "Linux ARM64 (Raspberry Pi 4/5 & ARM)",
+      "arch": "arm64 / aarch64",
+      "app_type": "100% Swift Native GTK3/WebKit2GTK App (ZigveeApp) + CLI + MCP Server",
+      "version": "1.0.0",
+      "commit": "9a0d2d9",
+      "built_at": "2026-12-24",
+      "built_on": "Raspberry Pi 5 (Debian 12 aarch64)",
+      "artifacts": [
+        {
+          "file": "zigvee-1.0.0-linux-arm64.zip",
+          "size": "1.9 MB",
+          "sha256": "14bfcc4a8413521a8aa5081fec1cab98666b890541786cf2c0493f404d4dbb70"
+        }
+      ],
+      "highlights": "100% Swift native ZigveeApp (GTK3 + WebKit2GTK, no browser), MCP REST API + Live Task Queue + Music/Video/Image generation, native libllama.so"
     },
     {
       "id": "windows-x64",
@@ -41,42 +82,6 @@
         }
       ],
       "highlights": "Desktop GUI, Picture/Video/Music Studios, Local Vulkan Music Engine, bundled SQLite 3.55.0, Ollama/MCP/Claude/agy"
-    },
-    {
-      "id": "linux-arm64",
-      "platform": "Linux ARM64 (Raspberry Pi 4/5 & ARM)",
-      "arch": "arm64 / aarch64",
-      "app_type": "100% Swift Native GTK3/WebKit2GTK App (ZigveeApp) + CLI + MCP Server",
-      "version": "1.0.0",
-      "commit": "9a0d2d9",
-      "built_at": "2026-12-24",
-      "built_on": "Raspberry Pi 5 (Debian 12 aarch64)",
-      "artifacts": [
-        {
-          "file": "zigvee-1.0.0-linux-arm64.zip",
-          "size": "1.9 MB",
-          "sha256": "14bfcc4a8413521a8aa5081fec1cab98666b890541786cf2c0493f404d4dbb70"
-        }
-      ],
-      "highlights": "100% Swift native ZigveeApp (GTK3 + WebKit2GTK, no browser), MCP REST API + Live Task Queue + Music/Video/Image generation, native libllama.so"
-    },
-    {
-      "id": "linux-x86_64",
-      "platform": "Linux x86_64 / AMD64",
-      "arch": "x86_64 / amd64",
-      "app_type": "CLI, MCP Server & SQLite Web Server (zigvee)",
-      "version": "1.0.0",
-      "commit": "f8ca961",
-      "built_at": "2026-12-24",
-      "built_on": "GitHub Actions Runner (Ubuntu x86_64)",
-      "artifacts": [
-        {
-          "file": "zigvee-1.0.0-linux-x86_64.zip",
-          "size": "~1.6 MB",
-          "sha256": ""
-        }
-      ],
-      "highlights": "Auto-built on every push to main: CLI, MCP REST API + landing page, SQLite Web Server & protected /api-docs"
     }
   ]
 }
