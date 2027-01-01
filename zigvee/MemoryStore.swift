@@ -224,8 +224,8 @@ final class MemoryStore {
         fmt.dateFormat = "yyyy-MM-dd"
         let dateStamp = fmt.string(from: date)
 
-        // Avoid double-bulleting if the model already prefixed with "- "
-        let body = cleaned.hasPrefix("- ") ? String(cleaned.dropFirst(2)) : cleaned
+        // Avoid double-bulleting if the model already prefixed with "- " or "* "
+        let body = cleaned.hasPrefix("- ") || cleaned.hasPrefix("* ") ? String(cleaned.dropFirst(2)) : cleaned
         let bullet = "- [\(dateStamp)] \(body)\n"
 
         let updated: String
