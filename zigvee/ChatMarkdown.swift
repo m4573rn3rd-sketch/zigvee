@@ -108,7 +108,7 @@ enum ChatMarkdown {
     /// Bold, italics, inline code and links. Only web and mail links stay clickable, since the text comes from a model.
     static func inline(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var result = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
+        let result = try! AttributedString(markdown: text, options: options)
         for run in result.runs {
             if let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
                 result[run.range].link = nil
