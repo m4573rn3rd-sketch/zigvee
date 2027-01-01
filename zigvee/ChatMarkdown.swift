@@ -48,7 +48,7 @@ enum ChatMarkdown {
             } else if let item = item(line) {
                 flush()
                 out.append(item)
-            } else if text.hasPrefix("> ") || text == ">" {
+            } else if text.hasPrefix(">") {
                 flush()
                 let words = text.dropFirst().trimmingCharacters(in: .whitespaces)
                 if case .quote(let earlier)? = out.last, i >= 2, lines[i - 2].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
