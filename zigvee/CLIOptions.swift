@@ -2,13 +2,13 @@ import Foundation
 
 enum AppMetadata {
     static let appName = "Zigvee"
-    static let version = "1.0.0"
+    static let version = "1.1.0"
     static let companyName = "Zigvee LLC"
     static let developerName = "Brandon McClain"
-    static let developerEmail = "m3573rn3rd@gmail.com"
+    static let developerEmail = "bmcclain@zigvee.com"
     static let websiteURL = "https://zigvee.com"
     static let repositoryURL = "https://github.com/m4573rn3rd-sketch/zigvee"
-    static let copyright = "Copyright © 2026 Zigvee LLC — Brandon McClain (m3573rn3rd@gmail.com) — zigvee.com"
+    static let copyright = "Copyright © 2027 Zigvee LLC — Brandon McClain (bmcclain@zigvee.com) — zigvee.com"
 
     static var versionLine: String {
         "\(appName) \(version) — \(companyName) / \(developerName) <\(developerEmail)> (\(websiteURL))"

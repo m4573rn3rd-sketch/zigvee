@@ -10,7 +10,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+---
+
+## [1.1.0] - 2027-01-01
+
 ### Added
+- **[Web/API]** Updated official contact email to `bmcclain@zigvee.com`, refreshed macOS (`.dmg`) and Ubuntu Linux x86_64 (`.deb` + `.zip`) release downloads, and added native Debian/Ubuntu `.deb` installer packaging.
 - [All] Twenty small fixes: lists that start with a round bullet, quotes without a space, `~~` marks in saved PDFs, filler words in paper searches, web table cells, document notes without a path, stars in saved memories, `&rsquo;` in the offline chat bot, and the reasoning model for troubleshooting questions.
 - [All] Also: a hint when a cloud AI is having trouble, `.local` server names, picture sizes like "1024 by 768", the right ending for Opus sound, and every file name Windows forbids.
 - [Web/API] Opus and OGA sound plays on the website, disk images and more archives download, long attachment names keep their ending, email addresses can be separated by semicolons, short calendar colors work, and long channel names no longer end in a dash.

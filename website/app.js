@@ -200,6 +200,9 @@ async function initDownloadPage() {
         } else if (file.includes("arm64") && file.endsWith(".zip")) {
           const el = document.getElementById("sha-linux-arm64");
           if (el) el.textContent = hash;
+        } else if (file.endsWith(".deb")) {
+          const el = document.getElementById("sha-linux-x64-deb");
+          if (el) el.textContent = hash;
         } else if (file.endsWith(".zip")) {
           const el = document.getElementById("sha-linux-x64");
           if (el) el.textContent = hash;
